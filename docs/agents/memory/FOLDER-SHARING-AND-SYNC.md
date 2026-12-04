@@ -8,6 +8,116 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
 
 ---
 
+- **⭐ A STANDING PULL CANNOT BE A CONTINUATION CHAIN, AND THE REASON IS THE BYTE LEG —
+  2026-11-25.** The spec's shape, and core-go's recommendation, is *a continuation installed on the
+  peer runs a revision pull when the head changes* — and this repo can build it (`revision follow`
+  does, declaratively). **It is not sufficient for a folder.** A pull converges the folder's
+  records; **the bytes are a separate, per-file, ITERATIVE leg**, and a continuation cannot iterate
+  on the caller side. That is the kernel's own stated reason `pull` exists as one dispatched op
+  (*"folding the trie walk into one op is what makes the operation chain-expressible; continuation
+  transforms cannot iterate on the caller side"*). ⇒ **a pure-continuation standing pull converges
+  listings and brings no content** — the exact hole that made `folder pull` useless to a person.
+  Second reason, smaller: F-13 wants the **agreed** rule on every pull, which means reading the
+  counterpart's record *at pull time*, and a continuation's params are fixed at install, so a chain
+  pins the rule as it was that day. ⚠ **The cost of the watcher we built instead:** it runs in our
+  process, so a peer with no workbench loaded follows nothing and nothing converges between a crash
+  and the restart. Built as `workbench/folder_follow.go`; `folder follow` / `unfollow` / `follows`,
+  resumed on `connect`.
+- **⛔ A DECLARED FOLLOW IS NOT A RUNNING ONE, AND THE TWO READ IDENTICALLY — 2026-11-25.** A
+  sync's subscription is persistent kernel state the engine rebuilds at open, so a **restored sync
+  works with its handle living somewhere the workspace cannot see** (`syncSubs`' own comment says
+  so). A **follow** is a goroutine: the declaration under `app/workbench/folder-follows/` survives
+  a restart and the loop does not. ⇒ after a restart every follow is declared, none is running, and
+  a person's folders have not converged since the process started **with nothing anywhere saying
+  so.** Two halves close it: `connect` resumes what is declared for that peer
+  (`RestoreFolderFollows`), and `folder follows` prints *declared* and *running* as **two columns**
+  rather than one number. ⭐ The reusable shape is `SyncRow.Live`'s, again: when two facts can
+  disagree, the honest surface is a distinction, never a default.
+- **⛔ A `-race` TEST FOR A RACE IT CANNOT REACH IS A VACUOUS GATE, AND THIS IS THE SECOND SHAPE IN
+  TWO DAYS — 2026-11-25.** `AppPeer.Close` cancelled the subscription engine and **never waited**,
+  so `peer.Close` shut the store under a delivery in flight (core-go's finding; they fixed the
+  engine's `Stop` to cancel *and* wait and told us the caller-side call was ours). The call is now
+  made, bounded at 5s, with the timeout **reported** rather than swallowed. ⚠ **The two tests
+  written for it are vacuous and say so in their own header** — checked by deleting the `Stop` call
+  and re-running: both still pass, `-count=3`, zero data races. From the caller's side the engine
+  exposes no *are your shards running* observable, the store is closed before anything could be
+  read back, and the only remaining signal is Close taking longer, which flakes under load. ⇒ **a
+  non-vacuous gate for this cannot be built from here with today's API**; the real one is core-go's.
+  ⭐ **A gate is vacuous until you have seen it fail.** Yesterday's was a `404 not_found` assertion
+  an unregistered handler also satisfies; this one is a race test that cannot reach the race. Both
+  read as coverage.
+- **⚠ AN UNBOUNDED WAIT ON SOMEBODY ELSE'S CHANNEL IS A HANG DRESSED AS AN ASSERTION —
+  2026-11-25.** The close test's first cut ranged over `sub.Events()` in a goroutine and waited for
+  it at the end. **`AppPeer.Close` does not close a subscription's event channel**, so the wait
+  never returned: the test hung for four minutes instead of failing, and a `go test … | grep`
+  showed an empty file the whole time because the pipe buffers until the process exits. Two habits
+  out of one episode: a drain goroutine stops on **its own** signal, and a test run whose output
+  you may need goes to a **file**, never through `grep` or `tail`.
+
+- **⛔ THE PULL ROAD HAD NO BYTE LEG A PERSON COULD REACH, AND THE GRANT THAT AUTHORIZED IT READ AS
+  COVERED FOR TWO WEEKS — 2026-11-25.** Symptom, from the outside: `folder pull` reports
+  `fast_forward`, the folder lists its files, and **not one file has any content on this device.**
+  Cause: F-14 makes the bytes a second leg and nothing shipped ran it — the leg existed only inside
+  `files_pull_grants_twopeer_test.go`, which drove `ContentClient.FetchBlobClosure` by hand. ⭐ **A
+  leg exercised only by a test is a leg the product does not have**, and the grant entry for it was
+  green the whole time, which is what made it look finished. Built as
+  `workbench.FetchFolderBytes` (`workbench/files_byte_fetch.go`), reachable as `folder pull` (runs
+  it, reports the two legs as separate sections) and `folder fetch` (runs it alone). ⇒ **The
+  generalizable tell: a result struct with no field for the thing a person wanted.**
+  `FilesFolderPull` deliberately has no *the folder is here* field, to keep F-14's MUST NOT — and
+  that correct shape is also what let the missing leg sit unnoticed, because nothing in the type
+  was empty.
+- **⛔ `harvestChunks` IS THE RIGHT RULE AND OBEYING IT LITERALLY DOUBLED EVERY ROUND TRIP —
+  2026-11-25.** *Harvest only the hashes you asked for* is what stops a holder volunteering an
+  entity into our store, and the first cut of the byte-leg client therefore asked for the blob,
+  **threw away the chunks served inline beside it**, and came back for them in a second
+  `get-request`. Measured: **a 5-byte file cost two rounds**; nothing failed, and the only evidence
+  was a round count in a `t.Logf`. ⭐ **The resolution is that *what we asked for* is not only the
+  literal request list:** once the blob is stored it is stored **verified**, so its chunk list is a
+  statement we have authenticated rather than one the holder made in this envelope — harvesting
+  those hashes IS asking for them, and a hash in `Included` the blob does not name is still
+  ignored. Gate: `TestFetchFolderBytes_OneRoundForASmallFile`, which asserts the round count,
+  because a correctness test cannot see this. ⚠ **And the drain loop is now unreached at 3 MiB** —
+  our holder puts the whole closure in `Included` at any size — so it is a **named hole**, not
+  coverage: it exists for a frame-budgeting holder and nothing measures it.
+- **⚠ A5-1's TWO REFUSALS ARE DIFFERENT STATES, AND THE OBVIOUS TEST MEASURES THE WRONG ONE —
+  2026-11-25.** Item 1 is *no record at the path*: `404 not_found`, which says something about the
+  holder's **view of the path**. Item 2 is *the hash is not what the holder's record names*:
+  answered in `missing`, **identically to a hash not held**, so the refusal is not an oracle. A
+  client must map them to different states (`unavailable` vs `not_held_there`) because they send a
+  person to different places, and ours does. ⛔ **Our own first arm for item 2 bound a record at a
+  path the holder had nothing at — which is item 1**, and passed-by-failing until the per-file
+  output was read. Item 2's real shape is the two sides' records **diverging** (A5-1's closing
+  sentence: *a version the folder has moved past is not served through the path*), so the arm
+  rebinds an existing path to another hash. Both in
+  `TestFetchFolderBytes_AHashTheHolderCannotServeIsNotAFault`.
+- **⭐ THE CONTENT-NAMESPACE BYTE ROAD IS WITHDRAWN, AND TWO HOSTS BUILT IT CORRECTLY AND
+  INCOMPATIBLY — 2026-11-25.** FILES `A5-1`: a folder's bytes are read **through the folder**,
+  `app/files` `get-request` on the file's own path, *and no `system/content` entry*. Both this seat
+  and `entity-browser-rust` had built Amendment 4's interim — a per-folder content namespace — and
+  **named it differently**, so a folder shared from one could not be read by the other while each
+  was green against its own tests. ⇒ **a namespace is storage, and storage decides nothing**: it
+  was a second authority for a fact the folder's read grant already decides.
+  `filesplane.ContentNamespace` survives as *where `WriteFilesFile` puts the bytes* and appears in
+  no grant. Gate: `TestFolderPullSenderGrantsNameNoContentNamespace` — a **negative**, because the
+  defect was an entry that existed. ⚠ The failure mode here is the one no two-peer test of ours can
+  see: our grant set kept working between two peers of ours the entire time.
+- **⚠ A `workbench`-LEVEL TWO-PEER FIXTURE MEASURES A HOST THAT SERVES NO FOLDER BYTES —
+  2026-11-25.** `app/files` is registered in `shellboot/bootstrap.go` (the SDK may not import
+  `workbench`), so `pullRoadPeers`' bare `CreatePeer` peers answer every byte request
+  `404 handler_not_found: no handler for path: app/files`. The fixture now registers it on **both**
+  peers, as production does on every peer (`BR-22c-2`). ⇒ **a fixture missing a handler the product
+  registers is a fixture measuring a different host**, and the symptom is a 404 that reads like a
+  path bug.
+- **⚠ `Store.List` ANSWERS PEER-QUALIFIED PATHS AND THE `filesplane` PATH HELPERS COMPOSE
+  UNQUALIFIED ONES — 2026-11-25.** `List` gives `/{peer-id}/files/{id}/.folder`;
+  `filesplane.FolderPath(id)` gives `files/{id}/.folder`. Comparing them for equality never
+  matches, silently: the byte leg's first cut excluded the folder's own `.folder` record that way
+  and reported it as *a file that is not a file*, for every folder, forever. **Every comparison
+  against a listed path goes through `RelativeUnder`**, which tolerates the qualification — and the
+  `.folder` exclusion is then an equality on the folder-relative name, which is also what keeps
+  F-4's depth rule (a nested `.folder` is an ordinary file and travels).
+
 - **⭐ A TIMESTAMP IS NOT CONTENT, AND THE TWO IMPLEMENTATIONS THAT GOT THIS RIGHT BOTH SPLIT IT
   OUT OF THE ADDRESSED OBJECT — 2026-11-19.** Kept as prose because it is a *design constraint*
   rather than a check: the checkable halves are already pinned in

@@ -8,6 +8,23 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
 
 ---
 
+- **⚠ `shellboot` FAILED ONCE WITH `database is locked` AT A SECOND BOOTSTRAP, AFTER A `Close` THAT
+  RETURNED `nil` — DID NOT REPRODUCE, AND IT HAS A NAMED MECHANISM — 2026-11-25.**
+  `TestHandlerGrantMigration_RestartMigratesTheInstalledGrant`, in the full `-race` suite:
+  `close 1` succeeded, and `Bootstrap` of the same `store.db` then answered
+  `503 storage_version_read_failed … database is locked (5) (SQLITE_BUSY)`. **Passes alone
+  `-count=3`; the full suite re-run at the same commit is green, 437s.** So it is not deterministic
+  and it is **not** bisected — bisecting a failure that does not reproduce measures noise.
+  ⛔ **But it is not filed as *a flake*, because the symptom has a mechanism somebody has already
+  named:** a store handle outliving a `Close` that reported success. core-go's 2026-11-24 review
+  says **two more parts of their kernel cannot be stopped cleanly — the clock ticker and the file
+  watcher — with the same flaw as the subscription-engine shutdown** we had just fixed
+  (`entitysdk/app.go` now calls `Engine.Stop`, which waits). A goroutine still holding the sqlite
+  file after `Close` returns is exactly what that produces. ⇒ **if this recurs, it is evidence for
+  that pair rather than a retry candidate**, and the thing to capture is which goroutine still has
+  the file open (`lsof` on the temp dir at the moment of failure), not another run.
+
+
 - **⛔⭐ EDITING THE TREE WHILE A SWEEP RUNS VOIDS THE SWEEP, AND THE TABLE IT PRINTS LOOKS
   EXACTLY AS AUTHORITATIVE AS A GOOD ONE.** `make test-each` **bind-mounts the live working
   directory**, and each suite compiles when its turn comes — so a sweep started at one tree reports

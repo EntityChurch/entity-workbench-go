@@ -371,3 +371,113 @@ known cost and not a design.**
   2026-11-06 handoff flagged it; the spike did not touch it. Its §6 M0…M4 sequence is still good;
   its implicit assumption that a folder *is* a mount is now contradicted by running code rather
   than by an argument.
+
+---
+
+## 10. The main line — 2026-11-25
+
+**This section exists because the work kept losing to the inbox.** Ten sessions went into the
+*edges* of folder sync — who may read a folder's bytes, how a delivery is authorized, whether a
+delete is admissible, a deliver token's signature that was stored and never bound. Every one of
+those was real, several were defects of ours, and each arrived as a packet from another seat. What
+none of them moved is the thing the product is for: **a folder that stays the same on two of a
+person's devices, by itself.** There is no roadmap doc here by design, so *what's next* lived in
+the newest handoff — and a handoff loses to a packet every time.
+
+So the spine is written down, in order, and a session that picks up something else says here why.
+
+### 10.1 Where the two roads actually stand
+
+| | the **live** road (mount + delivery) | the **pull** road (F-11) |
+|---|---|---|
+| automatic | **yes** — subscription on the counterpart's `local/files/{root}/*` | **no** — a person types `folder pull` |
+| on disk | **yes** — bytes land in a local mount | **no** — a `files/` folder has no directory anywhere |
+| bytes | **yes** | **yes, since 2026-11-25** — `FetchFolderBytes`, A5-1's road |
+| deletes | live only; a peer offline for the delete never learns of it, and `resync` reinstates it | **yes**, as a deletion marker, with catch-up |
+| 3+ peers | **no ordering authority** — a late old version overwrites a newer one | merge, with a reported conflict |
+| two writers | last arrival wins, silently | keep-both, named sidecar |
+| the spec | **forbidden for a folder** (F-11 `[MUST NOT]`, `files_pull.go`'s header) | the ruled road |
+
+⇒ **What ships is the forbidden road; what is correct is not yet a product.** Neither half of that
+sentence was written down anywhere before this section, and both halves are measured.
+
+### 10.2 The three increments, in dependency order
+
+1. **The byte leg.** ✅ **Built 2026-11-25** — `workbench/files_byte_fetch.go`, reachable as
+   `folder pull` and `folder fetch`, measured on two real peers under the scoped grant set. The
+   grant set moved to A5-1's road in the same change.
+2. **The standing pull.** ✅ **Built 2026-11-25** — `workbench/folder_follow.go`, reachable as
+   `folder follow` / `folder unfollow` / `folder follows`, resumed automatically on `connect`.
+   Alice commits, Bob's folder converges and his bytes arrive, with nobody typing anything; and a
+   **delete travels** on the same road, which is the live mirror road's permanent hole.
+   ⛔ **It is a watcher, not a pure continuation chain, and §10.4 is why** — the short version is
+   that a continuation cannot iterate, so a chain converges records and never fetches a byte.
+3. **The disk binding** — a `files/` folder backed by a host directory. F-7 makes this a
+   `DOMAIN-LOCAL-FILES` root mapping **with the folder's prefix as its tree prefix**, and
+   `RootConfigData.Prefix` is free-form, so *the mapping is expressible today*. **The ingest half
+   is blocked at the kernel** and the block is precise: the bridge binds `local/files/file`
+   records stamped with the disk's mtime and a guessed media type, our plane reads
+   `app/files/file` and checks the type (F-8), so a mounted folder's files would be invisible to
+   the folder. That is §5.1's *"the bridge binds `app/files/file` records"* plus
+   `DOMAIN-LOCAL-FILES` `L-1`, and it is **core-go's own stated next step** — not a new ask.
+   §9.4's restated step 3 (`FolderData` stops carrying the host directory) is the cleanup that
+   follows, not a prerequisite.
+
+**The arch question that does NOT block any of these.** Core-go asked arch whether a folder shared
+across 3+ peers has one identity any member can pull from, or whether the star is the intended
+model, and recommended neither host write more two-peer code until it is ruled. ⚠ **We disagree
+with the second half, and say so rather than stalling:** the ruling decides how a group *addresses*
+a shared folder. A mesh is N standing pulls whichever way it goes, and increments 1–3 are each
+needed in every topology. Waiting is another ten sessions of edges.
+
+### 10.3 What increment 2 needs that is not ours
+
+- **`SubscriptionEngine.Stop` in our close path.** core-go fixed the shutdown race (the engine now
+  waits for its delivery workers before the store closes) and the caller-side half is ours: we must
+  call `Stop` before closing, and re-run the two suites that were failing on it. Small, and it is
+  the first thing a standing subscription will trip over.
+- ~~**`SubscriptionEngine.Stop` in our close path.**~~ ✅ **Done 2026-11-25**
+  (`entitysdk/app.go`): `Close` cancelled the engine and never waited, so `peer.Close` shut the
+  store under a delivery still in flight. Bounded at 5s and the timeout is **reported**, not
+  swallowed. ⚠ **The gate for it is vacuous and says so** — deleting the call leaves both tests
+  green, because the engine exposes no *are your shards running* observable from the caller's
+  side. The real gate is core-go's, in their tree.
+- **A ruling on a continuation step whose own call is refused.** core-go found that go never calls
+  a step's error handler when the step's own call is refused, so a refusal is recorded nowhere; the
+  spec counts *has an error handler* as *handled*. Their first fix broke go's network reconnect
+  loop and was reverted. **Interim, which is enough for increment 2:** leave the error handler
+  **off** the steps we want diagnosed, and take the error marker. This affects *diagnosing* a
+  failed standing pull, not the happy path, so it is not a reason to hold the increment.
+
+### 10.4 Why the standing pull is a watcher and not a continuation chain
+
+The spec's shape — and core-go's recommendation — is *a continuation installed on the peer runs a
+revision pull when the head changes.* This repo can build exactly that: `revision follow` does,
+declaratively, and `GUIDE-CONTINUATIONS-WORKBENCH.md` §3.2 records that both forms compose. **We
+built a watcher instead, and the reason is F-14.**
+
+**A pull converges the folder's records. The bytes are a separate, per-file, ITERATIVE leg** — and
+a continuation cannot iterate on the caller side. That is not our reading: it is the stated reason
+`pull` exists as one dispatched operation at all, in the kernel's own handler (*"folding the trie
+walk into one op is what makes the operation chain-expressible; continuation transforms cannot
+iterate on the caller side"*). ⇒ **a pure-continuation standing pull converges records and never
+brings a byte**, which is precisely the hole that made `folder pull` useless to a person until
+2026-11-25. Building it headless would be rebuilding it.
+
+A second reason, smaller and also real: F-13 requires the **agreed** merge rule on every pull,
+which means reading the counterpart's folder record and comparing *at pull time*. A continuation's
+params are fixed at install, so a chain pins the rule as it was that day and goes on applying it
+after either side changes theirs.
+
+⚠ **What we give up, stated rather than discovered later:** the follower runs in our process. A
+peer with no workbench loaded follows nothing, and between a crash and the restart nothing
+converges. The declaration is durable and `connect` resumes it, so the window is bounded by how
+long the app is down — but it is a window, and `folder follows` reports **declared** and
+**running** as two columns so nobody reads the first as the second. **A records-only continuation
+chain would survive that and is a legitimate thing to add beside this**, as a second road for the
+records rather than a replacement. It is not built.
+
+⇒ **For `entity-browser-rust`, who asked what to build against:** the shape is subscribe-to-head →
+pull → **per-file byte leg**, and the third element is the one a chain cannot express. A host whose
+standing sync is a continuation chain alone will converge listings and show a folder full of files
+with no content.

@@ -1,8 +1,11 @@
 package workbench
 
 import (
+	"strings"
+
 	"go.entitychurch.org/entity-core-go/core/types"
 
+	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench/filesplane"
 )
 
@@ -61,9 +64,11 @@ import (
 // So the symptom of a short grant is indistinguishable by eye from a
 // substrate fault or from an empty counterpart, and `403` never appears.
 //
-// Bytes are a fourth check and a separate leg (F-14): the blob closure
-// goes through `system/content` `get`, which is why that entry is here
-// even though no part of `pull` itself fetches a byte.
+// Bytes are a fourth check and a separate leg (F-14): the blob closure goes
+// through `app/files` `get-request` on the file's own path (A5-1), which is
+// why that entry is here even though no part of `pull` itself fetches a byte.
+// [FetchFolderBytes] is the leg, and it is reachable by a person — `folder
+// pull` runs it once the records have converged.
 //
 // # The resource form, and why one pattern covers the prefix and its leaves
 //
@@ -101,18 +106,12 @@ import (
 // policy entry becomes authority, so one written mid-connection changes
 // nothing until they reconnect.
 func FolderPullSenderGrants(folderIDs []string) []types.GrantEntry {
-	var res, contentRes []string
+	var res []string
 	for _, id := range folderIDs {
 		if err := filesplane.ValidateFolderID(id); err != nil {
 			continue
 		}
 		res = append(res, filesplane.ContentPrefix(id)+"*")
-		// Both spellings, for the two checks the third entry's comment
-		// explains: the bare namespace is the dispatch's resource target,
-		// the subtree form is `-L`'s per-leaf check at
-		// `{namespace}/{hex(H)}`.
-		ns := filesplane.ContentNamespace(id)
-		contentRes = append(contentRes, ns, ns+"/*")
 	}
 	if len(res) == 0 {
 		return nil
@@ -137,52 +136,79 @@ func FolderPullSenderGrants(folderIDs []string) []types.GrantEntry {
 			Resources:  types.CapabilityScope{Include: res},
 		},
 		{
-			// F-14's second leg, **scoped to this folder's own content
-			// namespace** (`W-21s-1`, answered 2026-11-22). It read
-			// `system/content` + `system/content/*` until then, which is
-			// *every blob bound in the published namespace on this peer* —
-			// other folders' bytes and anything else ingested there. Arch
-			// named it: `A4-2` makes a grant over `system/content/*` for
-			// another person a **MUST NOT**, because `content:get`'s resource
-			// is a namespace and F-12's *"`system/content` `get` over the
-			// folder's prefix"* names a grant that cannot be written. The fix
-			// had to be on the WRITE side first —
-			// `filesplane.ContentNamespace(id)`, where `WriteFilesFile` now
-			// ingests — and this entry follows it.
+			// F-14's second leg, on A5-1's road: **a folder's bytes are read
+			// THROUGH THE FOLDER.** `app/files` `get-request` on the file's own
+			// path, served by [FilesGetRequest], under the read grant on that
+			// path — which is the entry above, in TREE's frame, and that is why
+			// A5-1's two entries are not redundant. This one is the
+			// DISPATCHER's four dimensions (handler × operation × resource),
+			// reaching the handler at all; the `system/tree` `get` is what
+			// reaches the file.
 			//
-			// ⚠ **Measured, and by a test rather than by a verb.** F-14's byte
-			// leg is `ContentClient.FetchBlobClosure` and the two-peer arms
-			// drive it explicitly after the pull
-			// (`files_pull_twopeer_test.go`, `files_pull_grants_twopeer_test.go`
-			// — which has a negative half per entry). **No shipped verb runs
-			// it**: a pull converges the RECORDS, and `files_file.go`'s
-			// *listed-but-no-bytes* arm is where a reader lands today. So this
-			// entry is exercised and the road it authorizes is not yet reachable
-			// by a person — two different facts, and the second one is a row in
-			// the handoff, not a caveat on the grant.
+			// ⛔ **This entry was `system/content` `get` on a per-folder
+			// namespace until 2026-11-25, and A5-1 withdrew that road** —
+			// *"and no `system/content` entry"*. The interim was ours and
+			// browser-rust's, built independently in Am. 4's gap, and each host
+			// named its namespace differently, so a folder shared from one
+			// could not be read by the other. ⭐ **The correction is the
+			// reusable part: a namespace is storage, and storage decides
+			// nothing.** It was a second authority for a fact the folder's read
+			// grant already decides, and the cost of two authorities is the
+			// cases where they disagree. `filesplane.ContentNamespace` survives
+			// as *where `WriteFilesFile` puts the bytes* and appears in no
+			// grant; `TestFolderPullSenderGrantsNameNoContentNamespace` is the
+			// enforcement point.
 			//
-			// **Two resource patterns for one operation**, which is not
-			// redundancy — they are two different checks on the same call:
-			//
-			//   - `system/content` is the DISPATCH's resource target (§6.3
-			//     requires `get` to name a namespace; the hashes travel in
-			//     params). Dimension 3 matches the target exactly, and
-			//     `system/content/*` does not self-match the bare prefix.
-			//   - `system/content/*` is the per-leaf check `-L` added:
-			//     `getAdmitted` asks `check_caller_path` for `get` on
-			//     `{namespace}/{hex(H)}` in the content frame, so a grant
-			//     that names only the namespace is refused **every single
-			//     hash** — and the refusal is answered as a hash not held
-			//     (`missing`), never as a 403.
-			//
-			// ⚠ So a grant set written against the pre-`-L` kernel reads as
-			// correct and serves nothing. Scoping the leaf half further —
-			// to the hashes of one folder's files — is the open question
-			// `access_policy.go` tracks, and it is the same question for
-			// both roads.
-			Handlers:   types.CapabilityScope{Include: []string{"system/content"}},
-			Operations: types.CapabilityScope{Include: []string{"get"}},
-			Resources:  types.CapabilityScope{Include: contentRes},
+			// ⚠ **What this does NOT reach: a version the folder has moved
+			// past.** A5-1 is explicit that the path serves what the folder
+			// holds *now*. An older version's bytes are the versions grant's,
+			// through `fetch-entities` (H-3) — which is entry 1's
+			// `fetch-entities`, and a different question from this one.
+			Handlers:   types.CapabilityScope{Include: []string{FilesHandlerPattern}},
+			Operations: types.CapabilityScope{Include: []string{FilesGetRequestOp}},
+			Resources:  types.CapabilityScope{Include: res},
 		},
 	}
+}
+
+// FolderFollowerGrants is [FolderPullSenderGrants] plus the one authority a
+// **standing** follower needs that a one-shot pull does not: a subscription on
+// this peer's revision head for each named folder.
+//
+// `ourPeerID` is the GRANTER's peer-id, and it is a parameter rather than
+// something this function derives because the head path is a hash of the
+// **qualified** prefix `/{granter}/files/{id}/`
+// (`entitysdk.RevisionHeadPath` → `revision.PrefixHash`). ⚠ Pass the wrong
+// peer and you get a well-formed grant over a path that exists nowhere: the
+// follower's subscribe is refused, and the refusal names a hash rather than a
+// folder, so it reads as a substrate fault.
+//
+// ⛔ **Scoped to the head PATHS and not to `system/revision/*`.** The whole
+// `system/revision/` subtree on this peer is every prefix's history — other
+// folders, the feed, anything else under version control — and a subscription
+// grant over it would let a follower watch all of them. The head of one folder
+// is one path, and one path is what this grants.
+//
+// The operations are `subscribe` and `cancel`, named rather than `*`: the
+// handler also carries the delivery machinery, and a peer we invited to watch
+// one path is not one we invited to manage subscriptions here.
+func FolderFollowerGrants(ourPeerID string, folderIDs []string) []types.GrantEntry {
+	base := FolderPullSenderGrants(folderIDs)
+	if base == nil || strings.TrimSpace(ourPeerID) == "" {
+		// `share nothing` must never be the most permissive state, and a
+		// missing granter id would compute head paths for the empty peer.
+		return nil
+	}
+	var headRes []string
+	for _, id := range folderIDs {
+		if err := filesplane.ValidateFolderID(id); err != nil {
+			continue
+		}
+		headRes = append(headRes, entitysdk.RevisionHeadPath(ourPeerID, filesplane.ContentPrefix(id)))
+	}
+	return append(base, types.GrantEntry{
+		Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
+		Operations: types.CapabilityScope{Include: []string{"subscribe", "cancel"}},
+		Resources:  types.CapabilityScope{Include: headRes},
+	})
 }

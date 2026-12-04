@@ -1288,8 +1288,55 @@ func (a *AppPeer) Close() error {
 		a.cancelSubEngine = nil // idempotent: Close may be called twice
 	}
 
+	// ⛔ **And WAIT for the delivery shards, which cancelling does not do.**
+	// The cancel above ends the notify loop and returns immediately, so a
+	// delivery already in flight was still running when `peer.Close()` below
+	// closed the store under it — the engine's liveness read, the `Deliver`
+	// call and the §4.7 lost-marker bind all happen inside a shard. core-go
+	// fixed this on their side by giving the engine a `Stop` that cancels AND
+	// waits (`ext/subscription/engine.go`), and told us the caller-side half
+	// was ours: *workbench still has to call Stop in their own close path.*
+	// This is that half.
+	//
+	// ⚠ **Bounded, and the timeout is reported rather than swallowed.** A
+	// shard wedged on a delivery would otherwise make `Close` hang forever,
+	// which in a test binary is an unexplained timeout and in the GUI is a
+	// window that will not shut. A Close that gave up waiting is a different
+	// fact from a clean one, and the caller is told which it got.
+	//
+	// ⭐ This is the same shape as the cancel above, one level deeper: the
+	// pairing was *written down* (in core-go's packet) rather than in code,
+	// and a named hazard with no gate is a comment.
+	if a.subEngine != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), subEngineStopTimeout)
+		err := a.subEngine.Stop(ctx)
+		cancel()
+		if err != nil {
+			// Close the peer anyway — leaving it open because shutdown was
+			// slow is strictly worse — and name what happened.
+			closeErr := a.peer.Close()
+			if closeErr != nil {
+				return WrapError(500, "close_failed", fmt.Sprintf(
+					"peer close after the subscription engine did not stop within %s",
+					subEngineStopTimeout), closeErr)
+			}
+			return WrapError(500, "subscription_stop_timeout", fmt.Sprintf(
+				"the subscription engine's delivery shards did not finish within %s, so the "+
+					"store was closed with a delivery possibly still in flight",
+				subEngineStopTimeout), err)
+		}
+	}
+
 	if err := a.peer.Close(); err != nil {
 		return WrapError(500, "close_failed", "peer close", err)
 	}
 	return nil
 }
+
+// subEngineStopTimeout bounds how long [AppPeer.Close] waits for the
+// subscription engine's delivery shards.
+//
+// Five seconds because a delivery is a dispatch with its own deadlines, not an
+// unbounded operation: a shard that has not returned in five seconds is
+// wedged, and waiting longer trades a reported fault for a hang.
+const subEngineStopTimeout = 5 * time.Second

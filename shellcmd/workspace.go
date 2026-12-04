@@ -130,6 +130,21 @@ type ShellWorkspace struct {
 	// than letting a surface read "no handle" as "dead".
 	syncSubs map[string]*entitysdk.RawSubscription
 
+	// folderFollows holds the RUNNING standing pull per followed folder,
+	// keyed by workbench.FolderFollowKey, so `folder unfollow` stops exactly
+	// the one it started.
+	//
+	// ⛔ **Unlike syncSubs, a restored follow is NOT live until something
+	// restarts it.** A sync's subscription is persistent kernel state the
+	// engine rebuilds at open, so a restored sync works with its handle
+	// living somewhere this workspace cannot see. A FOLLOW is a goroutine in
+	// this process: the declaration under `app/workbench/folder-follows/`
+	// survives a restart and the loop does not. `folder follows` reports
+	// declared and running as two columns for that reason — SyncRow.Live's
+	// lesson, where the honest answer was a distinction rather than a
+	// default.
+	folderFollows map[string]*workbench.FolderFollow
+
 	// BlobResolve is the workbench cross-peer materialization handler
 	// used by the `sync` verb. Bound at workspace construction by
 	// shellboot; nil when the workbench handlers aren't wired.
@@ -167,6 +182,52 @@ func NewShellWorkspace(local *entitysdk.AppPeer, localAlias, identity string) *S
 		Identity:  identity,
 		mountSubs: map[string]*entitysdk.RawSubscription{},
 		syncSubs:  map[string]*entitysdk.RawSubscription{},
+
+		folderFollows: map[string]*workbench.FolderFollow{},
+	}
+}
+
+// registerFolderFollow records a running standing pull. Overwrites any prior
+// entry for the pair, stopping it first — re-following the same folder from
+// the same peer must not leave two loops converging it.
+func (ws *ShellWorkspace) registerFolderFollow(remotePeerID, folderID string, f *workbench.FolderFollow) {
+	if ws.folderFollows == nil {
+		ws.folderFollows = map[string]*workbench.FolderFollow{}
+	}
+	key := workbench.FolderFollowKey(remotePeerID, folderID)
+	if prior, ok := ws.folderFollows[key]; ok && prior != nil {
+		_ = prior.Stop()
+	}
+	ws.folderFollows[key] = f
+}
+
+// takeFolderFollow removes and returns the running follow for a pair, or nil.
+func (ws *ShellWorkspace) takeFolderFollow(remotePeerID, folderID string) *workbench.FolderFollow {
+	key := workbench.FolderFollowKey(remotePeerID, folderID)
+	f, ok := ws.folderFollows[key]
+	if !ok {
+		return nil
+	}
+	delete(ws.folderFollows, key)
+	return f
+}
+
+// RunningFolderFollow returns the running follow for a pair, if this process
+// is running one.
+func (ws *ShellWorkspace) RunningFolderFollow(remotePeerID, folderID string) (*workbench.FolderFollow, bool) {
+	f, ok := ws.folderFollows[workbench.FolderFollowKey(remotePeerID, folderID)]
+	return f, ok && f != nil
+}
+
+// StopAllFolderFollows ends every running follow and leaves every declaration
+// alone, which is what a process shutdown means: *we stop converging*, not
+// *forget what we were converging*.
+func (ws *ShellWorkspace) StopAllFolderFollows() {
+	for key, f := range ws.folderFollows {
+		if f != nil {
+			_ = f.Stop()
+		}
+		delete(ws.folderFollows, key)
 	}
 }
 

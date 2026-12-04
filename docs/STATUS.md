@@ -1,8 +1,87 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-24 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-25 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §81 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> **STARTING WORK? Read §83 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> if nothing else:** **a folder keeps itself in step now** — alice commits, bob's folder converges,
+> bob's bytes arrive, nobody types anything, and **a delete travels on the same road**, which is
+> the live mirror road's permanent hole. `workbench/folder_follow.go`; verbs `folder follow` /
+> `unfollow` / `follows`; resumed automatically on `connect`. With §82's byte leg that is
+> **increments 1 and 2 of the main line** (`docs/architecture/DIRECTION-FILES-AND-FOLDERS.md` §10).
+> ⭐ **The finding worth carrying forward, and it is routed:** we built it as a **watcher, not a
+> continuation chain**, because **a continuation cannot iterate on the caller side** — core-go's own
+> stated reason `pull` exists as one dispatched op — so the spec's recommended shape
+> (*subscribe head → a continuation runs a pull*) **converges listings and brings no content.** The
+> shape is **three** elements: subscribe-head → `pull` → **per-file byte leg**. Routed to
+> browser-rust (who would have built the recommendation as written) and core-go (who offered to
+> build a reference of it) as `-25-a`. ⚠ **What the watcher costs:** it runs in our process, so
+> nothing converges between a crash and the restart; the declaration is durable and `connect`
+> resumes it, and `folder follows` prints **declared** and **running** as two columns because after
+> a restart every follow is the first and none is the second, with nothing else saying so.
+> ⭐ **`Engine.Stop` is called in our close path** (closes our own `-23-b`): `Close` cancelled the
+> engine and never waited, so `peer.Close` shut the store under a delivery in flight. Bounded at
+> 5s, timeout **reported**.
+> ⛔ **And the gate I wrote for that is VACUOUS — checked by deleting the fix, both tests still
+> pass, `-count=3`, zero races.** It cannot be made real from the caller's side: no
+> *are-your-shards-running* observable, the store is closed before anything is readable, and a
+> duration assertion flakes. Named in the test header, in memory, and in the packet. **Second
+> vacuous-gate shape in two days** — yesterday's was a `404 not_found` an unregistered handler also
+> satisfies. ⭐ **A gate is vacuous until you have seen it fail.**
+> ⚠ **We are declining core-go's *"no more two-peer code until arch rules the 3+ peer identity"***,
+> in writing to them rather than by silence: a pull is pairwise by construction, so a mesh is N
+> standing pulls either way, and the byte leg and disk binding are needed in every topology. **We
+> are not writing any 3+ topology code.**
+> **Tree: `entitysdk` green (254s), `workbench` green (29s), `shellcmd` at its one known red
+> (`TestInstallRevisionMirrorChain_DeliversIntoPublisherNamespace`, blocked on core-go);
+> `shellboot` green, 437s.**
+> ⚠ **One `shellboot` red appeared and did not reproduce**, and it is recorded rather than
+> dismissed: `TestHandlerGrantMigration_RestartMigratesTheInstalledGrant` failed once with
+> `database is locked` at its second `Bootstrap` **after a `Close` that returned `nil`** — a store
+> handle outliving a successful close, which is the mechanism core-go named two more instances of
+> (their clock ticker and file watcher cannot be stopped cleanly either). Passes alone `-count=3`;
+> the full suite re-run at the same commit is green. **Not bisected, because it does not
+> reproduce** — and if it recurs the thing to capture is which goroutine still holds the file, not
+> another run. `TESTING-AND-SWEEPS.md` carries it.**
+> **Next: increment 3, the disk binding** — §10.2, whose ingest half is blocked on the kernel
+> binding `app/files/file` instead of `local/files/file`. Then §82.
+>
+> **§82.** ⛔ **Its sentence is the one to read even
+> if nothing else:** **the thing this product is for had no owner, and ten sessions of real work
+> went into the edges of it.** The operator said so, and the measurement agrees. **What ships as
+> file sync is the road the files spec forbids** (mount + delivery: automatic, on disk, and with no
+> ordering authority, so a peer that was offline for a delete reinstates the file and `resync`
+> spreads it); **what is correct is the `pull` road, and it was not a product** — no bytes, no
+> clock, no disk. ⭐ **The byte leg is now built and reachable**: `workbench.FetchFolderBytes`
+> (`workbench/files_byte_fetch.go`), run by `folder pull` and by the new `folder fetch`, measured
+> on two real peers under the scoped grant set — and the grant set moved to **A5-1's road** in the
+> same change, which discharges part of `A-23b-2`'s breaking half. Before this, F-14's second leg
+> existed **only inside a test** that drove `FetchBlobClosure` by hand: *a leg exercised only by a
+> test is a leg the product does not have*, and the grant entry for it read as covered the whole
+> time.
+> ⛔ **Three defects in the new road, all found by running it rather than by reading it, and the
+> second is the one to remember:** `.folder` was excluded by comparing a **peer-qualified** listed
+> path against an unqualified composed one, so a folder's own record was reported as *a file that
+> is not a file*, for every folder; **`harvestChunks`' rule — harvest only what you asked for — was
+> obeyed so literally that the chunks served inline beside the blob were thrown away and fetched
+> again, two rounds for a five-byte file**, with nothing failing and the only evidence a round count
+> (the fix: a **verified** blob's own chunk list is a statement we authenticated, so harvesting
+> those hashes *is* asking for them); and our own first arm for A5-1 **item 2** actually measured
+> **item 1**, because a record at a path the holder has nothing at is a `404`, not a `missing`.
+> ⚠ **The drain loop is unreached at 3 MiB** — our holder includes the whole closure at any size —
+> so it is a **named hole**, not coverage.
+> ⭐ **The main line is now written down, in `docs/architecture/DIRECTION-FILES-AND-FOLDERS.md`
+> §10**, because *what's next* lived in a handoff and a handoff loses to a packet every time. Order:
+> **(1) the byte leg ✅ · (2) the standing pull — subscribe to the counterpart's revision head, a
+> continuation runs the pull when it moves; NOTHING anywhere has this, core-go's 2026-11-24 review
+> found neither application seat does · (3) the disk binding — expressible today as a root mapping
+> at the folder's prefix, ingest half blocked on the kernel binding `app/files/file` instead of
+> `local/files/file`, which is core-go's own next step.** ⚠ **We decline the *stop all two-peer work
+> until arch rules the 3+ peer identity* recommendation, and say so rather than stalling:** the
+> ruling decides how a group *addresses* a folder; a mesh is N standing pulls either way, and all
+> three increments are needed in every topology. **Tree: `workbench` green (33s, `-race`);
+> `shellcmd` under measurement at the time of writing.** Then §81.
+>
+> **§81.** ⛔ **Its sentence is the one to read even
 > if nothing else:** **the sibling kernel moved from `38a59717` to `6a6ed24f` while nobody here was
 > looking, and two landed substrate changes were waiting in it** — so yesterday's *"9 PASS / 2 FAIL,
 > no regression"* was true of a kernel we are no longer compiling against. The tree is **9 PASS /

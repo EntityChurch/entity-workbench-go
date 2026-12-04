@@ -49,13 +49,34 @@ import (
 func pullRoadPeers(t *testing.T) (alice, bob *entitysdk.AppPeer, ctx context.Context, connect func()) {
 	t.Helper()
 
-	alice, err := entitysdk.CreatePeer(entitysdk.PeerConfig{ListenAddr: "127.0.0.1:0"})
+	// ⛔ **Both peers register `app/files`, because production does on every
+	// peer** (`shellboot/bootstrap.go`, `BR-22c-2`: any host that keeps the
+	// `files/` domain registers it). The first run of the byte leg here
+	// failed `404 handler_not_found` for exactly this reason — the handler is
+	// registered in `shellboot`, which `workbench` cannot import, so a
+	// fixture that builds a bare peer measures a host that serves no folder
+	// bytes to anybody. A fixture missing a handler the product has is a
+	// fixture measuring a different host.
+	filesHandlers := []entitysdk.HandlerRegistration{{
+		Pattern: workbench.FilesHandlerPattern,
+		Handler: workbench.NewFilesHandler(),
+	}}
+
+	alice, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
+		ListenAddr: "127.0.0.1:0",
+		Handlers:   filesHandlers,
+	})
 	if err != nil {
 		t.Fatalf("CreatePeer alice: %v", err)
 	}
 	t.Cleanup(func() { _ = alice.Close() })
 
-	bob, err = entitysdk.CreatePeer(entitysdk.PeerConfig{})
+	bob, err = entitysdk.CreatePeer(entitysdk.PeerConfig{
+		Handlers: []entitysdk.HandlerRegistration{{
+			Pattern: workbench.FilesHandlerPattern,
+			Handler: workbench.NewFilesHandler(),
+		}},
+	})
 	if err != nil {
 		t.Fatalf("CreatePeer bob: %v", err)
 	}
@@ -169,16 +190,39 @@ func TestFilesFolderPull_ScopedGrants_ConvergesAndBytesArrive(t *testing.T) {
 		t.Fatalf("bob's record at %s did not decode: %v", write.Path, err)
 	}
 
-	// ⭐ F-14's second leg under the same grant, and the entry that makes
-	// it work is the one nobody would have written: `system/content:get`
-	// needs `system/content/*` as well as the bare namespace, because
-	// `-L` checks the caller's `get` on `{namespace}/{hex(H)}` per hash
-	// and answers a refusal as `missing`.
-	if err := bob.ContentAt(alice.PeerID()).FetchBlobClosure(ctx, filesplane.ContentNamespace(folderID), arrivedFile.Content); err != nil {
-		t.Fatalf("byte leg for %s under the scoped grant: %v", arrivedFile.Content, err)
+	// ⭐ F-14's second leg under the same grant, **on A5-1's road**. This
+	// assertion drove `ContentClient.FetchBlobClosure` against a per-folder
+	// content namespace until 2026-11-25, and the entry that made it work was
+	// the one nobody would have written (`system/content/*` as well as the
+	// bare namespace, because `-L` checks `get` per hash and answers a
+	// refusal as `missing`). A5-1 withdrew that whole road: the bytes are
+	// read THROUGH THE FOLDER, at `app/files` `get-request` on the file's own
+	// path. The old call now fails 403 here, which is the migration being
+	// real rather than a rename.
+	got, err := workbench.FetchFolderBytes(ctx, bob, folderID, alice.PeerID(),
+		workbench.FolderBytesOptions{})
+	if err != nil {
+		t.Fatalf("byte leg under the scoped grant: %v\n"+
+			"  granted: %s", err, workbench.SummarizeGrants(grants))
+	}
+	if got.Fetched != 1 || got.Pending() != 0 {
+		t.Fatalf("byte leg: fetched=%d pending=%d, want 1 and 0 — %s\n"+
+			"  files: %+v", got.Fetched, got.Pending(), got.Summary(), got.Files)
 	}
 	if !bob.Store().ContentStore().Has(arrivedFile.Content) {
-		t.Fatalf("after the byte leg bob still does not hold %s", arrivedFile.Content)
+		t.Fatalf("the byte leg reported fetched and bob does not hold %s", arrivedFile.Content)
+	}
+
+	// Re-running it is the idempotence the caller relies on to run this after
+	// every pull without asking whether it is needed.
+	again, err := workbench.FetchFolderBytes(ctx, bob, folderID, alice.PeerID(),
+		workbench.FolderBytesOptions{})
+	if err != nil {
+		t.Fatalf("second byte leg: %v", err)
+	}
+	if again.Held != 1 || again.Fetched != 0 {
+		t.Errorf("second run: held=%d fetched=%d, want 1 and 0 — a closure already here "+
+			"must cost no dispatch", again.Held, again.Fetched)
 	}
 }
 

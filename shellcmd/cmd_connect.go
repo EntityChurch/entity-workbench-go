@@ -72,11 +72,32 @@ func cmdConnect(sh *Shell, args []string) (Result, error) {
 	// `status` reporting an action, and never "settled", immediately
 	// after the operator had connected by hand.
 
+	// Resume the standing pull for any folder we declare as followed from
+	// this peer. ⭐ **This is what makes `folder follow` survive a restart at
+	// all**: the declaration is durable and the loop is a goroutine, so
+	// without this line a person's folders are listed as followed and have not
+	// converged since the process last started — the quietest possible
+	// failure. On connect rather than at boot, because a follow needs its
+	// counterpart reachable and at boot there are no connections.
 	short := peerID
 	if len(short) > 12 {
 		short = short[:12] + "..."
 	}
-	return MessageResult(fmt.Sprintf("connected to %s (%s, peer-id %s)", alias, addr, short)), nil
+	msg := fmt.Sprintf("connected to %s (%s, peer-id %s)", alias, addr, short)
+	restored, problems := RestoreFolderFollows(sh, peerID)
+	if restored == 0 && len(problems) == 0 {
+		return MessageResult(msg), nil
+	}
+	lines := []string{msg}
+	if restored > 0 {
+		lines = append(lines, fmt.Sprintf("  resumed %d followed folder(s) from %s", restored, alias))
+	}
+	for _, p := range problems {
+		// Named, not swallowed: a follow that could not be resumed is a folder
+		// that will not converge, and the person is the only one who can act.
+		lines = append(lines, "  ! could not resume "+p)
+	}
+	return LinesResult(lines), nil
 }
 
 // cmdDisconnect implements `disconnect <alias>`. Closes the cached

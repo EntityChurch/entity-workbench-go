@@ -46,7 +46,10 @@ func cmdFolder(sh *Shell, args []string) (Result, error) {
 	if len(args) == 0 {
 		return Result{}, fmt.Errorf("usage: folder new <label> | folder ls | folder show <id> | " +
 			"folder write <id> <name> <text…> | folder rm <id> <name> | folder versions <id> [on] | " +
-			"folder pull <id> <remote-alias> [remote-id]")
+			"folder pull <id> <remote-alias> [remote-id] [--records-only] | " +
+			"folder fetch <id> <remote-alias> [remote-id] | " +
+			"folder follow <id> <remote-alias> [remote-id] | " +
+			"folder unfollow <id> <remote-alias> | folder follows")
 	}
 	switch args[0] {
 	case "new":
@@ -63,9 +66,18 @@ func cmdFolder(sh *Shell, args []string) (Result, error) {
 		return cmdFolderVersions(sh, args[1:])
 	case "pull":
 		return cmdFolderPull(sh, args[1:])
+	case "fetch":
+		return cmdFolderFetch(sh, args[1:])
+	case "follow":
+		return cmdFolderFollow(sh, args[1:])
+	case "unfollow":
+		return cmdFolderUnfollow(sh, args[1:])
+	case "follows":
+		return cmdFolderFollows(sh, args[1:])
 	default:
-		return Result{}, fmt.Errorf("folder: unknown sub-verb %q (new | ls | show | write | rm | versions | pull)",
-			args[0])
+		return Result{}, fmt.Errorf(
+			"folder: unknown sub-verb %q (new | ls | show | write | rm | versions | pull | "+
+				"fetch | follow | unfollow | follows)", args[0])
 	}
 }
 
@@ -363,8 +375,23 @@ func cmdFolderVersions(sh *Shell, args []string) (Result, error) {
 // Between two of one person's devices the id is the same and the
 // argument is left off.
 func cmdFolderPull(sh *Shell, args []string) (Result, error) {
+	// `--records-only` stops after the records. F-14 makes *which bytes a
+	// device keeps* that device's choice, and the per-device record that
+	// choice belongs in does not exist yet — so this flag is the interim
+	// surface for it, and it is a flag rather than the default because a
+	// person who asks for a folder means the files in it.
+	recordsOnly := false
+	var positional []string
+	for _, a := range args {
+		if a == "--records-only" {
+			recordsOnly = true
+			continue
+		}
+		positional = append(positional, a)
+	}
+	args = positional
 	if len(args) < 2 || len(args) > 3 {
-		return Result{}, fmt.Errorf("usage: folder pull <id> <remote-alias> [remote-id]")
+		return Result{}, fmt.Errorf("usage: folder pull <id> <remote-alias> [remote-id] [--records-only]")
 	}
 	id, alias := args[0], args[1]
 	var opts workbench.FilesFolderPullOptions
@@ -416,5 +443,288 @@ func cmdFolderPull(sh *Shell, args []string) (Result, error) {
 	for _, note := range res.Notes {
 		lines = append(lines, "", "  note: "+note)
 	}
+
+	// F-14's second leg, in the same verb and reported as its own section.
+	//
+	// ⚠ **The two legs stay visibly separate and that is the MUST, not a
+	// layout choice.** F-14 forbids reporting a pull's success as the folder
+	// being on this device, so the records line and the bytes line are never
+	// merged into one verdict: a person has to be able to see that the shape
+	// converged and the content did not.
+	if recordsOnly {
+		lines = append(lines, "",
+			"  bytes:   not fetched (--records-only) — the files are listed here and their "+
+				"content is still on "+alias,
+			"           run `folder fetch "+id+" "+alias+"` to bring it here")
+		return LinesResult(lines), nil
+	}
+	bytes, err := workbench.FetchFolderBytes(context.Background(), sh.Local.Peer, id, pc.PeerID,
+		workbench.FolderBytesOptions{RemoteFolderID: opts.RemoteFolderID})
+	if err != nil {
+		// The records DID converge, so this is reported and not returned as
+		// the verb's error: losing the first leg's result because the second
+		// failed would make a person re-run a merge that already happened.
+		lines = append(lines, "",
+			"  bytes:   the byte leg could not run: "+err.Error(),
+			"           the records above converged; retry with `folder fetch "+id+" "+alias+"`")
+		return LinesResult(lines), nil
+	}
+	lines = append(lines, "", "  bytes:   "+bytes.Summary())
+	lines = append(lines, folderBytesDetail(bytes, alias)...)
 	return LinesResult(lines), nil
+}
+
+// cmdFolderFetch runs F-14's second leg on its own, for a folder whose
+// records are already here.
+//
+// It exists as its own verb for the two states `folder pull` leaves behind: a
+// `--records-only` pull, and a pull whose holder went away mid-leg. Both are
+// *the folder is listed and some of it has no bytes*, and the fix for both is
+// to ask again — so the surface that asks again is a verb rather than a
+// repeated pull, which would re-merge to say nothing new.
+func cmdFolderFetch(sh *Shell, args []string) (Result, error) {
+	if len(args) < 2 || len(args) > 3 {
+		return Result{}, fmt.Errorf("usage: folder fetch <id> <remote-alias> [remote-id]")
+	}
+	id, alias := args[0], args[1]
+	var opts workbench.FolderBytesOptions
+	if len(args) == 3 {
+		opts.RemoteFolderID = args[2]
+	}
+	pc, ok := sh.Conns[alias]
+	if !ok {
+		return Result{}, fmt.Errorf("not connected: %s (use 'connect <alias> <addr>' first)", alias)
+	}
+	res, err := workbench.FetchFolderBytes(context.Background(), sh.Local.Peer, id, pc.PeerID, opts)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder fetch: %w", err)
+	}
+	lines := append([]string{res.Summary(), ""}, folderBytesDetail(res, alias)...)
+	return LinesResult(lines), nil
+}
+
+// folderBytesDetail is the per-file report, listing only what a person has to
+// act on.
+//
+// ⛔ **A file whose bytes are elsewhere is never called missing, empty or
+// deleted** — F-14 fixes those words as MUST NOTs, because each of them says
+// *this file is gone* about a file that is perfectly intact on another device.
+// The sentence is *not available until <holder> is reachable*.
+func folderBytesDetail(b workbench.FolderBytes, alias string) []string {
+	var lines []string
+	for _, f := range b.Files {
+		switch f.Status {
+		case workbench.FolderBytesHeld, workbench.FolderBytesFetched:
+			continue
+		case workbench.FolderBytesNotHeldThere:
+			lines = append(lines, fmt.Sprintf("    · %s — listed here; %s does not hold its content (%s)",
+				f.Rel, alias, f.Reason))
+		case workbench.FolderBytesUnavailable:
+			lines = append(lines, fmt.Sprintf("    · %s — listed here, not available until %s is reachable (%s)",
+				f.Rel, alias, f.Reason))
+		case workbench.FolderBytesNotAFile:
+			lines = append(lines, fmt.Sprintf("    ! %s — %s", f.Rel, f.Reason))
+		}
+	}
+	if len(lines) > 0 {
+		lines = append([]string{fmt.Sprintf("  %d file(s) need attention:", len(lines))}, lines...)
+	}
+	return lines
+}
+
+// cmd_folder_follow — the standing pull's verb surface.
+//
+// ⭐ **This is the verb the product was missing.** Every other folder verb is
+// one act by one person: create, write, share, accept, pull, fetch. `folder
+// follow` is the one that makes a folder stay the same on two devices without
+// anybody doing anything, which is what a person means by *sync*.
+//
+// The three verbs are deliberately not two. `follows` exists because a
+// standing thing with no listing is a standing thing nobody can check, and the
+// column it exists for is **declared vs running**: the declaration is durable
+// and the loop is a goroutine in this process, so after a restart every follow
+// is declared and none is running until something restarts it. Reporting one
+// number would be reporting whichever of those two we happened to read.
+
+// cmdFolderFollow starts the standing pull for one folder from one peer.
+func cmdFolderFollow(sh *Shell, args []string) (Result, error) {
+	if len(args) < 2 || len(args) > 3 {
+		return Result{}, fmt.Errorf("usage: folder follow <id> <remote-alias> [remote-id]")
+	}
+	id, alias := args[0], args[1]
+	var opts workbench.FolderFollowOptions
+	if len(args) == 3 {
+		opts.RemoteFolderID = args[2]
+	}
+	pc, ok := sh.Conns[alias]
+	if !ok {
+		return Result{}, fmt.Errorf("not connected: %s (use 'connect <alias> <addr>' first)", alias)
+	}
+
+	follow, err := workbench.StartFolderFollow(context.Background(), sh.Local.Peer, id, pc.PeerID, opts)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder follow: %w", err)
+	}
+
+	// The declaration, so a restart knows what to restore. Written AFTER the
+	// follow established: a declaration for a follow that was refused would
+	// make every subsequent boot retry something that cannot work, and report
+	// it as restored.
+	if err := workbench.SaveFolderFollow(sh.Local.Peer.Store(), workbench.FolderFollowBindingData{
+		RemotePeerID:   pc.PeerID,
+		FolderID:       id,
+		RemoteFolderID: opts.RemoteFolderID,
+		HeadPath:       follow.HeadPath(),
+		SubscriptionID: follow.SubscriptionID(),
+	}); err != nil {
+		_ = follow.Stop()
+		return Result{}, fmt.Errorf("folder follow: established and could not be recorded, "+
+			"so it is stopped rather than left running undeclared: %w", err)
+	}
+	sh.registerFolderFollow(pc.PeerID, id, follow)
+
+	lines := []string{
+		fmt.Sprintf("following %s from %s", id, alias),
+		"",
+		fmt.Sprintf("  watching: %s", follow.HeadPath()),
+		fmt.Sprintf("  on %s's commit, this device pulls the folder and fetches the bytes", alias),
+	}
+	if run, ok := follow.Last(); ok {
+		lines = append(lines, "", "  "+folderFollowRunLine(run))
+	}
+	return LinesResult(lines), nil
+}
+
+// cmdFolderUnfollow stops the standing pull and drops the declaration.
+func cmdFolderUnfollow(sh *Shell, args []string) (Result, error) {
+	if len(args) != 2 {
+		return Result{}, fmt.Errorf("usage: folder unfollow <id> <remote-alias>")
+	}
+	id, alias := args[0], args[1]
+	pc, ok := sh.Conns[alias]
+	if !ok {
+		return Result{}, fmt.Errorf("not connected: %s", alias)
+	}
+
+	var lines []string
+	if follow := sh.takeFolderFollow(pc.PeerID, id); follow != nil {
+		if err := follow.Stop(); err != nil {
+			// Reported, not returned: the loop is stopped either way, and the
+			// remote cancel failing is a thing the person should see rather
+			// than a reason to leave the follow registered.
+			lines = append(lines, "  note: the subscription could not be cancelled at "+
+				alias+": "+err.Error())
+		}
+	} else {
+		lines = append(lines, "  note: nothing was running here for that pair — "+
+			"declared follows are not running until something restarts them")
+	}
+	removed, err := workbench.RemoveFolderFollow(sh.Local.Peer.Store(), pc.PeerID, id)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder unfollow: %w", err)
+	}
+	if !removed {
+		lines = append(lines, "  note: no declaration was bound for that pair either")
+	}
+	return LinesResult(append([]string{
+		fmt.Sprintf("no longer following %s from %s", id, alias), ""}, lines...)), nil
+}
+
+// cmdFolderFollows lists what this peer follows, declared and running.
+func cmdFolderFollows(sh *Shell, args []string) (Result, error) {
+	if len(args) != 0 {
+		return Result{}, fmt.Errorf("usage: folder follows")
+	}
+	declared, undecodable := workbench.LoadFolderFollows(sh.Local.Peer.Store())
+	if len(declared) == 0 && len(undecodable) == 0 {
+		return LinesResult([]string{
+			"this device follows no folders",
+			"",
+			"  `folder follow <id> <remote-alias>` keeps a folder in step with that peer:",
+			"  their commit, this device pulls and fetches the bytes, with nobody asking",
+		}), nil
+	}
+	lines := []string{fmt.Sprintf("%d folder(s) declared as followed:", len(declared)), ""}
+	for _, d := range declared {
+		alias := sh.AliasFor(d.RemotePeerID)
+		if alias == "" {
+			alias = d.RemotePeerID
+		}
+		follow, running := sh.RunningFolderFollow(d.RemotePeerID, d.FolderID)
+		state := "DECLARED, not running in this process"
+		if running {
+			state = "running"
+		}
+		lines = append(lines, fmt.Sprintf("  %s from %s — %s", d.FolderID, alias, state))
+		if running {
+			if run, ok := follow.Last(); ok {
+				lines = append(lines, "      "+folderFollowRunLine(run))
+			} else {
+				lines = append(lines, "      no run yet")
+			}
+		}
+	}
+	for _, u := range undecodable {
+		lines = append(lines, "", "  ! "+u+" is at a follow path and is not a follow record")
+	}
+	return LinesResult(lines), nil
+}
+
+// folderFollowRunLine is one run, said in a sentence.
+//
+// ⛔ **It never reports a run as simply fine.** F-14 makes *the records
+// converged* and *the folder is here* different claims, so the three states a
+// run can leave — converged, records-only, failed — each get their own
+// sentence, and the pending count is never rendered as a file being missing.
+func folderFollowRunLine(run workbench.FolderFollowRun) string {
+	switch {
+	case run.Err != "":
+		return fmt.Sprintf("run %d (%s) did not complete: %s", run.Seq, run.Trigger, run.Err)
+	case len(run.Conflicts) > 0:
+		return fmt.Sprintf("run %d (%s): %s, %d conflicted path(s) to resolve, %d file(s) fetched",
+			run.Seq, run.Trigger, run.MergeStatus, len(run.Conflicts), run.Fetched)
+	case run.Pending > 0:
+		return fmt.Sprintf("run %d (%s): %s, %d file(s) fetched, %d not available until the "+
+			"holder is reachable", run.Seq, run.Trigger, run.MergeStatus, run.Fetched, run.Pending)
+	default:
+		return fmt.Sprintf("run %d (%s): %s, %d file(s) fetched, every file is on this device",
+			run.Seq, run.Trigger, run.MergeStatus, run.Fetched)
+	}
+}
+
+// RestoreFolderFollows restarts the standing pull for every folder this peer
+// declares as followed from the named counterpart.
+//
+// ⭐ **This is the half `sync_binding.go` paid for, and the shape differs.** A
+// sync's subscription is persistent kernel state the engine rebuilds at open,
+// so a restored sync works without anything on our side. A follow's loop is a
+// goroutine, so the declaration alone restores nothing — and the failure is
+// silent in the worst way: `folder follows` lists the folder, the person
+// believes it is syncing, and it has not converged since the last restart.
+//
+// Called on connect rather than at boot, because a follow needs its
+// counterpart reachable: at boot there are no connections yet, and a restore
+// that ran then would fail every follow and declare them all broken.
+func RestoreFolderFollows(sh *Shell, remotePeerID string) (restored int, problems []string) {
+	declared, undecodable := workbench.LoadFolderFollows(sh.Local.Peer.Store())
+	problems = append(problems, undecodable...)
+	for _, d := range declared {
+		if d.RemotePeerID != remotePeerID {
+			continue
+		}
+		if _, already := sh.RunningFolderFollow(d.RemotePeerID, d.FolderID); already {
+			continue
+		}
+		follow, err := workbench.StartFolderFollow(context.Background(), sh.Local.Peer,
+			d.FolderID, d.RemotePeerID, workbench.FolderFollowOptions{
+				RemoteFolderID: d.RemoteFolderID,
+			})
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s from %s: %v", d.FolderID, remotePeerID, err))
+			continue
+		}
+		sh.registerFolderFollow(d.RemotePeerID, d.FolderID, follow)
+		restored++
+	}
+	return restored, problems
 }
