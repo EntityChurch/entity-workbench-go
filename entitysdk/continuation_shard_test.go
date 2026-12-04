@@ -379,7 +379,15 @@ func newContForkRig(t testing.TB, w, h, k int, seed []uint64, pattern string) *c
 			Operation: "eval",
 			Resource:  &types.ResourceTarget{Targets: []string{base.shards[j]}},
 			Params:    emptyParams,
-			DeliverTo: &types.DeliverySpec{URI: slot, Operation: "advance"},
+			// Fully qualified, which is one of the two legal spellings
+			// (V7 §1.4) and the one our production code uses. ⚠ It used
+			// to be the only one go accepted; that is fixed, and
+			// `exp_compute_chain_step_test.go` exercises the relative
+			// form through a real chain.
+			DeliverTo: &types.DeliverySpec{
+				URI:       "entity://" + base.ap.PeerID() + "/" + slot,
+				Operation: "advance",
+			},
 		}
 		entitysdk.SetDefaultDispatchCap(base.ap.OwnerCapability().ContentHash, &cd)
 		ce, err := cd.ToEntity()

@@ -8,10 +8,39 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
 
 ---
 
+- **⛔ BEFORE YOU WIDEN A SWEEP: MAKE IT FAIL FIRST, AND CHECK THAT ITS POSITIVE CANNOT BE PRODUCED
+  BY A COMMENT.** `make reachability`'s noun arm asked *"is this `workbench/` noun reached from a
+  second non-test file"* by grepping each file whole, so a `[WriteFilesFile]` in **another file's
+  doc comment** satisfied it. With all three new `files/`-plane calls renamed out of `shellcmd/`,
+  the target still printed **`ok` at the same subject count** — the gate reporting a model as
+  shipped on the strength of prose describing it. The same minute showed the companion half: the
+  arm's verb vocabulary was `Create|List|Load|Save|Remove`, so four newly-added models were
+  outside its corpus entirely and nothing had ever looked at them. ⚠ **Its own FLOOR did not
+  protect it**: a floor proves the corpus is non-empty, never that it is the right corpus, and the
+  subjects it counted were real. Full entry and the rule: **AP123** in the discipline charter. The
+  mutation check is the enforcement and **is not automated** — rename a `workbench.<Verb><Noun>`
+  call out of `shellcmd/`, confirm the target reports that noun and exits 1, and put the result in
+  the commit.
+
+
 - **`make test-each` is the target to reach for when you want to know the state of the
   tree.** It runs every suite **to completion** regardless of failures, prints a pass/fail
   table with per-suite timings, leaves logs in `.test-logs/`, and exits non-zero if any
   failed. ~12 min.
+- **⛔ A PANICKING TEST MAKES EVEN `test-each`'s FAILURE LIST A LOWER BOUND — *per suite*, which is
+  the one gap the target does not close.** `test-each` runs every **suite** to completion, so it is
+  immune to the `make test` problem; it is **not** immune to a panic *inside* one suite. A panic
+  takes down the whole test binary, so every test in that package that had not yet run **never
+  runs and is never reported**. Measured 2026-11-12: a sweep listed **4** sdk failures with a
+  `panic: index out of range` among them; the four were fixed, the sweep re-run, and a **fifth**
+  test in the same package failed for the identical cause — it had simply been downstream of the
+  panic. ⚠ **The tell is a `panic:` anywhere in `.test-logs/<suite>.log`**, and the correct response
+  is *fix the panic, then disbelieve that suite's list until it has been re-run* — not *fix the four
+  named tests*. ⇒ **When a sweep names a cause, grep the tree for the cause rather than fixing the
+  named tests one at a time.** `grep -rn '\.Assign('` found all seven call sites in a second and
+  would have found the fifth before the re-run. And prefer a checked length over
+  `result.Slice[0]` even in a test: the index panic reported as a crash in our SDK, hid four later
+  tests, and said nothing about the kernel having started answering differently.
 - `make test` — full sweep (`-race -count=1`); `entitysdk`/`shellcmd` slowest; pin tests
   live in `entitysdk`.
 - **AP15 is about fail-fast REPORTING, not about `make`** — the same defect lives inside any
@@ -252,6 +281,40 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   to you:** core-go's sat five weeks behind, their outbox never named us once in 145 packets, and
   the substrate still moved underneath. A clean outbox scan answers *what am I owed*, not *what
   moved under me.*
+- ⭐ **`TestStage4_CaseF_ConcurrentSameFile` is the SIXTH (2026-11-11), and it is the one whose
+  failure output points at the wrong line entirely.** The discriminator was applied: it failed one
+  `test-each` and the next full sweep at **the same commit** was `all 11 suites green`, `EXIT=0`.
+  ⛔ **What the log shows first is not what failed.** It prints
+  `DIVERGED (finding): peers ended with different content … each kept OWN content. See
+  FEEDBACK-STAGE-4-CONCURRENT-SAMEFILE.md` — which reads as a two-peer convergence regression with
+  a routed feedback document behind it, and sends you to arch. **It is a `t.Logf`.** That test
+  deliberately reports convergence-or-divergence as a *finding, not a failure*
+  (`cmd_stage4_case_f_concurrent_test.go`, the comment says so), so it cannot fail the run.
+  The only error in the block is four lines further down and belongs to the framework:
+  `testing.go:1369: TempDir RemoveAll cleanup: unlinkat /tmp/TestStage4_…: directory not empty` —
+  a **teardown race**, where a watcher goroutine writes into the temp directory after the body
+  ends and before `t.TempDir`'s cleanup runs. Nothing about conflicts, nothing about the protocol.
+  ⇒ **Read to the end of a failing test's block and find the line that is an ERROR rather than a
+  log.** `grep -A25 'FAIL: <name>'` and then look for `testing.go:` or a `t.Error`/`t.Fatal`
+  frame; a diagnostic `t.Logf` above it will be more specific, more alarming and irrelevant. This
+  is the third entry in this file about a failure message that sends you to the wrong place, and
+  the first where the misleading text is one the test author wrote on purpose and correctly.
+- ⛔ **The seventh load-dependent red (2026-11-11, third session) is ANONYMOUS, and that is the
+  finding.** `make test-shellcmd` went red at `b35fd6e` — a commit whose only `shellcmd` change was
+  a comment — and a second full run of the same suite at the same commit was **green (347s)**, which
+  is this tree's discriminator. So the verdict is load-dependent. **Which test failed is unknown and
+  unrecoverable**, because the run was launched as `make test-shellcmd 2>&1 | tail -5` in the
+  background: the exit status and the three `FAIL` lines survived and **every `--- FAIL` line, every
+  assertion message and the whole log did not.** The one part of a test run you are guaranteed to
+  need is the part a `tail` discards.
+  ⇒ **Never pipe a test run through `head`/`tail` when you are not watching it.** Redirect the whole
+  thing to a file and tail the FILE (`make test-shellcmd > /tmp/run.log 2>&1`, then grep it). `make
+  test-each` already does this for you — `.test-logs/<suite>.log` per suite — which is a further
+  reason to prefer it over a bare per-package run for anything you intend to quote. ⚠ And note what
+  the loss costs beyond this entry: a red whose test is unnamed cannot be compared against the six
+  known load-dependent ones, so it can neither join one of them nor be ruled out as a seventh
+  distinct failure. **This entry is a placeholder for a measurement, not a measurement.**
+
 - **`shellboot`'s two 2026-11-06 failures are the fourth and fifth load-dependent ones.**
   `TestRelationship_SurvivesRestart_WithNoOperatorAction` and
   `TestBootstrap_ANameDisclosingConfigDoesNotStopTheBoot` failed inside `test-each` and the whole
@@ -301,3 +364,24 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   design rationale and not just to a bug report. Keep the correction in the test's comment —
   `TestRowAdaptersDoNotCrossDecode` records that it failed first and why, so nobody re-derives the
   wrong hazard from the fixed code.
+- ⛔ **An exit code can belong to the wrapper rather than to the tests. Read the names.** A suite
+  run that is backgrounded, piped, or wrapped in anything reports *that* process's status, and a
+  harness which successfully captured a failing run exits **0** for having succeeded at capturing
+  it. This file's standing rule — never quote a failure count you did not read — has a sharper
+  corollary: **never quote a PASS you did not read either.** It happened here on 2026-11-11: a
+  backgrounded `make test-sdk` was read as green off `exit code 0` and reported as green, with
+  `FAIL entity-workbench-go/entitysdk` four lines above it in the same output.
+  ⇒ The only readings that mean anything are `--- FAIL:` lines, the per-package `ok` / `FAIL`
+  table, and the suite table `make test-each` prints. `grep -cE '^--- FAIL'` is the number; an exit
+  status is not.
+- ⭐ **A tripwire's instructions will tell you to delete it. Invert it instead.** The honest gate for
+  *a field we need does not exist upstream yet* asserts the **upstream condition** — the kernel's
+  own struct — rather than a boolean we control, so it cannot confuse *they have not shipped it*
+  with *we have not adopted it*. Such a test is written to go red on success, and its failure
+  message carries the adoption steps, usually ending *"and delete this test."*
+  **Deleting it is how an adoption silently un-adopts.** Invert it: make it assert that the
+  adoption holds, and assert it **by reading the value back from the kernel after a real
+  operation**, never from the literal in our own source — the source literal is the tempting
+  assertion and it passes while the write drops the field on the floor. Worked instance:
+  `TestWGO4_TheRetentionFlagDoesNotExistToSetYet` → `TestWGO4_EveryMountedRootDeclaresRetainContent`,
+  which mounts a real directory and decodes the config the handler persisted.

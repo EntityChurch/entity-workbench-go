@@ -256,8 +256,15 @@ func TestMultiStepComputeChain(t *testing.T) {
 		Target:    compute1Pattern,
 		Operation: "compute",
 		Params:    cbor.RawMessage(staticRaw),
+		// Fully qualified, which is one of the two legal spellings (V7
+		// §1.4) and the one our production code uses. ⚠ It used to be
+		// the only one go accepted — a spec-legal peer-relative
+		// `deliver_to.uri` came back `400 missing_deliver_token` — and
+		// that is fixed. The relative form is exercised through a real
+		// chain in `exp_compute_chain_step_test.go`; this one stays
+		// qualified so a regression in either spelling says which.
 		DeliverTo: &types.DeliverySpec{
-			URI:       trampolinePattern,
+			URI:       "entity://" + ap.PeerID() + "/" + trampolinePattern,
 			Operation: "deliver",
 		},
 	}

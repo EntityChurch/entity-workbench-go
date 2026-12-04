@@ -122,7 +122,25 @@ func TestRendezvous_TwoPeersSurfaceEachOtherAsCandidates(t *testing.T) {
 		t.Fatalf("bob surfaced %d candidates, want exactly 1 — alice deposited once and bob "+
 			"must not see his own absence of a deposit as a peer", len(cands))
 	}
-	c := cands[0]
+	obs := cands[0]
+
+	// **The observation is KEYED, and that is load-bearing.** A keyed
+	// sighting is bound at a stable path and a re-sighting refreshes
+	// `last_seen` without a write (DISCOVERY §3.0.1 rule 3); an UNKEYED one
+	// is rule 4 — kept until an explicit unbind, with no departure
+	// handling. A rendezvous deposit has a real departure signal, so
+	// reporting no key would silently opt this backend into the wrong rule.
+	if obs.Key == "" {
+		t.Error("observation carries no key — rule 4 is for one-shot backends with no TTL " +
+			"semantic (QR), and a deposit ages out of the bucket at the node's §4.5 TTL")
+	}
+	if obs.TTL != RendezvousDepositTTL {
+		t.Errorf("observation.TTL = %v, want %v — it must be the DEPOSIT's lifetime and not our "+
+			"poll cadence. ⚠ The substrate no longer doubles it into a grace window (we set "+
+			"CarrierNativeDeparture), but it is still the honest number to report and a reader "+
+			"of the observation should not have to infer it", obs.TTL, RendezvousDepositTTL)
+	}
+	c := obs.Candidate
 
 	if c.Backend != RendezvousBackendKind {
 		t.Errorf("candidate.backend = %q, want %q", c.Backend, RendezvousBackendKind)
@@ -159,6 +177,13 @@ func TestRendezvous_TwoPeersSurfaceEachOtherAsCandidates(t *testing.T) {
 	if hint.Deposit == "" {
 		t.Error("endpoint_hint carries no deposit id; two counterparts at one tag would be " +
 			"indistinguishable in every field but observed_at")
+	}
+	// The key IS the deposit. Two counterparts at one tag must key apart,
+	// and the same counterpart across polls must key together — the hint's
+	// deposit id is the only field with both properties.
+	if obs.Key != hint.Deposit {
+		t.Errorf("observation.Key = %q but the hint locates deposit %q; they must be the same "+
+			"identity or a re-sighting looks like a new peer", obs.Key, hint.Deposit)
 	}
 	if hint.Mode != RendezvousModeTag || hint.Label != "entity-church-rdv-gate" {
 		t.Errorf("endpoint_hint mode/label = %q/%q, want tag/entity-church-rdv-gate",
@@ -230,12 +255,20 @@ func TestRendezvous_CandidatesReachTheWatchablePrefix(t *testing.T) {
 // polls.
 //
 // The candidate entity embeds `observed_at`, so its content hash — and
-// therefore its storage path — changes every time it is minted. A
-// backend that re-emitted on every poll would mint a fresh entity per
-// poll and a consumer would show one peer N times. The mDNS path in this
-// tree has exactly that defect and works around it downstream with a
-// freshness+dedup pass in ReadDiscoveredCandidates; doing it at the
-// source instead is why ReadCandidates needs no such pass.
+// therefore an unkeyed storage path — changes every time it is minted. A
+// consumer would show one peer N times after N polls.
+//
+// ⚠ **The place that is prevented at MOVED, and the test now pins the new
+// mechanism rather than the old one.** It used to be this backend's job:
+// emit each deposit exactly once and never re-emit. Under the keyed
+// `discovery.Observation` contract it is the substrate's — it binds at
+// `CandidateKeyStoragePath(backend, key)`, a stable path, and
+// `sameObservation` ignores `observed_at`, so a re-sighting is a
+// `last_seen` refresh with no write. **Emitting once would now be a
+// defect**, because a keyed candidate that stops being observed is reaped
+// at the end of its grace window while its deposit is still in the
+// bucket. So the assertion is two-sided: every scan surfaces the standing
+// peer, and the prefix still holds exactly one.
 //
 // Tier: contract pin.
 func TestRendezvous_RescanDoesNotDuplicateAStandingPeer(t *testing.T) {
@@ -246,16 +279,105 @@ func TestRendezvous_RescanDoesNotDuplicateAStandingPeer(t *testing.T) {
 		t.Fatalf("alice.Announce: %v", err)
 	}
 	for i := 0; i < 3; i++ {
-		if _, err := bob.Scan(ctx, nil); err != nil {
+		obs, err := bob.Scan(ctx, nil)
+		if err != nil {
 			t.Fatalf("bob.Scan #%d: %v", i, err)
 		}
+		// Re-observing is required, not wasteful: this is what keeps the
+		// candidate's grace window from expiring under a peer who never
+		// left.
+		if len(obs) != 1 {
+			t.Fatalf("scan #%d surfaced %d observations, want 1 — a standing deposit must be "+
+				"re-observed on every poll or the substrate ages it out at 2×TTL", i, len(obs))
+		}
 	}
-	// Only the first scan surfaces the deposit; the rest see it already
-	// surfaced and return nothing new.
 	got := bobPeer.ReadCandidates(RendezvousBackendKind)
 	if len(got) != 1 {
 		t.Fatalf("three scans of one standing peer left %d candidates, want 1 — a peer who has "+
 			"not moved is not three peers", len(got))
+	}
+}
+
+// TestRendezvous_DepartureIsCarrierNative is DISCOVERY §3.0.1 rule 5,
+// and it is the enforcement point for a non-compliance we carried for
+// twelve weeks with a named cause.
+//
+// # What rule 5 says and why we could not keep it
+//
+// A keyed observation normally gets a local grace window of 2 × TTL,
+// because most backends cannot tell the substrate that a candidate
+// left. Rendezvous can: a node reaps a blob at its §4.5 TTL, so a
+// counterpart who stops re-offering falls out of the bucket, and
+// `reapDeparted` names them. Rule 5 says *"no second grace window is
+// applied on top of the carrier's."* **The `discovery.Observation`
+// contract had no way to say it** — that was the whole of the
+// non-compliance, it was recorded at `RendezvousDepositTTL` and routed
+// to core-go, and go answered with `CarrierNativeDeparture`.
+//
+// # ⛔ Why the second arm is not optional
+//
+// The flag makes the reap callback the **only** road by which a
+// candidate is ever removed: the age reaper never touches one that
+// carries it. So a backend that set the flag and failed to reap would
+// hold every peer it ever saw, forever, with nothing failing anywhere —
+// strictly worse than the double window it replaced. Asserting the flag
+// alone would pass in exactly that state. So this also drives a real
+// departure: alice stops offering, her deposit leaves the bucket, and
+// bob's candidate must go.
+//
+// Tier: contract pin + real-session integration.
+func TestRendezvous_DepartureIsCarrierNative(t *testing.T) {
+	_, alice, bob, _, bobPeer := rendezvousFixture(t, "entity-church-rdv-departure")
+	ctx := context.Background()
+
+	if err := alice.Announce(ctx, "rdv"); err != nil {
+		t.Fatalf("alice.Announce: %v", err)
+	}
+	obs, err := bob.Scan(ctx, nil)
+	if err != nil {
+		t.Fatalf("bob.Scan: %v", err)
+	}
+	if len(obs) != 1 {
+		t.Fatalf("bob surfaced %d observations, want 1", len(obs))
+	}
+
+	// Arm 1: the flag is set, which is what suppresses the second window.
+	if !obs[0].CarrierNativeDeparture {
+		t.Errorf("⛔ the observation does not carry CarrierNativeDeparture, so the substrate " +
+			"applies a 2×TTL grace window on top of a departure signal we already have — " +
+			"a candidate that demonstrably left goes on being offered to a person for " +
+			"another 60s (DISCOVERY §3.0.1 rule 5)")
+	}
+
+	if got := bobPeer.ReadCandidates(RendezvousBackendKind); len(got) != 1 {
+		t.Fatalf("bob holds %d candidates before the departure, want 1", len(got))
+	}
+
+	// Arm 2: the carrier's departure signal still removes the candidate.
+	//
+	// ⚠ **`AnnounceStop` is NOT the departure, and writing this test
+	// taught us that.** It cancels the re-offer loop and nothing else:
+	// alice's deposit stays in the node's bucket until the node reaps it
+	// at its own §4.5 TTL, so a scan right after it correctly still sees
+	// her and correctly keeps the candidate. *Having stopped announcing*
+	// and *having left the carrier* are a minute apart, and conflating
+	// them is how a test like this reports a reaping bug that is not
+	// there — which is exactly what it did on the first run.
+	//
+	// So the departure is driven at the one place that produces the
+	// signal: `reapDeparted` with the deposit absent from the bucket,
+	// which is what the `Scan` path calls once the node has reaped the
+	// blob. Waiting out the real TTL would measure the same line a
+	// minute later.
+	alice.AnnounceStop(ctx, "rdv")
+	bob.reapDeparted(map[string]bool{})
+
+	if got := bobPeer.ReadCandidates(RendezvousBackendKind); len(got) != 0 {
+		t.Errorf("⛔ bob still holds %d candidate(s) after the carrier stopped showing alice's "+
+			"deposit. With CarrierNativeDeparture set, the reap callback is the ONLY road to "+
+			"removal — the age reaper will never take these. A backend that claims a native "+
+			"departure signal and does not fire it accumulates every peer it ever saw, forever, "+
+			"and nothing reports it", len(got))
 	}
 }
 

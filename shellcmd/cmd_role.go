@@ -95,8 +95,20 @@ func cmdRoleAssign(sh *Shell, args []string) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("role assign: %w", err)
 	}
-	return MessageResult(fmt.Sprintf("assigned %s to %q in %q (caps issued: %d)",
-		shortHash(peerHash), roleName, contextName, len(res.DerivedTokens))), nil
+	msg := fmt.Sprintf("assigned %s to %q in %q (caps issued: %d)",
+		shortHash(peerHash), roleName, contextName, len(res.DerivedTokens))
+	// ⚠ **`caps issued: 0` is the CORRECT answer when the assignee is
+	// this peer**, and without a sentence it reads as a silent failure.
+	// ROLE DRAFT 2's RD-SELF: the host already holds every authority in
+	// its own context, so a token it minted for itself would be stored
+	// authority that is never presented and would grant nothing. The
+	// assignment is still recorded, which is the part that matters — it
+	// is what says who holds the role.
+	if len(res.DerivedTokens) == 0 && peerHash == sh.Local.Peer.IdentityHash() {
+		msg += "\n  that is this peer, so no role-derived capability is minted — it already holds" +
+			"\n  every authority in its own context. The assignment itself is recorded."
+	}
+	return MessageResult(msg), nil
 }
 
 func cmdRoleUnassign(sh *Shell, args []string) (Result, error) {

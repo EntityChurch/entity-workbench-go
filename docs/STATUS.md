@@ -1,11 +1,26 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-06 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-11 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §66, then §65, then §64, then run two things before you believe anything
+> **STARTING WORK? Read §68, then §67, then §66, then run two things before you believe anything
 > else in this file.**
 >
-> **§66 is the newest.** The `files/` plane from §65 is now **built, one folder deep, with no disk
+> **§68 is the newest, and it is a review session rather than a feature one.** `entitysdk` is
+> **green — 11 of 11 suites** — and the four reds it closed were not ours: a spec-legal
+> peer-relative `deliver_to.uri` is refused by the kernel as `400 missing_deliver_token`, which
+> names a credential when the fault is an unparsed path. §68 also carries the correction that
+> matters most for Phase 1 — **a person owns their own permissions**, and the previous handoff's
+> blanket *"do not grant `system/revision`"* was our prohibition, not `A-131`'s ruling — and a new
+> discipline **D28**: a fold closed on the half that carried your findings is half-closed, because
+> the half it ADDED is where the new obligations are. Earned on a rule that named our own backend
+> and went unsatisfied for twelve weeks while a document in this tree said the fold was adopted.
+>
+> **§67** is the session §68 reviews: the tree did not build, two substrate contracts had moved
+> underneath us, a capability signature that existed was unreachable, and an October tripwire
+> fired and became an adoption. ⚠ **Two of its explanations are corrected in §68** — the
+> signature mechanism and the `system/revision` line — so read §68's items 4 and 5 beside it.
+>
+> **§66.** The `files/` plane from §65 is now **built, one folder deep, with no disk
 > under it** — and the spike corrected two of its own premises, which is the part to read. The
 > listing machinery was never disk-bound; the thing that was welded was the **row decode**, and the
 > decode's failure mode turned out to be *reading the wrong record type successfully* rather than
@@ -290,6 +305,540 @@ _Updated: 2026-11-06 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > project's own state lives in `docs/status/`, which publishes nothing: dated snapshots,
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
+
+## §71 NEW (2026-11-12) — two of our own findings were wrong, both in the same shape, and the tests that said so were ones we had left pointing at the answer
+
+**Both counterparts answered, in the same twelve hours, and between them they overturned two
+conclusions this log published.** The corrections matter more than the features, so they come
+first.
+
+### ⛔ We had read one kernel's defect as the specification. Twice.
+
+§70 said *a delete travels only if the folder is versioned*, and gave the mechanism: the deletion
+marker is emitted by the auto-versioner, so a folder versioned by an explicit `commit` produces a
+version whose trie merely **lacks** the path — absence, not deletion — and the file stays on the
+other device forever with nothing failing. **Every observation in that sentence was accurate. The
+conclusion was wrong.**
+
+`EXTENSION-REVISION` §6.1 Amendment 2 requires the marker whenever auto-version **or an explicit
+`commit`** emits a version. The go kernel's commit path was skipping it. We measured the behaviour,
+reasoned correctly from the measurement, and offered the result upstream as a sentence the files
+convention was missing. Architecture declined the framing — *"it is a kernel defect, not a spec
+gap"* — filed it to the kernel, and the kernel fixed it. The same misreading was sitting in this
+tree **from July**, in a POC whose own note had promoted it from an observation to a *designed
+disposition*.
+
+⭐ **The rule we are keeping, because the next instance will not be about files:** *measuring is
+not reading.* A measurement tells you what an implementation does; only the specification says
+whether it should. **When a measurement implies a rule, quote the sentence it implies and check
+that sentence exists.** The text that contradicted us was in the tree the whole time.
+
+### ⭐ And the thing that caught it was a test kept as a mutation check
+
+The arm that measured the old behaviour was deliberately kept — not as a passing test, but as a
+*falsifier for its sibling*, with instructions attached for the day it changed: *"⭐ this path is
+GONE without a versions attachment — the propagation story changed. Re-derive against F-11."*
+
+It went red on the first run against the kernel's new tip and printed that sentence. **A wrong
+conclusion became a one-run correction instead of an argument.** The same thing happened twice more
+in one session: a tripwire we set for a refusal we had reported fired and reported that the refusal
+now had a *different cause* (which is how we knew the fix had landed rather than the surface having
+moved), and the spec-version pin gate fired on `FILES` moving DRAFT 4 → 5 before anybody looked.
+**Three instruments, three green-to-red transitions, each one carrying its own next step.** None of
+them was deleted; all three were inverted into the positive they had been the falsifier for.
+
+### A person-facing surface was carrying the error, which is the part that mattered
+
+`folder rm` printed *"⚠ this delete stays on this device."* False — committing the prefix sends it.
+A `bool` could not express the truth, because the honest answer is *not a version yet*, so
+`FilesFileDelete.WillTravel` is now `FilesDeleteRoad` (`auto-versioned` · `on-commit`) and the
+sentence says what has to happen rather than claiming nothing will.
+
+### The merge rule a folder carries now has somewhere to go
+
+The other half of §70 — *the rule that says to configure a merge has nowhere to put it* — was
+**right**, and the defect was the proposal's. A merge config is peer-wide and its pattern is
+matched against the path relative to whichever prefix is merging, so nothing could name one folder.
+Our workaround was to write a match-all config, pull, and delete it: a peer-wide rule for the
+length of every pull, outrankable by any more specific config, needing a mutex so two folder pulls
+could not run under each other's rule.
+
+**The fix is a kernel surface.** `pull` now carries `strategy` and `deletion_resolution` for one
+call; the value outranks the whole specificity cascade for that merge and is stored nowhere. The
+window, the mutex and the cleanup defer are **deleted**, and writing a merge config to carry a
+folder's rule is now a MUST NOT. Two measurements, because the claim is only worth what it is
+tested at:
+
+- A peer holding `*.md` → `manual` merges a `.md` collision **cleanly** under the folder's
+  `three-way`. **The same collision pulled with no per-call rule comes back
+  `merged_with_conflicts`** — so the rule is what prevented it, rather than the config having been
+  harmless all along.
+- A rule the extension does not admit is refused **before anything is fetched**, so passing the
+  rule unconditionally costs nothing. Observable without a second peer: the remote named is one the
+  process never connected to, and the answer is `invalid_strategy` rather than a transport error.
+
+### Two devices editing the same folder apart: converges in one round, and the cost is flat
+
+The measurement architecture asked this seat for. Both sides auto-versioning, both writing: one
+edits a file while the other deletes it, then each pulls from the other.
+
+| | |
+|---|---|
+| **heads after one round** | **identical** on both devices |
+| **the edit** | survives, same content hash on both — the default resolution keeps it |
+| **versions minted per pull** | **2**, on both sides |
+| **at 5 bound paths vs 13** | **2 and 2** — flat |
+
+⭐ **The flatness is the result, not the number.** The open question was whether a follower mints
+one auto-version *per bound path* on top of the fetched head, which another implementation's
+measurement had found — because that count grows, and two auto-versioning devices would then take
+more rounds to settle as a folder gets bigger. It does not happen here. ⚠ And it took **two folder
+sizes to say so**: "+2 on a folder of four files" is equally consistent with per-merge and
+per-path, and a single reading would have been reported as an answer.
+
+### ⚠ Two extract recipes in the same guide disagree about whether a delete exists
+
+Found by inverting the July POC rather than by looking for it. One commit, driven through both
+documented recipes:
+
+- **`extract(paths)`** — the delete **does not arrive.** The path is in the key set now, so the
+  recipe asks for it; but paths-mode resolves each entry against the **live** tree, where a deleted
+  path binds nothing, and a well-formed path that binds nothing is silently omitted.
+- **`extract(since)`** — the delete **arrives**, as the canonical marker. Since-mode walks the
+  **committed** trie, which binds it.
+
+Each mode is locally correct and the pair is not substitutable. **A host assembling its own
+convergence walk out of these primitives propagates deletes or does not depending on which recipe
+it picked, with a success status either way** — which is the second time the rule *reach `pull` as
+one dispatched operation, and do not write your own convergence walk* has earned itself on a
+mechanism rather than on an argument. Routed as a judgement call, not a defect; nothing here is
+blocked, because the files plane uses the dispatched operation.
+
+### Tree state
+
+The tree **did not build** at session start: a sibling kernel's role work moved two fields out of a
+request body onto the resource path, and made one field required. That is the standing cost of
+building against a sibling's development tip, and it is the fourth session in a row that has opened
+this way.
+
+Four suites then went red for one cause with two faces, and both faces were **our shortcuts
+breaking on somebody's new rule rather than the rule being wrong**: three role tests assigned the
+host's *own* identity as an assignee — with a comment admitting it was a shortcut, *"in practice
+this would be a remote peer's identity hash"* — and the kernel now specifies that the host mints
+nothing for itself, because a token it minted for itself would never be presented. One of the three
+did not fail an assertion but **panicked on an index**, which reports as a crash in our SDK rather
+than as a kernel answering differently. The shortcut is gone, and the rule it was hiding has a gate
+of its own.
+
+⚠ **The count was wrong twice, and the reason is the useful part.** The first sweep named **four**
+sdk failures. A panic takes down the whole test binary, so every test downstream of it never ran
+and was never listed — a **fifth** instance of the identical cause appeared only on the re-run.
+`make test-each` runs every *suite* to completion, which is not the same as every *test*. ⇒ **when
+a sweep names a cause, grep the tree for the cause** rather than fixing the named tests one at a
+time; one `grep` found all seven call sites in a second, including a shell verb that was correct
+but printed `caps issued: 0` with no explanation of why zero was right.
+
+**Final measurement, at the tree as it stands:** `make test-each` → **all 11 suites PASS**
+(sdk 236s · shellboot 395s · shellcmd 349s · programs 163s · publish 106s · workbench 12s ·
+shell 5s · inspect 2s · shellpanel 2s · fetch 1s · bridge 2s). `make build` clean, `go vet` and
+`gofmt` clean across every module, `make reachability` **ok at 34 workbench subjects**. Two earlier
+sweeps in this session were red and both readings are stale by construction — each ran before the
+fixes it reported.
+
+---
+
+## §70 (2026-11-11, fourth session) — ⚠ **its delete finding is SUPERSEDED by §71; kept so the error is legible** — a folder now travels between two peers, a delete travels only if the folder is versioned, and the rule that says to configure a merge has nowhere to put it
+
+> ⛔ **Read §71 first.** This section's central delete claim — *a delete travels only if the folder
+> is versioned, because only the auto-versioner emits the marker* — **is wrong.** The observations
+> were accurate and the conclusion was not: an explicit `commit` is required to bind the marker too,
+> the kernel was skipping it, and that has been fixed. The merge-config half of this section was
+> right, and §71 records the surface that resolves it.
+
+**Three sessions argued about the person's files from the rules. This one ran them between two live
+peers**, and everything below is measured in a named test rather than derived — which is the whole
+reason it is worth a section, because three of the findings contradict something a reader would
+reasonably have concluded from the documents alone.
+
+⭐ **The measurement §68 said we owed is made, and its mutation check reproduces the bug on
+demand.** A labelled folder goes through a real two-peer `pull` at F-1's address, and bob's copy
+carries the label, the file record at the same path, the same content hash and the same
+absent-optional shape. Point `FolderPath` back at the pre-F-1 `files/{id}` and that test fails with
+*"the record is outside what the pull carries"* **while every single-peer surface stays green** —
+which is the shape of the original defect and the reason no local test could have seen it. §68's
+argument is now a result.
+
+⛔ **A delete travels only if the folder carries F-7's versions attachment, and we shipped the bug
+into our own test before the test told us.** F-11 says a delete is a version binding the canonical
+deletion marker, and that *mere absence is not deletion*. Every clause is true; what is missing is
+**who binds the marker**. Unbinding a path and calling `commit` produces a version whose trie
+merely *lacks* the path, so the receiving merge keeps its own binding and the file stays on the
+other device **permanently, with nothing failing anywhere**. The marker is emitted by the
+**auto-versioner** — i.e. by `system/revision/config` with `auto_version: true` over the folder's
+prefix, F-7's versions row — and by nothing on the manual-commit road. Our first delete arm was
+written the obvious way and went red; the second one turns the attachment on and is green. ⚠ **Both
+states are locally consistent and the pull reports `fast_forward` either way**, so a green pull is
+not evidence that a delete arrived. Both arms are kept: the one that travels, and the one that does
+not, which is the mutation check in permanent form.
+
+⛔ **F-13's `merge-config` step cannot be performed as written, and the spec says so in its own
+pseudocode.** A merge config is **global on a peer** and its `pattern` matches paths **relative to
+the prefix being merged**, so the folder id has already been stripped before the pattern is
+consulted — *"Merge configs are GLOBAL (not prefix-scoped)"*, `EXTENSION-REVISION` v3.16 §4.4.18.
+There is no spelling of *the rule for this folder*. What we do instead: compute the agreed rule,
+write it globally with the match-all pattern immediately before the pull, and **remove it
+immediately after**, so a rule belonging to one folder does not go on governing every other merge
+on the peer; pulls are serialized in-process because the window is peer-wide while it is open. Two
+costs are reported in the pull result rather than hidden: another process merging anything during
+the window merges under this folder's rule, and **an operator's more specific pattern outranks the
+folder's rule** in the §5.1 cascade. Routed as A-67, with both halves of the question.
+⚠ **Latent, not live:** every folder here carries no `merge` field, so every rule is the convention
+default and the config we write is semantically a no-op. The hazard arrives with the first folder
+that carries a rule — which is also the first moment F-13 is safe to write at all (A-64).
+
+⭐ **F-14 is a real state, not a caveat.** After a `fast_forward` pull, bob holds the records and
+**does not hold the file's blob** — measured and logged rather than asserted, because F-14 makes
+that the device's choice; the second leg then fetches the bytes by hash and succeeds. So *the
+folder's shape is the same on both sides* and *the folder is on this device* are genuinely
+different claims. Our pull result type has **no field** that says the folder is here.
+
+⛔ **And our own D23 gate passed a mutation it should have failed, because its positive can be
+produced by a sentence.** The noun arm's one-hop fallback asks *"does this noun appear in a second
+non-test `workbench/` file"* and grepped the whole file — so a `[WriteFilesFile]` in **another
+file's doc comment** satisfied it. Measured, not theorised: renaming all three of the new plane
+calls out of `shellcmd/` left `make reachability` printing `ok` at the same subject count, with two
+doc references standing in for the surface that had just been removed. **A gate whose positive can
+be produced by prose is a gate on documentation.** Whole-line comments are now stripped before the
+match, the verb vocabulary is widened from `Create|List|Load|Save|Remove` to include
+`Write|Delete|Enable|Pull` (the new models were invisible to it — 32 subjects, clean, and nothing
+looked at them), and the mutation check is red-then-green. **AP123.**
+
+⚠ **One trap, and the rule we had did not cover it.** `config:set` stores the config's `prefix`
+**qualified into the peer's namespace**; we wrote `files/{id}/` and read back
+`/{peer}/files/{id}/`. Our first "is this folder versioned?" read compared them directly and
+**reported versions OFF for a folder that had just had them switched ON** — a confident false with
+no error anywhere. That is AP58's fifth instance here, in a shape `tree_path.go`'s own rule misses:
+that rule is about a path the store *handed back*, and this is a value we sent *through a handler*
+and read out of **an entity's own field**.
+
+**State:** F-2, F-3, F-4 and F-11 implemented; F-7's versions attachment implemented and reachable;
+F-13's comparison wired to the real `merge-config` op; F-14 measured and its three MUST NOTs held
+by the shape of the result type. The plane has verbs for all of it — `folder write | rm | versions
+| pull`. **This plane still carries no migration debt**: the create verb writes `app/files/file`
+and not `DocFileData`, asserted on the encoded bytes rather than on the Go struct. Q7 has its first
+measurement (one-sided; `FILES-EDIT-APART` is still owed and arch is asked whether to run it here).
+Build clean, `go vet` clean, `gofmt` empty, reachability ok at 34 subjects.
+
+## §69 NEW (2026-11-11, third session) — the pin gate fired on its first real event, a rule we do not write needed a field anyway, and `local/files` is a handler contract rather than a disk
+
+**The convention this plane is built against moved DRAFT 3 → 4, and the only thing that told us
+was our own gate.** The authoring repo's commit says in so many words that its four answers were
+*"answered in drafts, not routed"*, so no packet arrived; `entitysdk/spec_version_pin_test.go` went
+red on the revision bump and carried the re-derivation instruction. That is the control working as
+designed, on the first event it was ever built for, and it is the reason this section exists.
+
+**Our one open ask was answered.** `.folder` is reserved at a folder's **top level only** — the
+reading `FilePath` had already implemented, checked against the alternative rather than assumed.
+
+⭐ **F-13 is adopted, and the field mattered more than the rule.** A folder's merge rule is now a
+field of the folder's own record (`workbench/filesplane/mergerule.go`), with the
+compare-before-merge that makes two devices converge in the same round, and the excluded strategies
+refused **by reason** rather than by list. But the urgent half was simply *having a field at all*:
+the CBOR decoder ignores unknown keys, so before it existed, a record carrying a rule the person
+set on **another** device decoded into a label-only struct, and any decode-modify-encode of it — a
+relabel is the obvious one — re-encoded without the rule. It would have deleted a person's setting
+silently and reported success. **Nothing local could have seen it.** The regression arm asserts on
+the re-encoded **bytes** and is mutation-checked by breaking the wire tag, because the real failure
+mode is a struct that holds a field while the wire drops it; deleting the field only breaks the
+build.
+
+⚠ **And we deliberately write no rule.** The rule is safe only when **both** parties run the
+comparison, and nothing in the protocol lets one party detect whether the other does: writing a
+rule against a counterpart that ignores the convention produces exactly the divergence the rule
+exists to prevent. That constraint is held as a repo-wide check rather than as a comment — and it
+is deleted by a ruling, never because it looks stale.
+
+⛔ **The correction worth carrying out of this session is about how we write, not about what we
+built.** Another seat's planning document told two teams that deletes do not propagate on our
+folder-sharing road, sourced to one of **our own code comments**. Deletes do propagate; the comment
+is a **fixed** defect's narrative and the repair is three lines below it. We record a defect's
+history at the site of its repair, which is right — nobody reintroduces what is written down — but
+the tense and the order were wrong, so the first sentence a stranger read was false. Two
+consequences, and the second is the expensive one: **state current behaviour first and the history
+second**, and **when someone quotes our source back at us as a measurement, re-measure before
+agreeing.** We came close to adopting another team's reading of our own code. The general form,
+including that our source is a published surface to every other team whether or not it is declared,
+is now in the cross-team memory topic.
+
+⭐ **One premise we disputed, and it is the one that decides how this plane meets other
+implementations.** A document had it that our sharing road cannot reach a browser-based peer
+because such a peer has no disk. **The local-files surface is a handler contract, not a storage
+medium** — it specifies read, write, list, delete and watch, and a party backing those with a
+browser database, a virtual filesystem or anything else is indistinguishable over the wire from one
+backed by a disk. Nothing structural blocks two such parties from keeping one folder current. The
+real obstruction is the **record**: a filesystem-bridge record carries what a *device observed* — a
+root-relative path, a modification time, a guessed media type — so the same bytes become a
+different entity on every party that holds them, and ours carries five such fields. That is fixable
+in the record, and the convention already specifies the fix.
+
+**State:** F-13 adopted and mutation-checked; F-14 **declared, not implemented**, with its three
+prohibitions written down because those are the half discovered late; the one-operation rule for
+keeping a folder current recorded against the composition in our SDK that does not satisfy it.
+Build clean, formatting and vet clean, the pin gate green at the new revision. **Our content
+chunking has always been at the specified 1 MiB**, at every ingest site — that divergence is not
+ours.
+
+## §68 NEW (2026-11-11, second session) — the four reds were a kernel refusal naming the wrong thing, and a fold we closed in August had added a rule naming our own backend
+
+**This session reviewed §67 rather than extending it, on the operator's instruction: when a
+substrate contract changes under us, do not port it and sign off — check that the design is
+right, and file against architecture or the kernel when it is not.** Four of the five things
+below came out of that review. **`entitysdk` is now green: 11 of 11 suites pass**, measured by
+name (`ok entity-workbench-go/entitysdk`) and by `make`'s own exit, because an exit code read
+from a backgrounding wrapper is what §67 got wrong once already.
+
+**1. ⭐ The four remaining SDK reds were not ours, and the refusal code named the wrong subject.**
+All four were `400 missing_deliver_token`. Nothing was missing. `system/delivery-spec.uri` is
+typed `system/tree/path`, V7 §1.4 says in so many words that *"URIs in protocol messages MAY be
+fully qualified or peer-relative … implicitly scoped to the local peer"*, and CONTINUATION §3.6a's
+own comment says `deliver_to.uri` *"is in the host peer's namespace"* — so
+`{uri: "app/x/record", operation: "deliver"}` is legal. The kernel runs that field through
+`entity.ParseURI`, **which requires the `entity://` scheme**, so a spec-legal relative path is
+refused before a grant is built. Proven both ways: prefixing `entity://{peer_id}/` and changing
+nothing else turns all four green. **Our production code has always qualified**
+(`shellcmd/sync_op.go:225`, `cmd_revision_follow.go:357`), so this was tests-only in our tree —
+but it is a live cross-impl hazard for anyone who takes §1.4 at its word. Routed; pinned by
+`entitysdk/deliver_to_relative_uri_tripwire_test.go`, which fires when it is fixed and carries its
+own adoption steps.
+
+**2. Why that cost a week: a chain error records its code and discards its own message.**
+`ChainErrorLostData` carries `{code, status, target_uri, …}` and drops `ErrorData.Message`; the
+stderr line drops it too. `missing_deliver_token` has **eight** producers across the kernel's two
+deliver-token functions, and every one lands as a marker byte-identical but for `target_uri`. A
+chain failure is therefore diagnosable only by reading kernel source and reasoning backwards about
+which branch fired. Routed, with the kernel's own F11 comment twelve lines away making the same
+argument one field over.
+
+**3. ⛔ A fold we closed as adopted in August had added a rule we have never satisfied — and this
+is now discipline D28.** The tracker row said *"Folded 2026-08-20, `EXTENSION-DISCOVERY` 1.0 → 1.1
+carries all four of our build findings."* **True, and verified at the time.** The same commit added
+**§3.0.1 rule 5**, which names `rendezvous` — our backend — as its first instance and forbids a
+local grace window on top of the carrier's. We report a 60s TTL, the substrate derives 120s of
+grace, and that is precisely the forbidden second window. For twelve weeks `rendezvous.go`'s header
+asserted *"the §6 fold has not landed … no §5.5"* **while the tracker in the same tree said it
+had**, so the re-derivation trigger the file wrote for itself could not fire. The file also carried
+**prose arguing for the behaviour the new rule forbids**, which is how a divergence survives a
+review. Re-derived item by item: §5.5.1–§5.5.4 confirm our implementation (§5.5.2 ruled *against*
+our `identity_hint` objection, with a better reason than ours; §5.5.3 ruled *for* us in our
+words), and rule 5 is **not expressible** at this kernel — `discovery.Observation` is
+`{Key, TTL, Candidate}` and every TTL maps to a positive grace, while the only route to zero also
+discards the stable key. ⇒ **carried as a visible non-compliance at the violating constant with
+the upstream ask beside it**, not papered over, and 60s is the least-bad of two wrong numbers
+(reporting nothing gives 240s).
+
+**4. The design review the operator asked for, on the §67 signature fix — it holds, and §67's
+explanation of it was wrong.** §67 said *"a verifier resolves the signature through the location
+index."* It does not. `VerifyChain` reads **only `included`**; what reads the index is the
+**bundler on our own side**, which is what assembles `included`. The design is nonetheless
+necessary, and the reason is stronger than §67's: a cap's granter and grantee are hashes carried
+*inside* the cap, so an identity is an ordinary content-store `Get` — but a detached signature's
+hash is named by nothing, and its `signature_bytes` cannot be recomputed without the private key,
+so **no verifier can derive the hash to look it up.** An unindexed signature is not hard to find;
+it is unaddressable. ⇒ two legitimate mechanisms exist (bind at the pointer, or carry it in
+`included` — the kernel's own `mintDeliverToken` does the latter) and the bug was using neither.
+One asymmetry is routed as a question: the bundler fails closed on an unresolvable *identity* and
+omits an unbound *signature* silently, six lines apart, for reasons the comment explains only once.
+
+**5. A correction that is the operator's, not ours.** §67's handoff carried *"⛔ do not grant
+`system/revision` on a read-only share with another person."* **That is not what `A-131` ruled,
+and it made somebody else's choice into our prohibition.** A person owns their own permissions; if
+they want to share their folder's history, that is theirs to decide. What the ruling actually
+requires is about **defaults and about who performs the act**: the history grant is separate from
+read access, expressed at the wire as a field on the share record, part of a share between a
+person's own devices, and **with another person included only by the person's act.** ⇒ our
+obligation is to never grant it by default, to make it a distinct visible choice, and to state at
+the point of choosing that `handle_fetch` walks history from the head — so the grant discloses
+every retained past version, **including files the person deleted.** Corrected in the handoff.
+
+**6. ⭐ PHASE 1 ITEM 1 IS STARTED AND F-1 IS ADOPTED — and the rule found a bug we would have
+shipped.** The hub turned out not to be a change to `app/share/record` at all: that convention's
+`share-target` is a deliberately minimal two-arm union and the record's *path* is ours to choose.
+The hub is `PROPOSAL-APP-CONVENTION-FILES` **F-1** (DRAFT 3, *"a prototype specification: build
+against it"*), whose §8 addresses this seat by name — *"a provisional folder type with an `id`
+field becomes `app/files/folder` at `.folder`, without the field."*
+
+Our `files/` plane was a spike that said in its own package doc that it was guessing, and took a
+position *"so that the question can be answered by something that runs."* F-1 answered it: the
+position held (a folder IS its own entity) and three specifics were ruled against it — the tag
+(`doc/files-folder` → `app/files/folder`), the record's shape (`{id, label, created_at_millis}` →
+`{label}`, because the path already carries the id and F-10 pins the record), and **the record's
+address**.
+
+⇒ **The address was a latent data loss, not a spelling.** We bound the record at `files/{id}`, one
+level *above* the folder's content prefix. F-7 binds every attachment to the folder's prefix and
+F-11 keeps a folder current by `pull` **on that prefix** — so a record above the prefix is outside
+everything a pull carries, and a folder shared to the person's second device would have arrived
+with every file and **no label**. Nothing local could see it; every surface worked on one device.
+We found it by reading F-1 and asking why the address moved, which we would not have asked if the
+rule had not been stated with its reason attached.
+
+Also landed: `.folder` refused as a file name at a folder's top level (depth-one — F-5 settles
+that a nested `.folder` is an ordinary file, and F-4 says refusing a name a counterpart stores
+breaks replication just as silently as admitting a bad one); ids **minted** from `crypto/rand` at
+F-1's exact 128-bit floor, with the entry points split into **mint** (takes a label, never an id)
+and **bind** (an id that arrived from elsewhere) so a caller cannot hand in a derived one; and a
+migration that **reads each record back before removing the original**, because the label is the
+only thing the record carries and these are a person's folders.
+⚠ **Only F-1.** F-2 to F-6, F-8 and F-12 are not implemented, and `app/files/directory` (F-5) is
+declared-not-implemented so the address is findable — one arriving by sync renders today as a
+zero-byte file named for the directory. DRAFT 3 is now in the spec-pin gate, so DRAFT 4 reaches us
+as a red test rather than as silence.
+
+**7. ⚠ THE PLANE HAD NO DOOR, AND THE GATE THAT SHOULD HAVE SAID SO WAS READING THE WRONG
+CORPUS.** D23 asks whether every model has a surface a user can reach. `make reachability` answered
+*"ok, every model has a surface"* while the whole `files/` plane had **no verb and no panel** — F-1
+adopted into something nobody could open. The sweep walks `workbench/*_model.go`; the folder API is
+in `workbench/files_folder.go`, which that glob cannot see (AP110: a gate scoped to one corpus
+reads as a gate on the rule, and a clean scan of the wrong corpus is byte-identical to a clean
+one). Now shipped: **`folder new <label> | folder ls | folder show <id>`** — named for the noun,
+because `files` collides with the *machine's* plane reached through `mount`; `new` takes a label
+and **no id**, which is F-1 rather than ergonomics; and `show` keeps absent / present /
+present-but-no-record apart, the middle being reachable by design because a `pull` can deliver a
+file before the record. The sweep gained a noun-level arm with a floor, one exclusion (`Mirror`)
+**named with its route** rather than a loosened predicate, and a mutation check both ways.
+
+⛔ **And the verb found a live bug on its first run — AP58, fourth instance.** `ListFilesFolders`
+reported **zero folders on a peer that had them**: `Store.List` returns peer-qualified paths and
+three `filesplane` helpers matched only the relative spelling. The new half is *why the catalogued
+fix did not reach the new code* — `filesplane` is a leaf package, so `RelativeUnder` was
+**structurally unavailable** and the package wrote its own. ⇒ *"consolidate it into one helper" is
+not a sufficient fix when a lower layer cannot import the helper*; port its **test arms**, not just
+its logic. Every test passed for AP58's own documented reason, and it surfaced only when a verb
+became the first caller to run it against a real peer. ⚠ The first repair was worse than the bug:
+dropping one leading segment unconditionally turned `local/files/notes/a.md` into
+`files/notes/a.md`, so the machine's files resolved to a folder of the person's own — caught on the
+spot by the package's own two-planes tests.
+
+**Measured state at the end of this session:** `make test-each` → **all 11 suites green, `EXIT=0`**,
+`make lint` clean, `gofmt -l` empty, `make reachability` ok at 32 subjects. ⚠ One sweep in the
+middle of the session showed `shellcmd FAIL` on
+`TestStage4_CaseF_ConcurrentSameFile`; the discriminator was applied (a second full sweep at the
+same commit is green) and it is now the **sixth documented load-dependent failure** — recorded with
+the reason it misleads, because its `DIVERGED (finding)` line is a deliberate `t.Logf` and the
+actual error is a `t.TempDir` teardown race four lines below it.
+
+**Where Phase 1 goes next:** the measurement §2 of the arch packet does not make — **a folder
+through a real two-peer pull at the new address.** The containment property is gated
+(`FolderPath` is under `ContentPrefix`) and the reasoning from F-7/F-11 is written down, but
+nothing here has yet watched a labelled folder arrive on a second peer. That is the arm that turns
+the §2 argument into a result. After it: on-demand `pull` + `merge-config`, then `B-28`, then
+`A-61`.
+
+## §67 NEW (2026-11-11) — the tree did not build, a signature that existed was unreachable, and a tripwire we set in October fired and became an adoption
+
+**The tree did not build when this session opened, and nothing in it was measurable until it did.**
+Two independent substrate moves had landed underneath us since the last session, and they are worth
+separating because only one of them was anybody's fault.
+
+**1. A changed backend contract — a deliberate break, ours to adapt.** The kernel's discovery
+extension now hands a backend's scan results back as *observations* — a candidate plus a stable key
+and a TTL — rather than bare candidates, and installs its add/remove hooks in the matching shape.
+Three call sites in `entitysdk` stopped compiling. ⭐ **The adaptation turned out not to be a type
+change.** Our rendezvous backend deliberately emitted each observed deposit **once**, because a
+candidate record embeds the time it was seen, so re-emitting on every poll minted a new entity per
+poll and a consumer would show one peer N times. Under keyed observations that dedup moves into the
+substrate — it compares sightings in a way that ignores the timestamp, so a re-sighting is a free
+refresh and no write — and **emitting once becomes a defect**: a keyed candidate that stops being
+re-observed is reaped at the end of its grace window, so a counterpart still standing in the
+rendezvous bucket would vanish from the list with nothing wrong anywhere. The backend now
+re-observes every poll, reaps by key, and the test asserts **both** halves rather than the one it
+used to.
+
+> ⭐ **The reusable shape: when an upstream contract grows a field, ask what the field makes
+> somebody else responsible for.** A mechanical port of the signature would have compiled, passed,
+> and quietly introduced a liveness bug — because the old code's *correct* behaviour was a
+> workaround for a hazard the new contract removes.
+
+**2. ⛔ A capability signature that existed, verified, and could not be found.** The kernel began
+verifying a stored dispatch capability at continuation install — a tightening, specified, and
+announced to us. **Ten `entitysdk` tests went red at once**, every one of them
+`capability_denied: no signature found for capability …`. The check itself is as old as the first
+public release; what changed is that it is now *reached*.
+
+**The defect was ours and it had been there for months.** Minting a capability put its signature in
+the **content store** and stopped. A verifier does not scan the content store: it resolves a
+signature through the **location index**, at the V7 §3.5 invariant pointer
+(`system/signature/{target}`), and treats an absent pointer as an absent signature. So the signature
+was present, correct, cryptographically valid — and invisible. Both of our mint paths had it
+(`entitysdk/capability_mint.go`, and the owner self-capability in `entitysdk/app.go`); both now bind
+at the invariant pointer, which is the same binding the kernel's own peer bootstrap performs for its
+owner capability.
+
+⚠ **This also answered a question §66 deliberately left open, in the direction nobody wanted.** §66
+held the semantics of the specified `system/signature:keep` operation open *"until a call site
+exists."* The call site now exists — and **the operation has no implementation in the Go kernel at
+all.** The SDK guidance says a load-bearing type should be created through its owning handler's
+operation; here there is no handler to route to, so the binding is done directly, with the reasoning
+and the gap recorded where the code is. That is a real cross-implementation gap now rather than a
+question of SDK style, and it is routed.
+
+⭐ **Then a red test went green for the first time, and the diagnosis was not ours.** The deep
+tree-follow convergence test had been failing with a confusing error from the wrong operation. The
+cause was a credential granting `extract` and not `get`: `EXTENSION-TREE` §8 maps `extract` onto the
+base permission **`get`** for its path check, so a grant of `extract` alone passes the handler-scope
+check at dispatch and then fails the path check *inside* the handler — one step later, under another
+operation's name. TREE §8's own example credential lists `["get", "snapshot", "extract"]`; ours
+listed one of the three. With `get` added: **50/50 leaves materialize, in the follower's own
+namespace** — which the test had left unasserted and now reports explicitly.
+
+**3. ⭐ A tripwire set in October fired, exactly as designed.** `retain_content` is a root-config
+field that a root covered by a version history MUST set; when it did not exist, the honest gate was
+one asserting **the upstream condition** — the kernel's own struct — rather than a boolean we
+control. The field landed. The test went red and its failure message carried the adoption
+instructions, including *"delete this test."*
+
+**It was not deleted.** A deleted gate is how an adoption silently un-adopts, so it was **inverted**:
+the mount verb now declares `retain_content` on every root it mounts, and the test reads the config
+back **from the kernel after a real mount** — not from the literal in our own source, which is the
+tempting assertion and the one that would pass while the write dropped the field.
+
+- **Why every root and not only the ones a history covers.** A mount's direction is not fixed at
+  mount time: a folder mounted plainly today is shared and received tomorrow, and the flag would
+  then have to be rewritten on a live root — with the window in between being exactly when the
+  chunks a recovery needs go missing. The road ahead gives every synced folder a version chain
+  anyway.
+- ⚠ **And the cost is real but it is not today's.** The kernel still persists every chunk on every
+  read regardless of the flag, so this changes no behaviour at this tip — it declares the intent
+  before the default flips. When the read-does-not-copy rule lands, roots that never needed
+  retention will retain, and the place to narrow it is a per-folder surface that does not exist yet.
+
+### Tree state, measured by name rather than by count
+
+Every suite run to completion: **nine of eleven pass.** `entitysdk` carries **four** failures, all
+one cause (`missing_deliver_token` on the continuation/compute chains) — **down from five**, and the
+one that left is the tree-follow convergence above. The retention suite is green again. ⚠ **Nothing
+red is new**, and the four that remain are the same four, with the same cause, as before this
+session.
+
+⚠ **One measurement caveat worth keeping.** The first run of the SDK suite was reported here as
+green on an exit code that belonged to the wrapper rather than to the tests. It was not green. The
+correct reading came from the failure lines, and the lesson is the one this log keeps relearning:
+**read the names, never the status.**
+
+### What the sync road actually costs, now that another seat has driven it
+
+The other application-tier seat ran the first successful two-peer version-DAG pull anywhere, and
+measured something no document said: **a pull converges a folder's RECORDS, not its BYTES.** The
+file's name, relative path and content hash arrive; the bytes do not, and are fetched from the owner
+by hash under a separate grant. ⇒ *"kept current"* is **two legs**, and a host reporting *"your
+folder is on both devices"* off a successful pull would be untrue about every file the person then
+opened offline.
+
+⭐ **That reframes the rewrite ahead of us, in our favour.** The byte machinery we already have is
+**not** what the pull road replaces — it is leg two. What it replaces is the *shape* half: the
+subscription-driven desired state and the hand-rolled conflict detector. A materially smaller and
+better-shaped change than the one written down yesterday, and we would have found out the expensive
+way.
 
 ## §66 NEW (2026-11-06, second session of the day) — the listing was never disk-bound, the decode that WAS welded read the wrong record successfully, and a core fold moved under us on a packet we were not on
 

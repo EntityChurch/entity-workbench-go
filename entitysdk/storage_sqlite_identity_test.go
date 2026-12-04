@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/role"
 
@@ -67,6 +68,9 @@ func TestStorage_SqliteIdentityBundle_RoundtripPreservesIdentity(t *testing.T) {
 	var originalPeerID string
 	var originalQuorumID, originalCertHash string
 	var originalAssignmentPath, originalCapPath, originalRoleDefPath string
+	// The role's assignee, which must not be the host — see the Assign
+	// call in pass 1 for why (RD-SELF).
+	var assignee hash.Hash
 
 	// --- Pass 1: bootstrap identity bundle + SQLite, drive ops -----
 	func() {
@@ -105,18 +109,29 @@ func TestStorage_SqliteIdentityBundle_RoundtripPreservesIdentity(t *testing.T) {
 		}
 		originalRoleDefPath = defineRes.RolePath
 
-		// Assign the role to the peer's own identity hash — this
+		// Assign the role to ANOTHER peer's identity hash — this
 		// exercises the role-derived cap mint flow against persisted
 		// quorum + cert state.
-		assignRes, err := rc.Assign(ctx, contextName, ap.IdentityHash(), roleName1)
+		//
+		// ⚠ **It used to assign `ap.IdentityHash()`, the peer's own**, and
+		// that stopped minting when ROLE DRAFT 2 landed **RD-SELF**: the
+		// host mints no role-derived token for itself, because a token it
+		// minted for itself is stored authority that is never presented.
+		// This arm's whole subject is a **cap that survives a storage
+		// round-trip**, so it needs a cap to exist — the host's own
+		// assignment deliberately produces none, and asserting on it was
+		// asserting on the one case specified to mint nothing.
+		assignee = anotherPeersIdentity(t)
+		assignRes, err := rc.Assign(ctx, contextName, assignee, roleName1)
 		if err != nil {
 			t.Fatalf("pass1 role.Assign: %v", err)
 		}
 		if len(assignRes.DerivedTokens) == 0 {
-			t.Fatal("pass1 role.Assign returned no derived tokens")
+			t.Fatal("pass1 role.Assign minted no derived token for another peer, so there is no " +
+				"cap for the round-trip to preserve and this test would pass by measuring nothing")
 		}
-		originalAssignmentPath = role.AssignmentPath(contextName, ap.IdentityHash(), roleName1)
-		originalCapPath = role.RoleDerivedTokenPath(contextName, ap.IdentityHash(), assignRes.DerivedTokens[0])
+		originalAssignmentPath = role.AssignmentPath(contextName, assignee, roleName1)
+		originalCapPath = role.RoleDerivedTokenPath(contextName, assignee, assignRes.DerivedTokens[0])
 
 		// Sanity: the four tree entries are bound on pass 1.
 		for _, p := range []string{

@@ -169,3 +169,25 @@ one — name the recurring cycle first, then let each step own one lever of it.
   work, capture `file:line` + reproducer and route it (Python encoder → Python team, spec
   ambiguity → arch, conformance test-gap → core-go) — don't extend the probe into a
   validation harness. That's core-go's `validate-peer`.
+- ⛔ **A fixed defect's narrative, written at the site of its repair, reads to a stranger as
+  present tense — and a counterpart will cite it back at us as a measurement.** It happened on
+  2026-11-11: architecture's map told two seats that *"a delete never travels"* on our
+  folder-share road, sourced to *"our own code comment already said so."* The comment
+  (`shellcmd/sync_op.go:226-240`) recounts that `deleted` was missing from the subscription's
+  event list and that the handler's unlink branch was therefore unreachable; **line 243 is the
+  fix** (`Events: []string{"created", "updated", "deleted"}`). The quoted sentence was the
+  `scripts/twopeer-sync.sh` result from *before* the repair, preserved on purpose as the
+  finding's record. ⇒ Three consequences, and the third is the one that costs:
+  **(a)** this tree's comment style — keep the defect so nobody reintroduces it — is right and
+  is not what changes; **(b)** what changes is the **tense and the order**: state the behaviour
+  as it is now *first*, then the history, so the first sentence a stranger reads is true;
+  **(c)** ⚠ **when a counterpart quotes our source, re-measure before agreeing.** We nearly
+  adopted their reading of our own code. `AGENTS.md`'s rule *"when a tool or a teammate tells
+  you what landed in your tree, measure it in your tree before repeating the number"* applies
+  to **behaviour** and not only to counts.
+- **Our source is a published surface to every other seat, whether or not it is declared.**
+  Counterparts read our `.go` files to derive what this implementation does — three of the four
+  claims in architecture's 2026-11-11 read of this tree came from source comments and package
+  docs, not from our status docs or packets. So a package doc that says *"declared, NOT
+  implemented"* is doing cross-repo work, and a stale one misinforms a seat that has no other
+  way to check. **When a gap closes, the package doc that declared it is part of the fix.**

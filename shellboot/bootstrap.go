@@ -569,6 +569,29 @@ func Bootstrap(ctx context.Context, cfg Config) (*entitysdk.AppPeer, *shellcmd.S
 		}
 	}
 
+	// The `files/` plane's folder records, moved to the address F-1 ruled
+	// (`PROPOSAL-APP-CONVENTION-FILES` DRAFT 3): `files/{id}` →
+	// `files/{id}/.folder`, re-typed, with the `id` and timestamp members
+	// dropped. Here for the reason above, and for one more that is
+	// stronger: the record is now INSIDE the folder's prefix, so it is
+	// what a `pull` carries (F-7, F-11) — a peer still holding the old
+	// shape would share a folder that arrives on the other device with
+	// every file and no label.
+	//
+	// ⚠ This is a person's folders and the label is the only thing the
+	// record holds, so the migration reads each record back before
+	// removing the original. A problem here is NAMED and never swallowed:
+	// the folder is left at its old address, which is recoverable, where
+	// a silent half-move is not.
+	if moved, problems := workbench.MigrateFilesFolderRecords(ap.Store()); len(moved) > 0 || len(problems) > 0 {
+		for _, m := range moved {
+			fmt.Fprintf(os.Stderr, "migrated folder record %s\n", m)
+		}
+		for _, p := range problems {
+			fmt.Fprintf(os.Stderr, "warning: folder record not migrated — %s\n", p)
+		}
+	}
+
 	ws := shellcmd.NewShellWorkspace(ap, cfg.LocalAlias, cfg.Identity)
 	ws.NotificationIngest = ingestHandler
 	ws.BlobResolve = blobResolveHandler

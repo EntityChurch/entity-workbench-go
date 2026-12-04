@@ -10,29 +10,65 @@ import (
 
 	cbor "github.com/fxamacker/cbor/v2"
 
-	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/discovery"
 	"go.entitychurch.org/entity-core-go/ext/signaling"
 )
 
 // The `rendezvous` DISCOVERY backend — candidate surfacing over the
 // SIGNALING carrier.
 //
-// **BUILT AGAINST `PROPOSAL-DISCOVERY-RENDEZVOUS-BACKEND` (RULED
-// 2026-08-17) at arch `05faaa5`, NOT against landed
-// `EXTENSION-DISCOVERY` (v1.0).** The proposal's §6 fold has not landed:
-// the backend enum is still `<"mdns" | "qr" | ...>` with no `rendezvous`
-// token and no §5.5. Everything normative here traces to the proposal's
-// §2, and this comment is the coupling — grep it when the fold lands and
-// re-derive against the spec text. The known cost is stated up front: if
-// the token's spelling moves, this file's constant and its tests move
-// with it. The enum is open, so an undeclared token is not a conformance
-// violation for a consumer.
+// ⭐ **THE FOLD HAS LANDED, and this is the re-derivation it asked for
+// (2026-11-11).** This header used to say *"built against
+// `PROPOSAL-DISCOVERY-RENDEZVOUS-BACKEND` (RULED 2026-08-17) at arch
+// `05faaa5`, NOT against landed `EXTENSION-DISCOVERY` (v1.0) … grep it
+// when the fold lands and re-derive against the spec text."* It landed:
+// **`EXTENSION-DISCOVERY` is now v1.2, `rendezvous` is §5.5 `[v1.1]`,
+// `§6` says so explicitly (*"`rendezvous` has landed and is no longer on
+// this list — it is §5.5"*), and the normative home of everything below
+// is the spec rather than the proposal.** It sat unread for some weeks,
+// and nothing in the tree failed when it landed — a landed fold is
+// invisible to a compiler, which is exactly why the trigger was written
+// into this comment and why it has to be honoured by a reader.
+//
+// **What the fold decided, item by item — four confirmations and one
+// change.** Recorded here because a re-derivation that only says "still
+// fine" is indistinguishable from one nobody did:
+//
+//   - **§5.5.1 `[MUST]` — `pair` is not a discovery mode.** We refuse it
+//     at construction (`mode_not_discovery`). ✓ Confirmed; update the
+//     citation, not the code.
+//   - **§5.5.2 `[MUST]` — `identity_hint` MUST be absent, and TOFU is the
+//     ceiling rather than a fallback.** ⚠ **This is the feedback we
+//     routed, and it was ruled AGAINST us**, with a reason better than
+//     our objection: we argued that a signed §6.3 container hands the
+//     backend a verified signer and the rule forces throwing it away.
+//     The ruling agrees that it does, and says the signer proves *who
+//     deposited a blob, not that the channel admission later opens
+//     belongs to that peer* — so binding it would make §2.2.1's
+//     fail-closed comparison assert a relationship nobody promised, and
+//     would refuse admission whenever the peer you end up talking to is
+//     not the depositor. ⇒ §2.2.1 is **structurally unavailable** to
+//     every rendezvous candidate, by design. We comply.
+//   - **§5.5.3 `[MUST]` — `endpoint_hint` at deposit granularity, and a
+//     `secret`-mode candidate MUST NOT carry the secret or derived
+//     key.** Our other routed finding, ruled FOR us and folded in our
+//     words (*"a consumer cannot distinguish two peers from one peer
+//     observed twice"*). Both halves hold: `candidateFor` emits node +
+//     mode + per-deposit id, and omits the label for `secret`.
+//   - **§5.5.4 — the successor chain** is §2.2's two-entity pattern
+//     without variation; `peer_id` absent on `candidate_0`. ✓
+//   - ⛔ **§3.0.1 gained a rule 5 `[v1.1]` and we do not satisfy it** —
+//     see `RendezvousDepositTTL` below. It names `rendezvous` as its
+//     first instance and it contradicts a choice this file argues for in
+//     prose. **It cannot be satisfied at this kernel**; routed.
 //
 // A RULED proposal is a decision, and implementing one ahead of the
-// editorial fold is how a spec gets validated before it hardens. What
-// the implementer owes instead of a stop is this citation and the
-// feedback below.
+// editorial fold is how a spec gets validated before it hardens — three
+// of the five items above are this file's feedback appearing in
+// normative text. What the implementer owes is the citation, the
+// feedback, **and the re-derivation when the fold lands.** The last one
+// is the one that nearly didn't happen.
 //
 // **The layering, which is the whole reason this is not in
 // signaling.go.** SIGNALING owns the carrier: the mailbox, the key
@@ -47,18 +83,20 @@ import (
 // stops. Admission is the §2 decision, which is ordinary capability
 // machinery and is the user's.
 //
-// **What building it taught, routed to arch rather than resolved here**
-// (see `docs/outbox/`): the proposal's `identity_hint MUST
-// be absent` was written against a carrier with no signed container, and
-// core-go's has one (§6.3, `ext/signaling.ClassifyCollected`) — so a
-// verified counterpart identity is available at the mailbox and this
-// backend is required to throw it away. And "`endpoint_hint` = the
-// bucket/key locator" does not distinguish two counterparts standing at
-// one tag; it needs deposit granularity, which is what we emit.
+// **What building it taught, routed to arch and now ANSWERED in normative
+// text** (both were open questions in this comment for twelve weeks):
+// the `identity_hint MUST be absent` objection — ruled against us at
+// §5.5.2, for a better reason than ours — and `endpoint_hint` needing
+// deposit granularity rather than a bucket/key locator, ruled for us and
+// folded at §5.5.3. Neither is an open item; see the item-by-item list in
+// the file header.
 
-// RendezvousBackendKind is the DISCOVERY backend token minted by
-// `PROPOSAL-DISCOVERY-RENDEZVOUS-BACKEND` §2 and destined for
-// `EXTENSION-DISCOVERY` §2.1's open enum.
+// RendezvousBackendKind is the DISCOVERY backend token, now declared in
+// landed `EXTENSION-DISCOVERY` §5.5 `[v1.1]` — it was minted by
+// `PROPOSAL-DISCOVERY-RENDEZVOUS-BACKEND` §2 and destined for §2.1's open
+// enum, and it arrived with the spelling unchanged. The cost this comment
+// used to warn about (*"if the token's spelling moves, this file's
+// constant and its tests move with it"*) did not come due.
 //
 // **This is not an AP20 locally-invented constant, and the difference is
 // the referent.** AP20 is about a string a spec table names that exists
@@ -84,6 +122,50 @@ const (
 	// DefaultRendezvousReofferInterval is how often an announcing peer
 	// re-deposits its presence blob.
 	DefaultRendezvousReofferInterval = 20 * time.Second
+	// RendezvousDepositTTL is the TTL this backend reports on each
+	// observation, and the substrate derives its §3.0.1 rule-2 grace
+	// window from it (2×, so 120s).
+	//
+	// **It is the RECORD's TTL, not our poll cadence**, and the record
+	// is the counterpart's deposit blob: the node reaps it at its §4.5
+	// TTL, 60s by default. A deposit that is really gone is removed
+	// promptly by the departure signal (reapDeparted) — which is why the
+	// poll interval would be the wrong number here: at 2×5s a single
+	// tolerated poll failure would reap a counterpart who never left.
+	//
+	// ⚠ The node's TTL is the node's to configure and this backend has
+	// no way to read it. 60s is the documented default, assumed.
+	//
+	// ⛔ **KNOWN NON-COMPLIANCE with §3.0.1 rule 5 `[v1.1]`, and it is not
+	// fixable from here.** The landed fold added a fifth reap rule and
+	// named *this backend* as its first instance: *"a candidate absent
+	// from the carrier's current observation is reaped **immediately**,
+	// with no local grace window … **No second grace window is applied on
+	// top of the carrier's** — doing so doubles the disappearance latency
+	// for no gain."* Reporting any TTL here is precisely a second grace
+	// window on top of the carrier's, so a rule-5 backend wants
+	// `grace == 0` with a STABLE key — carrier signal only.
+	//
+	// **The prose this comment used to carry argued for the violation**
+	// ("the grace window is only the backstop for a browse session that
+	// stopped observing"), which is a defensible engineering opinion and
+	// is not what the spec ruled. It is deleted rather than kept, because
+	// a local rationale sitting beside a MUST it contradicts is how a
+	// divergence survives a review.
+	//
+	// **It cannot be expressed at this kernel.** `discovery.Observation`
+	// is `{Key, TTL, Candidate}`, and `graceFor` maps every value to a
+	// positive window: an override if set, else `2 × TTL`, else
+	// `DefaultGraceWindow` (240s) when `TTL == 0`. The only way to reach
+	// `grace == 0` is `Key == ""`, which also switches the storage path to
+	// content-hash form and discards rule-3 refresh — so rules 4 and 5
+	// are conflated into one unreachable corner. ⇒ **60s is the least-bad
+	// of two non-compliant choices** (120s of excess liveness, versus 240s
+	// if we reported nothing), and the fix is upstream: an Observation
+	// needs to be able to say *"the carrier signals departure; apply no
+	// local grace."* Routed to core-go, cc arch. Set this to zero only
+	// after that lands — reporting no TTL today is strictly worse.
+	RendezvousDepositTTL = 60 * time.Second
 )
 
 // RendezvousConfig configures one rendezvous — a node, a key mode, and
@@ -188,17 +270,27 @@ type RendezvousBackend struct {
 	// browsing is the live §3.0 browse session's cancel, nil when no
 	// Scan has started one.
 	browsing context.CancelFunc
-	// surfaced maps a deposit content-hash to the candidate entity hash
-	// we emitted for it. Two jobs: emit each deposit ONCE (a candidate
-	// entity embeds observed_at, so re-emitting on every poll would mint
-	// a new entity per poll and the consumer would show one peer N
-	// times — the exact defect the mDNS path works around downstream in
-	// ReadDiscoveredCandidates), and give the reap path something to
-	// name when a deposit ages out of the bucket.
-	surfaced map[string]hash.Hash
+	// surfaced is the set of deposit content-hashes currently standing in
+	// the bucket — the deposit hash IS the observation key we report, so
+	// this is what the departure path names when one ages out.
+	//
+	// **It is no longer a dedup, and that is the substrate's contract
+	// change, not a simplification of ours.** It used to hold the
+	// candidate entity hash and emit each deposit exactly once, because a
+	// candidate embeds `observed_at` and re-emitting per poll minted a new
+	// entity per poll. A keyed `discovery.Observation` removes that
+	// hazard upstream: the substrate compares sightings with
+	// `sameObservation`, which ignores `observed_at`, so the same deposit
+	// re-observed is a `last_seen` refresh and no write.
+	//
+	// ⚠ **And re-observing is now REQUIRED rather than wasteful.** A keyed
+	// observation ages out when `now - last_seen > grace`, so emitting
+	// once would have the substrate reap a counterpart who is still
+	// standing in the bucket, at 2×TTL, with nothing wrong anywhere.
+	surfaced map[string]struct{}
 
-	observe func(types.CandidateData)
-	reapCb  func(hash.Hash)
+	observe func(discovery.Observation)
+	reapCb  func(key string)
 }
 
 // NewRendezvousBackend builds the backend for one rendezvous. It does
@@ -264,7 +356,7 @@ func NewRendezvousBackend(ap *AppPeer, cfg RendezvousConfig) (*RendezvousBackend
 		sc:         ap.Signaling(cfg.Node),
 		key:        key,
 		announcing: map[string]context.CancelFunc{},
-		surfaced:   map[string]hash.Hash{},
+		surfaced:   map[string]struct{}{},
 	}, nil
 }
 
@@ -278,8 +370,13 @@ func (rb *RendezvousBackend) RendezvousKey() []byte { return rb.key }
 
 // SetObserveCallback implements discovery.Backend. The substrate calls
 // it once at RegisterBackend.
+//
+// **`reap` names an observation KEY, not an entity hash** (DISCOVERY
+// §3.0.1 rule 1): a departure signal names the thing that left, and the
+// substrate maps the key back to whatever it bound for it. Ours is the
+// deposit content-hash.
 func (rb *RendezvousBackend) SetObserveCallback(
-	observe func(types.CandidateData), reap func(hash.Hash),
+	observe func(discovery.Observation), reap func(key string),
 ) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
@@ -302,20 +399,24 @@ func (rb *RendezvousBackend) SetObserveCallback(
 // nothing to fail to parse.
 func (rb *RendezvousBackend) Scan(
 	ctx context.Context, filter map[string]cbor.RawMessage,
-) ([]types.CandidateData, error) {
+) ([]discovery.Observation, error) {
 	_ = filter
-	cands, err := rb.collect(ctx)
+	obs, err := rb.collect(ctx)
 	if err != nil {
 		return nil, err
 	}
 	rb.ensureBrowsing()
-	return cands, nil
+	return obs, nil
 }
 
-// collect performs one bucket read and returns the candidates it
-// surfaced, firing observe for each newly seen deposit and reap for each
-// deposit that has left the bucket.
-func (rb *RendezvousBackend) collect(ctx context.Context) ([]types.CandidateData, error) {
+// collect performs one bucket read and returns one observation per
+// deposit standing in the bucket, firing observe for each and reap for
+// each deposit that has left.
+//
+// **Every present deposit is observed on every poll**, not only newly
+// seen ones — see the note on `surfaced`. The substrate dedups by key and
+// a re-sighting is what keeps the candidate from aging out.
+func (rb *RendezvousBackend) collect(ctx context.Context) ([]discovery.Observation, error) {
 	blobs, err := rb.sc.Collect(ctx, rb.key)
 	if err != nil {
 		return nil, err
@@ -323,7 +424,7 @@ func (rb *RendezvousBackend) collect(ctx context.Context) ([]types.CandidateData
 
 	self := rb.ap.PeerID()
 	present := make(map[string]bool, len(blobs))
-	var out []types.CandidateData
+	var out []discovery.Observation
 
 	for _, blob := range blobs {
 		// A §6.3 container that fails to verify, and a blob this build
@@ -353,30 +454,60 @@ func (rb *RendezvousBackend) collect(ctx context.Context) ([]types.CandidateData
 		depositHash := depositID(blob)
 		present[depositHash] = true
 
-		rb.mu.Lock()
-		_, already := rb.surfaced[depositHash]
-		rb.mu.Unlock()
-		if already {
-			continue
-		}
-
 		cd, err := rb.candidateFor(depositHash)
 		if err != nil {
 			return nil, err
 		}
-		ent, err := cd.ToEntity()
-		if err != nil {
+		// The substrate materializes the entity itself, so this encode is
+		// kept purely as a check AT THIS SEAT: on the observe-callback path
+		// its error is discarded upstream (`observeCallback` drops all
+		// three returns), and a candidate that cannot encode would
+		// disappear with nothing said anywhere.
+		if _, err := cd.ToEntity(); err != nil {
 			return nil, WrapError(500, "encode_candidate", "rendezvous: materialize candidate", err)
 		}
 
 		rb.mu.Lock()
-		rb.surfaced[depositHash] = ent.ContentHash
+		rb.surfaced[depositHash] = struct{}{}
 		observe := rb.observe
 		rb.mu.Unlock()
 
-		out = append(out, cd)
+		// ⭐ **`CarrierNativeDeparture` is DISCOVERY §3.0.1 rule 5, and
+		// it is the field we asked for.** The substrate's default is to
+		// put a grace window of 2 × TTL on top of every keyed
+		// observation, because most backends have no way to say a
+		// candidate left. Rendezvous does: a node reaps a blob at its
+		// §4.5 TTL, so a counterpart that stops re-offering falls out of
+		// the bucket, and [RendezvousBackend.reapDeparted] names it to
+		// the substrate through the reap callback. Without this field
+		// our departure signal was followed by a **second** 60 s grace
+		// window — 120 s before a candidate that had demonstrably gone
+		// stopped being offered to a person. *"No second grace window is
+		// applied on top of the carrier's."*
+		//
+		// ⛔ **It makes the reap callback the ONLY removal road**: the
+		// age reaper never touches a candidate carrying this flag. That
+		// is safe here and it is worth knowing why rather than trusting
+		// it — `RegisterBackend` wires `reap` unconditionally
+		// (`ext/discovery/discovery.go`, the
+		// `SetObserveCallback(h.observeCallback…, h.reapCallback…)`
+		// line), and every `Scan` ends in `reapDeparted`. A backend that
+		// set this flag and never called `reap` would accumulate
+		// candidates forever with nothing failing.
+		//
+		// TTL is **ignored** by the substrate once this is set. It is
+		// still reported, because it is a true fact about the deposit
+		// and a reader of the observation should not have to infer it
+		// from the flag's presence.
+		obs := discovery.Observation{
+			Key:                    depositHash,
+			TTL:                    RendezvousDepositTTL,
+			CarrierNativeDeparture: true,
+			Candidate:              cd,
+		}
+		out = append(out, obs)
 		if observe != nil {
-			observe(cd)
+			observe(obs)
 		}
 	}
 
@@ -387,20 +518,26 @@ func (rb *RendezvousBackend) collect(ctx context.Context) ([]types.CandidateData
 // reapDeparted removes candidates whose deposit is no longer in the
 // bucket.
 //
-// **Rendezvous has a real departure signal and it is worth using.**
-// DISCOVERY §3.0.1 rule 4 waives reaping for one-shot backends "with no
-// TTL semantic" — that is QR, not this. A node reaps a blob at its §4.5
-// TTL, so a counterpart that stopped re-offering falls out of the bucket
-// within one TTL and their candidate is stale from that moment. Rule 3
-// is the shape that applies: a re-invocation refreshes what is still
-// observed, and what is missing ages out. Leaving them would show a user
-// a peer who left as someone they can still meet.
+// **Rendezvous has a real departure signal and it is worth using**, and
+// the landed fold agrees in stronger terms than this comment originally
+// claimed. DISCOVERY §3.0.1 rule 4 waives reaping for one-shot backends
+// "with no TTL semantic" — that is QR, not this; the fold added *"the
+// distinction this rule draws is the SIGNAL, not the shape of the call"*
+// to say so. A node reaps a blob at its §4.5 TTL, so a counterpart that
+// stopped re-offering falls out of the bucket within one TTL and their
+// candidate is stale from that moment. **Rule 5 `[v1.1]` is the shape
+// that applies** — this comment used to say rule 3, which was the best
+// available reading before the fold: reap on absence from the carrier's
+// current observation, immediately, with no local grace window. This
+// function is the compliant half; see `RendezvousDepositTTL` for the half
+// the kernel cannot express. Leaving them would show a user a peer who
+// left as someone they can still meet.
 func (rb *RendezvousBackend) reapDeparted(present map[string]bool) {
 	rb.mu.Lock()
-	var gone []hash.Hash
-	for deposit, candHash := range rb.surfaced {
+	var gone []string
+	for deposit := range rb.surfaced {
 		if !present[deposit] {
-			gone = append(gone, candHash)
+			gone = append(gone, deposit)
 			delete(rb.surfaced, deposit)
 		}
 	}
@@ -410,8 +547,8 @@ func (rb *RendezvousBackend) reapDeparted(present map[string]bool) {
 	if reap == nil {
 		return
 	}
-	for _, h := range gone {
-		reap(h)
+	for _, key := range gone {
+		reap(key)
 	}
 }
 

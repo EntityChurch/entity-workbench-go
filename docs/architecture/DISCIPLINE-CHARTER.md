@@ -690,7 +690,7 @@ Short enough to run on every change. Six inherited, four substrate-native.
 
 ---
 
-## 4. The anti-pattern catalog (AP1-AP121)
+## 4. The anti-pattern catalog (AP1-AP124)
 
 Each a real defect that shipped or a claim that was routed, diagnosed, and
 is now pinned by a regression test.
@@ -1059,6 +1059,33 @@ and the floor fires if the walk loses the tree.
 | AP119 | `workbench/mount_sweep.go`, from the day sweep shipped until 2026-11-04 — found while implementing arch's `DOMAIN-LOCAL-FILES` DRAFT 3 §8, by tracing the value instead of the rule | ⛔ **THE ONE ERROR A RECONCILIATION SWALLOWED WAS THE ONE THAT MEANS *THERE WAS NO EVIDENCE*, AND SWALLOWING IT TURNED A SAFETY TOOL INTO A DELETE-THE-FOLDER TOOL.** `SweepMount` unbinds a tree path whose file is absent from disk, and its doc comment said it *"uses the actual filesystem as authority — only removes tree entries whose path is provably absent from disk."* It then tolerated `fs.ErrNotExist` on the root walk (`walkErr != nil && !errors.Is(walkErr, fs.ErrNotExist)`), so a root whose **directory** was absent — an unplugged drive, an unmounted share, a folder somebody renamed — produced an **empty disk set**, every path under it was "provably absent", and the whole folder was unbound in one pass with `err == nil`. In a shared folder an unbind propagates, so our disk problem deleted somebody else's file. Measured before the fix: three bindings in, three removals out, success reported. ⭐ **The rule: a destructive reconciliation needs POSITIVE evidence of the condition it acts on, and absence of evidence is not evidence.** The discriminator is that the missing-root error and the empty-directory result are the same value to a caller who only counts files — so the view has to be *obtained* (stat the root, carry every walk error out) rather than inferred from its contents. ⚠ And the tell that generalises past filesystems: **the swallowed case was the only one with an explicit exemption, and the exemption had a plausible reason** (a root that was never created yet). A deliberate `!errors.Is(err, X)` in a destructive path is where this lives; the question to ask of one is *"does X mean the thing I am about to act on, or does X mean I could not look?"* — the same `could not look is not nothing to see` distinction this charter already earned twice at the reporting layer (watcher absent/stopped/error, the three attribution states) and had never applied to an actor. | D24, D25, D19 |
 | AP120 | `workbench/registry_differential_test.go::TestKernelCannotDecodeARustBinding` + `fetch/testdata/crossimpl-rust-federation/`, 2026-08-21 → 2026-11-04 (sixteen weeks) | ⭐ **A SELF-RETIRING TEST WHOSE EXIT CONDITION DEPENDS ON DATA THE TEST ITSELF OWNS CAN NEVER RETIRE.** The test pinned a real cross-implementation divergence and was written to retire itself, correctly and explicitly: *"If core-go starts resolving these bindings, the packet is answered: delete this test, restore full agreement assertions."* The divergence was then ruled (`EXTENSION-REGISTRY` §246, 2026-08-21, our reading) and the other implementation's emitter was fixed within days. **The test could not notice, because the bytes it measured were a FROZEN FIXTURE carrying the old form forever.** So it passed for sixteen weeks as a monument to a defect that no longer existed, and — the part that actually cost something — the **full agreement assertions it had displaced stayed switched off the whole time**, which were the only place in this tree where two independently-written resolvers were required to agree on bytes neither authored. The vacuity was *written in the test's own comment* by a later session and still could not fire. ⭐ **Rule: an exit condition must be checkable against something that MOVES.** A fixture with an upstream (a committed corpus, a release tag) moves; a frozen copy does not, and a copy of a *gitignored build artifact* cannot even be diffed to find out. Corollary earned the same day: **a frozen fixture with a TTL is a test that passes today and fails on a date nobody wrote down** — write the EXPIRY where a person scanning the tree sees it, not the cut date (the other is arithmetic somebody has to do, and nobody does it). | D19, D24, D27 |
 | AP121 | `entitysdk/application.go::Requests.Validate` + `CatalogData.Validate`, from the exchange plane's first commit until 2026-11-04 — found implementing `APP-CONVENTION-APPLICATION` DRAFT 4 §6 | ⛔ **ENFORCING AN ENTRY-LEVEL CONVENTION RULE AT DECODE CONVERTS *HOLD AND SHOW* INTO *REJECT*, IN THE ONE SEAT WHOSE WHOLE CONTRIBUTION IS HOLDING WHAT IT CANNOT RUN.** §6's three sentences say nothing under `requests` refuses a release — an unknown key *"is never a reason to refuse the release"*, a request a host cannot read *"is not provided, never narrowed"*, and *"the unit dropped is the single entry"*. Our reader had four `400 invalid_release` checks there (mount mode, slot name, path-shaped `suggest`, missing media), so a well-formed release declaring one mount with an unreadable `mode` was rejected as **malformed** — `R4`'s own prohibition, performed by the host that exists to demonstrate `APP-4`. The same session found the sibling shape: our duplicate-`id` refusal was correct as a rule and **per-catalog**, so one bad row took down every other app a publisher listed. ⭐ **What makes this attractive rather than careless, and therefore worth a catalog row: the checks were REAL rules, a decoder is where shape checks normally go, and putting them there is what inverted the outcome.** Rule: **before enforcing a convention's rule, read what the convention says the UNIT of refusal is** — release, entry, or field — and if it is smaller than the artifact you are decoding, the check belongs in a reporting function (`Drops()` / `Provided()` / `UsableEntries()`) and not in `Validate`. Second tooth, because the intuitive repair is worse than the bug: **a mode you cannot read is never narrowed to one you can** — downgrading an unknown `mode` to `read` grants what the person was never asked for. | D24, D19, D10 |
+
+| AP122 | `entitysdk/rendezvous.go` header + `RendezvousDepositTTL`, from the R-10 fold (arch `1302003`, 2026-08-20) until 2026-11-11 — twelve weeks, found by re-reading the spec to check somebody else's contract change rather than by anything failing | ⛔ **A FOLD WE ASKED FOR WAS CLOSED ON THE HALF THAT CARRIED OUR FINDINGS, AND THE HALF IT ADDED CONTAINED A RULE NAMING OUR OWN BACKEND.** The tracker row — *"Folded 2026-08-20. `EXTENSION-DISCOVERY` 1.0 → 1.1 carries all four of our build findings"* — was **true and verified**: §5.5.2 ruled against our `identity_hint` objection with a better reason than ours, §5.5.3 ruled for us in our words. The same commit added **§3.0.1 rule 5**: *"a candidate absent from the carrier's current observation is reaped immediately, with no local grace window … **No second grace window is applied on top of the carrier's**"*, with **`rendezvous` (§5.5) named as its first instance**. We report `TTL: 60s` ⇒ the substrate derives 120s of local grace ⇒ that is exactly the forbidden second window. Three things made it invisible at once, and the third is the one worth the row: the file's own re-derivation trigger (*"grep it when the fold lands"*) **could not fire from the tracker that knew the fold had landed**, so the code asserted *"no §5.5"* for twelve weeks while a document in the same tree said otherwise; a landed fold breaks no build; and the constant carried **prose arguing for the violation** (*"the grace window is only the backstop for a browse session that stopped observing"*) — a defensible engineering opinion sitting where a contradicted MUST should have been, which is D27 pointed at a spec. ⭐ **Rule: when a fold lands, diff the document BOTH ways** — what it carries of yours, and what it added that you never asked about — and **record the added half even when you cannot act on it.** Second tooth, earned the same hour: rule 5 is **not expressible** at the kernel (`discovery.Observation` = `{Key, TTL, Candidate}`, and `graceFor` maps every input to a positive window; the only route to zero also discards the stable key), so the honest disposition is the non-compliance written at the violating constant with the upstream ask beside it — **not the least-bad number chosen quietly.** | D28, D27, D19 |
+
+| AP124 | `docs/outbox/ROUTING-2026-11-11-e-…` §2 (ask A-68) + `entitysdk/poc_delete_propagation_test.go`'s July header — 2026-11-12, found when architecture declined our ask and the kernel fixed the thing we had described as a rule | ⛔ **WE MEASURED ONE IMPLEMENTATION'S DEFECT AND ROUTED IT UPSTREAM AS THE SPECIFICATION'S MISSING SENTENCE.** Every observation was accurate: a delete committed by hand did not reach the other peer, the version's trie merely lacked the path, absence is not deletion, and the pull reported `fast_forward` either way. We measured it both ways, kept both arms, and offered the conclusion — *F-11's delete travels only through F-7's versions attachment* — as a sentence the convention was missing. **`EXTENSION-REVISION` §6.1 Amendment 2 already required the marker from auto-version *or an explicit `commit`*.** The kernel was skipping it; arch declined the framing (*"a kernel defect, not a spec gap"*), filed it, and it was fixed in a day. ⚠ **The same misreading had been sitting in this tree since July**, in a POC whose own note had promoted it from an observation to a *"designed disposition"* — so the second instance was not a new mistake but an old one we had been citing as evidence. ⭐ **Rule: MEASURING IS NOT READING.** A measurement says what an implementation does; only the spec says whether it should. **When a measurement implies a rule, quote the sentence it implies and verify that sentence exists** — and if the corpus contradicts you, you have found a defect in an implementation, not a hole in the spec. Second tooth: the arm we kept as a mutation check, asserting the behaviour we believed with *"if this changes, re-derive against F-11"* attached, **went red on the first run against the fixed kernel and printed its own next step.** A wrong conclusion became a one-run correction. Keep the falsifier, and write the re-derivation instruction into it. | D12, D19, D27 |
+| AP123 | `Makefile::reachability` (the D23 noun arm) — 2026-11-11, found by mutation-checking a gate we had just widened, not by anything failing | ⛔ **A GATE WHOSE POSITIVE CAN BE PRODUCED BY A SENTENCE IS A GATE ON DOCUMENTATION.** The noun arm's one-hop fallback asks *“is this workbench noun reached from a SECOND non-test file”* and grepped each file whole — so a `[WriteFilesFile]` in **another file's doc comment** satisfied it. Measured, in the direction that matters: with all three of the new `files/`-plane calls renamed out of `shellcmd/`, `make reachability` printed **`ok` at the same subject count**, because two doc references stood in for the surface that had just been removed — i.e. the gate reported a model as shipped on the strength of prose describing it. The companion half, found in the same minute: the arm's verb vocabulary was `Create|List|Load|Save|Remove`, so `WriteFilesFile`, `DeleteFilesFile`, `EnableFilesFolderVersions` and `PullFilesFolder` were **outside the corpus entirely** — 32 subjects, clean, and nothing had looked at the four newest models in the tree (AP110's tooth, in the same gate, one release after it was written there). ⭐ **Rule: a reachability or consumption gate must match on CODE, and a mutation that removes the surface must turn it red before you believe a clean run.** Strip whole-line comments, and widen the verb set when a model arrives with a new verb — a vocabulary is a corpus. Second tooth: this gate's own header already warned that *“a clean scan of the wrong corpus is byte-identical to a clean one”* and carried a FLOOR against measuring nothing, and **neither protected it**: the floor counts subjects, and the subjects it counted were real. A floor proves the corpus is non-empty, never that it is the right corpus. | D23, D19, D27 |
+
+*Enforcement (AP122):* `entitysdk/spec_version_pin_test.go` — the pin table
+carries the version each re-derivation was performed at and fails when the
+sibling spec's own `**Version**:` header moves past it, with
+`TestSpecVersionPins_DetectorFires` as the mutation arm and a named skip (never
+a silent pass) when the architecture sibling is not checked out. The
+non-compliance itself is written at `RendezvousDepositTTL` and rowed as core-go
+`2026-11-11-b3`, so the ask is findable from the code and from the tracker.
+
+*Enforcement (AP123):* `Makefile::reachability` itself — whole-line comments are stripped (`sed -E 's,^[[:space:]]*(//|\*).*,,'`) before the fallback match, and the verb vocabulary covers `Create|List|Load|Save|Remove|Write|Delete|Enable|Pull`. ⚠ **The mutation check is the enforcement and it is not automated**, because a sweep cannot delete its own surfaces: rename a `workbench.<Verb><Noun>` call out of `shellcmd/` and the target must report that noun and exit 1. Run it when you touch this arm, and record the result — a widened gate that has never been made to fail is a wider clean scan.
+
+*Enforcement (AP124):* **the routing habit, not a gate** — a packet proposing
+spec text MUST quote the sentence it believes is missing and record that the
+corpus was searched for it. The two live instances are the arch tracker's A-68
+row (which records the ask as *declined, and we were wrong*, rather than
+quietly closing it) and the inverted
+`entitysdk/poc_delete_propagation_test.go`, whose doc comment now carries the
+whole arc so the next reader meets the correction before the mechanism. ⚠ There
+is deliberately **no automated check**: a gate cannot tell a measurement
+reported as a measurement from one reported as a rule. What *is* mechanical is
+the other half of the entry — keep the falsifier, with its re-derivation
+instructions attached, so a behaviour change arrives as a named red.
 
 *Enforcement (AP119):* `workbench/mount_sweep_safety_test.go` — the absent-root
 and unreadable-root arms assert **nothing was unbound and the refusal names the
@@ -1592,6 +1619,26 @@ helpers themselves are `workbench.TreeRelative` / `RelativeUnder`, which consoli
 pre-existing private copies (`stripPeerIDPrefix`, `stripPeerIDPath`) that between them showed the
 whole class had already bitten twice without being named.
 
+⛔ **AP58 RECURRED on 2026-11-11, in a package that could not reach the fix — and that is the
+tooth this note was missing.** `workbench/filesplane` is a leaf package (`workbench` imports it,
+so it cannot import `workbench`), so `RelativeUnder` was **structurally unavailable** and the new
+package wrote its own path arithmetic: `strings.HasPrefix(p, "files/")` on a value that arrives
+peer-qualified. Three helpers had it (`FolderIDFromPath`, `IsFolderRecordPath`,
+`RelativeToFolder`), and `ListFilesFolders` consequently reported **zero folders on a peer that
+had them**. Every test passed, for AP58's own documented reason — the package's unit tests pass
+relative literals, and the workbench test drives the un-namespaced scaffolding store. It surfaced
+only when a shell verb ran the same function against a real peer, which was the first caller to do
+so. ⇒ **"consolidate it into one helper" is not a sufficient fix when a lower layer cannot import
+the helper.** Two rules: **when a new package cannot reach the consolidated helper, port its TEST
+ARMS and not just its logic** — the arm is one line per helper (`/{peer_id}/…` beside the relative
+spelling) and it is the only thing that distinguishes the two; and **a helper that takes a tree
+path states which spellings it accepts in its doc comment**, because "a tree path" names two
+shapes and the compiler cannot tell them apart. Also earned, in the first attempt at the fix:
+**the de-qualification must be keyed on the path being ABSOLUTE**, not on dropping a leading
+segment — dropping one unconditionally turned `local/files/notes/a.md` into `files/notes/a.md`, so
+*the machine's files resolved to a folder of the person's own*, and the package's own two-planes
+tests caught it on the spot.
+
 *Enforcement (AP57):* `LocalFilesPanel`'s verbs are covered by `LocalFilesMutationEnvelopeTests`,
 which pins every field of the three new replies — including `watcherStillRunning`, whose loss would
 turn an honest warning into a clean-teardown claim, and `conflict`, whose loss would turn a
@@ -1927,6 +1974,59 @@ canonical docs and header comments for the dismissal shapes — "nothing
 here fixes", "not covered", "does not yet", "no way to know" — and each
 hit is re-measured rather than re-read. Both defects found on 2026-09-02
 were sitting in that grep, in-tree, accurate, and unexamined.
+
+---
+
+**D28 — AN ADOPTION CHECKED ONLY AGAINST WHAT YOU ASKED FOR IS HALF AN
+ADOPTION, AND THE OTHER HALF IS WHERE THE NEW OBLIGATIONS ARE.** When a
+proposal of yours folds into a spec, there are two diffs. The first is
+*what it carries of your feedback* — gratifying, easy to check, and the
+one a session actually checks. The second is *what the fold ADDED that
+you never asked about*, and that is where the new MUSTs, defaults and
+moved tables live. **Closing the row on the first reads identically to
+closing it on both.**
+
+*Earned on two instances in different shapes, both of them folds we had
+asked for.*
+
+**AP122, the R-10 `rendezvous` fold.** The tracker row said *"Folded
+2026-08-20. `EXTENSION-DISCOVERY` 1.0 → 1.1 carries all four of our build
+findings"* — **true, and verified at the time.** The same commit
+(arch `1302003`) added **§3.0.1 rule 5**, a reap rule that *names
+`rendezvous` as its first instance* and forbids a local grace window on
+top of the carrier's. We have never satisfied it. For twelve weeks
+`entitysdk/rendezvous.go` went on asserting *"the §6 fold has not landed
+… no §5.5"* — **while the tracker in the same tree said it had** — so the
+re-derivation trigger the file had correctly written for itself could not
+fire from the one document that knew. Worse than inaction: the file
+carried *prose arguing for the behaviour the new rule forbids*, which is
+how a divergence survives a review (D27's shape, pointed at a spec).
+
+**A-1, the `transports` reading.** The ruling we had asked for
+(`EXTENSION-REGISTRY` §246) landed **before we filed the ask** and we did
+not know. Arch's own framing is the sentence to keep: *"the pattern is
+not that you should grep harder; a ruling that lands in a spec is
+invisible to the seat that asked for it unless someone says so."* Same
+lesson, opposite end: there, the fold arrived and nobody told us; here,
+we were told and checked the half that flattered us.
+
+The rule: **when a fold lands, diff the document both ways, and record
+the added half even when you cannot act on it.** A rule you cannot
+satisfy is written at the constant that violates it, with the reason and
+the upstream ask — not dropped, and not argued against in prose.
+`AGENTS.md`'s existing *"a spec change that moves a table, a default, or
+a MUST is read the same session it is found"* covers the arrival; this
+covers the absorption, which is the step that has now failed three times.
+
+*Enforcement:* `entitysdk/spec_version_pin_test.go` — every spec this
+repo has re-derived against pins the **version it was read at**, and the
+gate fails when the sibling document's `**Version**:` header moves past
+it, naming the old reading and refusing the bump-the-number fix. The
+header moves, which is what makes it checkable (AP120). Paired with
+`TestSpecVersionPins_DetectorFires`, because a pin that matches proves
+nothing about a comparison that might not notice (AP110), and with a
+**named skip** rather than a silent pass when the sibling tree is absent
+(*could not look* is not *nothing to see*).
 
 ## 5. Promotion criteria — when does something become a discipline?
 

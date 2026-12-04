@@ -197,3 +197,71 @@ The two layers of a mount, what persists where, watcher liveness, history record
   (`TestRowAdaptersDoNotCrossDecode`). **Check `ent.Type` yourself before any `*FromEntity` call in
   that package.** Whether the helper or the caller owns that check is a question we have put to the
   kernel's maintainers and which was unanswered when this was written.
+
+---
+
+- ⭐ **WHERE AN OBJECT'S OWN RECORD BINDS DECIDES WHETHER THE OBJECT SURVIVES BEING COPIED — and
+  "beside the prefix" versus "inside it" is one character of difference and a silent data loss.**
+  Our `files/` plane bound a folder's record at `files/{id}`, one level above the folder's content
+  prefix `files/{id}/`. Every local surface worked: the folder existed, listed, and showed the
+  label a person typed.
+  ⇒ **It is replication that breaks, and nothing local can see it.** A folder is kept current by
+  `pull` **on its prefix**, and every attachment (a share, a history, an app slot) is bound to that
+  prefix too — so a record *above* the prefix is outside everything that travels. The folder would
+  have arrived on the person's second device with every file and **no label**, leaving the
+  receiving host to show a raw opaque id for a folder the person had named. The convention puts the
+  record at `{prefix}/.folder` for exactly this reason and says so: *"the record is inside the
+  prefix, so it travels with the folder … a relabel on one device reaches the others."*
+  ⚠ **The question to ask of any `{thing}` plus `{thing}/` pair is: *is the record inside what a
+  copy carries?*** It generalizes past folders — the same shape is available anywhere a prefix is
+  the unit of transfer and its descriptor is addressed as a sibling.
+  ⛔ **And moving the record inward introduces the mirror-image bug, which is the part to plan
+  for.** While the record sat outside the prefix, every listing excluded it **by arithmetic**.
+  Inside, it has to be excluded **on purpose**, in *every* place that maintains a presence set —
+  ours had three (the bind-time seed from `Store.List`, the change subscription, and the second
+  layer's subscription), and fixing only the seed leaves a listing that is correct **until the
+  first write**, which is the worst available failure window. The tell is a phantom first file
+  named `.folder` in every folder, size 0. One predicate (`isNotAFileLocked`), consulted by all
+  three, rather than three copies of a string comparison.
+- **A derived id and an opaque id are different objects wearing one word, and only one of them can
+  be an attachment key.** This repo has both and they are not interchangeable:
+  `workbench.FolderID(owner, root)` is derived from a mount root NAME and its own doc comment
+  admits *"renaming the owner's root renames the folder"* — fine for what it is, a *shared-folder
+  relationship* key. A `files/` folder id is the opposite by rule: opaque, minted at creation,
+  ≥128 bits of randomness, **never derived from the label**, and **never changing**, because every
+  attachment keys on the prefix and a person renaming a folder must not re-key their own history.
+  ⚠ **The hole is a function that accepts an id from its caller.** Ours did, so a caller could
+  hand in anything — including a label-derived string, which is the one thing the rule forbids.
+  Split the entry points instead: **mint** for a folder of the person's own (takes a label, never
+  an id), and **bind** for an id that already exists elsewhere (one that arrived by `pull`, or a
+  restore). A single function taking an optional id is the same hole with a nicer signature.
+- ⛔ **AP58 again (fourth instance, 2026-11-11), and the new half is WHY the fix did not reach the
+  new code: the consolidated helper was in a package the new one cannot import.**
+  `workbench/filesplane` is a leaf — `workbench` imports it, so it cannot import `workbench` — so
+  `RelativeUnder` was structurally out of reach and the package wrote its own
+  `strings.HasPrefix(p, "files/")` against values that arrive **peer-qualified**
+  (`/{peer_id}/files/{id}/…`). Three helpers had it, and `ListFilesFolders` reported **zero folders
+  on a peer that had them**, with every test green for AP58's own catalogued reason: unit tests
+  pass relative literals, and the workbench harness drives the un-namespaced scaffolding store. It
+  surfaced only when a shell verb became the first caller to run it against a real peer.
+  ⇒ **Two things to do, neither of which is "remember AP58".** When a package cannot reach the
+  consolidated helper, **port its test arms, not just its logic** — one line per helper, the
+  `/{peer_id}/…` spelling beside the relative one, which is the only thing that separates them.
+  And **state in the doc comment which spellings a path-taking helper accepts**, because *"a tree
+  path"* names two shapes and nothing in the type system distinguishes them.
+  ⚠ **And the first repair was worse than the bug**: de-qualifying by dropping one leading segment
+  unconditionally turned `local/files/notes/a.md` into `files/notes/a.md`, so **the machine's files
+  resolved to a folder of the person's own** — the single confusion the package exists to prevent.
+  Key the drop on the path being **absolute**: `Store.List` returns `/{peer_id}/…` with a leading
+  slash and a source literal has none, so the slash is the discriminator and
+  `/{peer_id}/local/files/…` stays refused. The package's own two-planes tests caught it
+  immediately, which is the argument for having written them.
+- ⚠ **`make reachability` could not see an entire plane, and said "every model has a surface".**
+  The sweep walked `workbench/*_model.go`; the `files/` plane lives in `workbench/files_folder.go`,
+  so `CreateFilesFolder`, `ListFilesFolders` and `LoadFilesFolder` had **no verb and no panel**
+  while the gate printed clean (AP110 — a gate scoped to one corpus reads as a gate on the rule,
+  and a clean scan of the wrong corpus is byte-identical to a clean one). It now has a NOUN-level
+  arm, a floor against walking an absent corpus, and `Mirror` excluded **by name with its route
+  written down** (two internal hops, which a shell gate cannot follow) rather than the predicate
+  being loosened. Mutation-checked both ways against the `folder` verb: removing the verb makes it
+  fire, restoring it makes it pass.

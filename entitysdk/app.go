@@ -1143,8 +1143,8 @@ func mintOwnerSelfCap(p *peer.Peer) (entity.Entity, error) {
 	if _, err := cs.Put(capEnt); err != nil {
 		return entity.Entity{}, fmt.Errorf("persist owner self-cap: %w", err)
 	}
-	// Sign and persist the signature so chain validators that walk
-	// the cap can resolve a sibling signature reference.
+	// Sign the cap and keep the signature at its invariant pointer — a
+	// content-store row is not reachable by a chain walk. See keepSignature.
 	kp := p.Keypair()
 	sig := kp.Sign(capEnt.ContentHash.Bytes())
 	sigData := types.SignatureData{
@@ -1156,8 +1156,8 @@ func mintOwnerSelfCap(p *peer.Peer) (entity.Entity, error) {
 	if err != nil {
 		return entity.Entity{}, fmt.Errorf("encode owner self-cap signature: %w", err)
 	}
-	if _, err := cs.Put(sigEnt); err != nil {
-		return entity.Entity{}, fmt.Errorf("persist owner self-cap signature: %w", err)
+	if err := keepSignature(p, capEnt.ContentHash, sigEnt); err != nil {
+		return entity.Entity{}, fmt.Errorf("keep owner self-cap signature: %w", err)
 	}
 	return capEnt, nil
 }

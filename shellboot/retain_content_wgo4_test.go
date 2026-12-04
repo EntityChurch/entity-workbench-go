@@ -287,25 +287,39 @@ func TestWGO4_ANonRetainingRootBreaksKeepMineWhileTheRecordStillPromisesIt(t *te
 		"succeeds once they are back")
 }
 
-// WGO-4, the second half: can this product express the flag at all?
+// WGO-4, the second half: this product DOES express the flag, and every
+// root it mounts sets it.
 //
-// A pure inventory assertion, and it is here because the answer decides
-// whether the clause is an adoption task or a blocked one. `retain_content`
-// is a field on `local/files/root-config`; our mount verb builds that
-// struct at `shellcmd/mount_op.go:297`. If the kernel ever grows the field,
-// THIS test is what notices, and the adoption is one line in that literal
-// plus a decision about which roots get it.
+// ⭐ **This test used to assert the opposite, and the flip is the point.**
+// It was pinned as *`retain_content` does not exist to set yet* — a
+// tripwire designed to go red the moment the kernel grew the field, with
+// the adoption instructions in its own failure message. It fired on
+// 2026-11-11 against core-go `f4ebd53` (`get-request` and `retain_content`
+// landed in their `f1b9478`, reported to us in
+// `ROUTING-2026-11-07-c` §3). So the finding became an adoption, and this
+// is the adoption's standing check rather than a deleted test: the
+// instruction said *delete this*, but a deleted gate is how an adoption
+// silently un-adopts.
 //
-// ⚠ Pinned deliberately as *the field is absent*, and the arm that makes
-// that honest is the second one. `MOUNTS-AND-LOCAL-FILES.md` carries the
-// rule this obeys: a gate asserting an absence cannot tell the blocker from
-// our own failure to adopt the fix, so assert the UPSTREAM CONDITION — here
-// the kernel's own struct — rather than a boolean we control.
+// What it now pins: the mount verb's root-config sets `retain_content`
+// true. `DOMAIN-LOCAL-FILES` v1.6 §2.2 makes it a MUST for a root a
+// version history covers, and `shellcmd/folder_history.go` layers
+// EXTENSION-HISTORY over a receiving folder's own root prefix. Without it
+// the handler may drop the chunks of blobs it produced, which is exactly
+// the recovery failure the first half of this file measures.
+//
+// ⚠ **It does not measure retention behaviour, and cannot today.** core-go
+// persists every chunk on every read regardless of the flag (v1.5; v1.6's
+// read-does-not-copy rule is arch's cut C), so the flag is a declaration
+// at this tip and this is a declaration check. The behavioural arm becomes
+// writable when cut C lands.
 //
 // Tier: unit.
-func TestWGO4_TheRetentionFlagDoesNotExistToSetYet(t *testing.T) {
-	// The kernel's own struct, read through its `cbor` tags — the wire
-	// names, which is what the clause is written in.
+func TestWGO4_EveryMountedRootDeclaresRetainContent(t *testing.T) {
+	// THE ARM THAT KEEPS THE OTHER ONE HONEST, kept from the tripwire and
+	// inverted with it: the field has to be the one the mount path writes.
+	// A renamed or relocated type would otherwise let the check below pass
+	// by measuring a struct nobody uses.
 	rt := reflect.TypeOf(localfiles.RootConfigData{})
 	tags := make([]string, 0, rt.NumField())
 	for i := range rt.NumField() {
@@ -314,29 +328,44 @@ func TestWGO4_TheRetentionFlagDoesNotExistToSetYet(t *testing.T) {
 			tags = append(tags, name)
 		}
 	}
-
-	for _, name := range tags {
-		if name == "retain_content" {
-			t.Fatal("⭐ `retain_content` IS in the kernel's root-config now. " +
-				"`DOMAIN-LOCAL-FILES` v1.6 §2.2 then applies directly: every root " +
-				"this product mounts for a RECEIVING folder must set it true, " +
-				"because shellcmd/folder_history.go layers EXTENSION-HISTORY over " +
-				"the root's own prefix. Set it in shellcmd/mount_op.go's " +
-				"RootConfigData literal, and delete this test — the finding has " +
-				"become an adoption.")
-		}
+	if !slices.Contains(tags, "retain_content") {
+		t.Fatalf("root-config's wire names are %v — `retain_content` is GONE from the "+
+			"kernel's struct, so the mount verb is setting a field that no longer "+
+			"exists and this check is measuring nothing. Re-read DOMAIN-LOCAL-FILES "+
+			"§2.2 before adjusting either side", tags)
 	}
 
-	// THE ARM THAT MAKES THE ABSENCE HONEST. The absence above is only
-	// evidence if this is the struct the mount path actually writes; a
-	// renamed or relocated type would make the loop above pass by reading
-	// nothing. `publish_descriptors` is the field v1.6 §3.4 REPLACES with
-	// `publish_namespace`, so its presence pins the pre-fold shape.
-	if !slices.Contains(tags, "publish_descriptors") {
-		t.Errorf("root-config's wire names are %v — `publish_descriptors` is gone, so "+
-			"this is no longer the pre-v1.6 shape and the absence of retain_content "+
-			"above is not a measurement of anything", tags)
+	// The mount verb's own root config, read back from the kernel after a
+	// real mount — not the literal in our source, which is what a reader
+	// would be tempted to assert and which would pass while AddRoot dropped
+	// the field on the floor.
+	p := newSyncTestPeer(t, "wgo4-retain")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatalf("seed file: %v", err)
 	}
-	t.Logf("MEASURED: root-config carries %d fields and none is retain_content: %v",
-		len(tags), tags)
+	out := mountOrFail(t, p, dir, "docs/retain-check/")
+
+	cfgPath := workbench.MountConfigPrefix + out.RootName
+	ent, ok := p.ws.Local.Peer.Store().Get(cfgPath)
+	if !ok {
+		t.Fatalf("no root-config bound at %s after a successful mount", cfgPath)
+	}
+	cfg, err := localfiles.RootConfigDataFromEntity(ent)
+	if err != nil {
+		t.Fatalf("decode root-config at %s: %v", cfgPath, err)
+	}
+	if cfg.RetainContent == nil {
+		t.Fatalf("the root-config at %s leaves retain_content ABSENT. v1.6 §2.2 makes it "+
+			"a MUST for any root a version history covers, and reconcileFolderHistory "+
+			"installs a history over every receiving folder's root — so a conflict "+
+			"recovery on this root may find its chunks dropped once cut C lands "+
+			"(that failure is measured in the first half of this file)", cfgPath)
+	}
+	if !*cfg.RetainContent {
+		t.Fatalf("the root-config at %s sets retain_content FALSE. Absent and false are "+
+			"different claims and neither is the one this product makes", cfgPath)
+	}
+	t.Logf("MEASURED: mount wrote retain_content=true at %s; root-config carries %d fields: %v",
+		cfgPath, len(tags), tags)
 }

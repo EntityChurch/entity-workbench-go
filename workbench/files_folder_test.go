@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -60,17 +61,19 @@ func writeDocInto(t *testing.T, pc *PeerContext, path, title, body string) {
 func TestFilesFolder_ExistsWithNoDiskAnywhere(t *testing.T) {
 	st := NewStore(store.NewMemoryContentStore(), store.NewMemoryLocationIndex())
 
-	fd, err := CreateFilesFolder(st, "notes", "My Notes")
+	fd, err := BindFilesFolder(st, "notes", "My Notes")
 	if err != nil {
-		t.Fatalf("CreateFilesFolder: %v", err)
+		t.Fatalf("BindFilesFolder: %v", err)
 	}
-	if fd.ID != "notes" || fd.Label != "My Notes" {
+	if fd.ID != "notes" || fd.Record.Label != "My Notes" {
 		t.Fatalf("folder = %+v", fd)
 	}
 
-	ent, ok := st.Get("files/notes")
+	// F-1: the record binds INSIDE the folder's prefix.
+	ent, ok := st.Get("files/notes/.folder")
 	if !ok {
-		t.Fatal("nothing bound at files/notes")
+		t.Fatalf("nothing bound at files/notes/.folder (plane holds %d path(s))",
+			len(st.List("files/")))
 	}
 	if ent.Type != filesplane.FolderType {
 		t.Fatalf("type = %q, want %q", ent.Type, filesplane.FolderType)
@@ -91,14 +94,14 @@ func TestFilesFolder_ExistsWithNoDiskAnywhere(t *testing.T) {
 func TestFilesFolder_CreateRefusesDuplicateAndBadID(t *testing.T) {
 	st := NewStore(store.NewMemoryContentStore(), store.NewMemoryLocationIndex())
 
-	if _, err := CreateFilesFolder(st, "notes", ""); err != nil {
+	if _, err := BindFilesFolder(st, "notes", ""); err != nil {
 		t.Fatalf("first create: %v", err)
 	}
-	if _, err := CreateFilesFolder(st, "notes", ""); err == nil {
+	if _, err := BindFilesFolder(st, "notes", ""); err == nil {
 		t.Error("second create succeeded; a create that adopts an existing folder " +
 			"makes `new` and `open` the same verb")
 	}
-	if _, err := CreateFilesFolder(st, "a/b", ""); err == nil {
+	if _, err := BindFilesFolder(st, "a/b", ""); err == nil {
 		t.Error("an id with a separator was accepted")
 	}
 }
@@ -110,11 +113,11 @@ func TestFilesFolder_EndToEnd(t *testing.T) {
 	pc, _, _ := testPeerContext(t)
 	st := pc.Store()
 
-	if _, err := CreateFilesFolder(st, "notes", "My Notes"); err != nil {
+	if _, err := BindFilesFolder(st, "notes", "My Notes"); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	const body = "# Hello\n\nthis file has never been on a disk"
-	writeDocInto(t, pc, filesplane.FilePath("notes", "hello.md"), "Hello", body)
+	writeDocInto(t, pc, mustFilePath(t, "notes", "hello.md"), "Hello", body)
 
 	m := NewFileExplorerModel(st)
 	defer m.Close()
@@ -170,10 +173,10 @@ func TestFilesFolder_EndToEnd(t *testing.T) {
 // Save binds at a TREE path with the disk optional.
 func TestFilesFolder_SaveRoundTripsThroughTheModel(t *testing.T) {
 	pc, _, _ := testPeerContext(t)
-	if _, err := CreateFilesFolder(pc.Store(), "notes", ""); err != nil {
+	if _, err := BindFilesFolder(pc.Store(), "notes", ""); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	path := filesplane.FilePath("notes", "hello.md")
+	path := mustFilePath(t, "notes", "hello.md")
 	writeDocInto(t, pc, path, "Hello", "first")
 
 	vm := NewMarkdownViewModel(pc)
@@ -212,11 +215,11 @@ func TestFilesFolder_SaveRoundTripsThroughTheModel(t *testing.T) {
 // beneath it, and that behaviour is plane-independent.
 func TestFilesFolder_NestedPathsInferFolderRows(t *testing.T) {
 	pc, _, _ := testPeerContext(t)
-	if _, err := CreateFilesFolder(pc.Store(), "notes", ""); err != nil {
+	if _, err := BindFilesFolder(pc.Store(), "notes", ""); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	writeDocInto(t, pc, filesplane.FilePath("notes", "top.md"), "Top", "a")
-	writeDocInto(t, pc, filesplane.FilePath("notes", "sub/deep.md"), "Deep", "bbb")
+	writeDocInto(t, pc, mustFilePath(t, "notes", "top.md"), "Top", "a")
+	writeDocInto(t, pc, mustFilePath(t, "notes", "sub/deep.md"), "Deep", "bbb")
 
 	m := NewFileExplorerModel(pc.Store())
 	defer m.Close()
@@ -270,7 +273,7 @@ func TestFilesFolder_SetFolderRefusesWhatDoesNotExist(t *testing.T) {
 
 	// A foreign entity bound at a folder address is possible by sync and
 	// must not be adopted as a folder.
-	if _, err := st.Put("files/impostor", localfiles.TypeRootConfig,
+	if _, err := st.Put("files/impostor/.folder", localfiles.TypeRootConfig,
 		localfiles.RootConfigData{Prefix: "local/files/x/", FilesystemRoot: "/tmp/x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +302,7 @@ func TestSetRootRefusesAForeignEntityAtAMountConfigPath(t *testing.T) {
 
 	// A folder of the person's files, bound where a mount config goes.
 	if _, err := st.Put(MountConfigPrefix+"notes", filesplane.FolderType,
-		filesplane.FolderData{ID: "notes", Label: "N"}); err != nil {
+		filesplane.FolderData{Label: "N"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -321,7 +324,7 @@ func TestSetRootRefusesAForeignEntityAtAMountConfigPath(t *testing.T) {
 // failure the explorer was built to make visible.
 func TestFilesFolder_RebindingToAMountRestoresTwoLayers(t *testing.T) {
 	st := NewStore(store.NewMemoryContentStore(), store.NewMemoryLocationIndex())
-	if _, err := CreateFilesFolder(st, "notes", ""); err != nil {
+	if _, err := BindFilesFolder(st, "notes", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -385,13 +388,13 @@ func TestListFilesFolders(t *testing.T) {
 	st := pc.Store()
 
 	for _, id := range []string{"taxes", "notes"} {
-		if _, err := CreateFilesFolder(st, id, ""); err != nil {
+		if _, err := BindFilesFolder(st, id, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// Files inside a folder are not folders.
-	writeDocInto(t, pc, filesplane.FilePath("notes", "a.md"), "A", "a")
-	writeDocInto(t, pc, filesplane.FilePath("notes", "sub/b.md"), "B", "b")
+	writeDocInto(t, pc, mustFilePath(t, "notes", "a.md"), "A", "a")
+	writeDocInto(t, pc, mustFilePath(t, "notes", "sub/b.md"), "B", "b")
 
 	got := ListFilesFolders(st)
 	if len(got) != 2 {
@@ -411,15 +414,15 @@ func TestFilesFolder_LoadDistinguishesAbsentFromUndecodable(t *testing.T) {
 		t.Errorf("absent folder: found=%v err=%v, want false/nil", found, err)
 	}
 
-	if _, err := CreateFilesFolder(st, "notes", "N"); err != nil {
+	if _, err := BindFilesFolder(st, "notes", "N"); err != nil {
 		t.Fatal(err)
 	}
 	fd, found, err := LoadFilesFolder(st, "notes")
-	if !found || err != nil || fd.Label != "N" {
+	if !found || err != nil || fd.Record.Label != "N" {
 		t.Errorf("present folder: %+v found=%v err=%v", fd, found, err)
 	}
 
-	if _, err := st.Put("files/weird", MarkdownFileType, MarkdownFileData{Path: "x"}); err != nil {
+	if _, err := st.Put("files/weird/.folder", MarkdownFileType, MarkdownFileData{Path: "x"}); err != nil {
 		t.Fatal(err)
 	}
 	_, found, err = LoadFilesFolder(st, "weird")
@@ -507,5 +510,267 @@ func TestFilesPlane_IsNotTheMachinesPlane(t *testing.T) {
 	}
 	if len(ListFilesFolders(st)) != 0 {
 		t.Error("a local/files mount showed up as a folder of the person's files")
+	}
+}
+
+// mustFilePath is FilePath with the reserved-name error asserted away.
+// Since F-1, FilePath refuses `.folder` at the top of a folder, so every
+// caller has an error to handle — in a test that is a fatal, and the
+// refusal itself is exercised by
+// TestFilesFolder_TheRecordNameIsReservedForTheRecord.
+func mustFilePath(t *testing.T, id, rel string) string {
+	t.Helper()
+	p, err := filesplane.FilePath(id, rel)
+	if err != nil {
+		t.Fatalf("FilePath(%q, %q): %v", id, rel, err)
+	}
+	return p
+}
+
+// TestFilesFolder_TheRecordTravelsWithTheFolder is the F-1 adoption's
+// reason, and the one arm that would have caught the pre-F-1 bug.
+//
+// F-7 binds every attachment to the folder's PREFIX and F-11 keeps a
+// folder current by `pull` on that prefix, so the question that decides
+// where the record goes is: **is the record inside what a pull carries?**
+// Before 2026-11-11 this package bound it at `files/{id}`, one level
+// above the prefix — so a pulled folder would have arrived with all its
+// files and no label, and the receiving device would have had to invent
+// one. The spec's words: *"the record is inside the prefix, so it travels
+// with the folder … a relabel on one device reaches the others."*
+//
+// This asserts the containment directly rather than simulating a pull,
+// because the containment is the property `pull` depends on and a
+// simulated pull would be testing our simulation.
+func TestFilesFolder_TheRecordTravelsWithTheFolder(t *testing.T) {
+	st := NewStore(store.NewMemoryContentStore(), store.NewMemoryLocationIndex())
+	f, err := BindFilesFolder(st, "notes", "My Notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prefix := filesplane.ContentPrefix(f.ID)
+	recordPath := filesplane.FolderPath(f.ID)
+	if !strings.HasPrefix(recordPath, prefix) {
+		t.Fatalf("the folder record binds at %q, which is NOT under the folder's prefix %q — "+
+			"a pull over the prefix would not carry it, and the folder would arrive unlabelled "+
+			"on the other device (F-1, F-7, F-11)", recordPath, prefix)
+	}
+
+	// And the store agrees: listing the prefix finds the record.
+	var found bool
+	for _, e := range st.List(prefix) {
+		if id, isRec := filesplane.IsFolderRecordPath(e.Path); isRec && id == f.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("listing %q does not surface the folder record; paths = %+v", prefix, st.List(prefix))
+	}
+}
+
+// TestFilesFolder_TheRecordIsNotListedAsAFile is the other half of moving
+// the record inside the prefix, and it is the regression the move
+// introduces rather than fixes.
+//
+// While the record sat at `files/{id}` it was outside the content prefix
+// and excluded by arithmetic. Inside the prefix it has to be excluded on
+// purpose, and forgetting to would show every folder a phantom first file
+// called `.folder`.
+func TestFilesFolder_TheRecordIsNotListedAsAFile(t *testing.T) {
+	pc, _, _ := testPeerContext(t)
+	if _, err := BindFilesFolder(pc.Store(), "notes", "My Notes"); err != nil {
+		t.Fatal(err)
+	}
+	writeDocInto(t, pc, mustFilePath(t, "notes", "real.md"), "Real", "body")
+
+	// The vocabulary layer.
+	if rel, ok := filesplane.RelativeToFolder("files/notes/.folder", "notes"); ok {
+		t.Errorf("RelativeToFolder reports the folder's own record as a file in it (rel=%q)", rel)
+	}
+
+	// And the surface a person actually sees.
+	m := NewFileExplorerModel(pc.Store())
+	defer m.Close()
+	if err := m.SetFolder("notes"); err != nil {
+		t.Fatalf("SetFolder: %v", err)
+	}
+	out := m.Render()
+	for _, e := range out.Entries {
+		if e.Name == filesplane.FolderRecordName {
+			t.Errorf("the listing shows the folder's own record as a file: %+v", e)
+		}
+	}
+	if out.TotalFiles != 1 {
+		t.Errorf("TotalFiles = %d, want 1 — the folder holds one file and one record",
+			out.TotalFiles)
+	}
+}
+
+// TestFilesFolder_TheRecordNameIsReservedForTheRecord pins F-1's
+// reservation. A write admitted at `.folder` would overwrite the folder's
+// own record with a file, losing the label — and on the next pull,
+// propagating the loss to every other device.
+func TestFilesFolder_TheRecordNameIsReservedForTheRecord(t *testing.T) {
+	if _, err := filesplane.FilePath("notes", ".folder"); err == nil {
+		t.Error("FilePath admitted a file at `.folder`, the one name F-1 reserves")
+	} else if !errors.Is(err, filesplane.ErrReservedName) {
+		t.Errorf("refused for the wrong reason: %v", err)
+	}
+	// Leading slash is the same path.
+	if _, err := filesplane.FilePath("notes", "/.folder"); err == nil {
+		t.Error("FilePath admitted `/.folder`; the leading slash is not a different name")
+	}
+
+	// ⚠ The reservation is depth-one. F-1 reserves the name "at the top of
+	// a folder"; a nested directory is not one, and refusing it there would
+	// refuse a name a conformant counterpart stores — which F-4 says breaks
+	// replication exactly as admitting a bad one does.
+	if got, err := filesplane.FilePath("notes", "sub/.folder"); err != nil {
+		t.Errorf("FilePath refused `sub/.folder`, which is an ordinary file: %v", err)
+	} else if got != "files/notes/sub/.folder" {
+		t.Errorf("path = %q", got)
+	}
+}
+
+// TestFilesFolder_MintedIDsMeetTheF1Floor checks the id rule F-1 states
+// as three MUSTs: a valid path segment, at least 128 bits of randomness,
+// and not derived from the label.
+func TestFilesFolder_MintedIDsMeetTheF1Floor(t *testing.T) {
+	const n = 64
+	seen := map[string]bool{}
+	for i := 0; i < n; i++ {
+		id, err := filesplane.MintFolderID()
+		if err != nil {
+			t.Fatalf("MintFolderID: %v", err)
+		}
+		if err := filesplane.ValidateFolderID(id); err != nil {
+			t.Fatalf("minted id %q is not a valid path segment: %v", id, err)
+		}
+		// 128 bits, hex-encoded. Asserting the LENGTH rather than the
+		// entropy is the honest check available here; the source is
+		// crypto/rand and the constant is the floor.
+		if len(id) != filesplane.FolderIDBytes*2 {
+			t.Fatalf("minted id %q is %d chars, want %d (F-1's 128-bit floor, hex)",
+				id, len(id), filesplane.FolderIDBytes*2)
+		}
+		if seen[id] {
+			t.Fatalf("MintFolderID returned a duplicate (%q) within %d draws — "+
+				"F-1's floor exists so two devices minting apart do not collide", id, n)
+		}
+		seen[id] = true
+	}
+
+	// Not derived from the label: the same label twice gives two folders.
+	st := NewStore(store.NewMemoryContentStore(), store.NewMemoryLocationIndex())
+	a, err := CreateFilesFolder(st, "Notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := CreateFilesFolder(st, "Notes")
+	if err != nil {
+		t.Fatalf("a second folder with the same label was refused, so the id is "+
+			"derived from the label (F-1 forbids it): %v", err)
+	}
+	if a.ID == b.ID {
+		t.Fatal("two folders with one label got one id — the id is label-derived")
+	}
+	if got := ListFilesFolders(st); len(got) != 2 {
+		t.Errorf("ListFilesFolders = %d, want 2", len(got))
+	}
+}
+
+// TestFilesFolder_MigratesPreF1RecordsWithAReadBack drives the migration
+// from `files/{id}` to `files/{id}/.folder`.
+//
+// The read-back is the part worth testing: these are a person's folders,
+// the label is the only thing the record carries, and a migration that
+// wrote something the reader cannot decode while removing the original
+// would present every folder as unnamed with no way back.
+func TestFilesFolder_MigratesPreF1RecordsWithAReadBack(t *testing.T) {
+	st := NewStore(store.NewMemoryContentStore(), store.NewMemoryLocationIndex())
+
+	// The pre-F-1 shape, written the way the spike wrote it.
+	if _, err := st.Put("files/notes", legacyFilesFolderType,
+		legacyFolderData{ID: "notes", Label: "My Notes", CreatedAtMillis: 1762000000000}); err != nil {
+		t.Fatal(err)
+	}
+	// A file already in the folder must survive untouched.
+	if _, err := st.Put("files/notes/keep.md", MarkdownFileType,
+		MarkdownFileData{Path: "keep.md", Size: 4}); err != nil {
+		t.Fatal(err)
+	}
+	// And a foreign entity at the old address is NOT a folder to migrate.
+	if _, err := st.Put("files/impostor", MarkdownFileType,
+		MarkdownFileData{Path: "x"}); err != nil {
+		t.Fatal(err)
+	}
+
+	moved, problems := MigrateFilesFolderRecords(st)
+	if len(moved) != 1 || moved[0] != "files/notes -> files/notes/.folder" {
+		t.Fatalf("moved = %+v, problems = %+v", moved, problems)
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "files/impostor") {
+		t.Errorf("problems = %+v; the foreign entity should be named and left alone", problems)
+	}
+
+	// The label survived, at the new address, in the new shape.
+	f, found, err := LoadFilesFolder(st, "notes")
+	if err != nil || !found {
+		t.Fatalf("after migration: found=%v err=%v", found, err)
+	}
+	if f.Record.Label != "My Notes" {
+		t.Errorf("label = %q, want %q", f.Record.Label, "My Notes")
+	}
+	ent, ok := st.Get("files/notes/.folder")
+	if !ok || ent.Type != filesplane.FolderType {
+		t.Fatalf("record at the new address: ok=%v type=%q", ok, ent.Type)
+	}
+
+	// The old address is gone, the file is not.
+	if _, still := st.Get("files/notes"); still {
+		t.Error("the pre-F-1 record is still bound at files/notes")
+	}
+	if _, ok := st.Get("files/notes/keep.md"); !ok {
+		t.Error("the migration lost a file that was already in the folder")
+	}
+	// The impostor is untouched.
+	if _, ok := st.Get("files/impostor"); !ok {
+		t.Error("the migration removed a foreign entity it refused to migrate")
+	}
+
+	// Idempotent: a second run moves nothing more and loses nothing.
+	moved2, _ := MigrateFilesFolderRecords(st)
+	if len(moved2) != 0 {
+		t.Errorf("second run moved %+v; the migration is not idempotent", moved2)
+	}
+	if f2, found2, _ := LoadFilesFolder(st, "notes"); !found2 || f2.Record.Label != "My Notes" {
+		t.Errorf("after a second run: found=%v folder=%+v", found2, f2)
+	}
+}
+
+// TestFilesFolder_AFolderWithFilesAndNoRecordIsStillAFolder pins what
+// F-1 permits and F-11 makes reachable: a `pull` can deliver a file
+// before the record, and a reader that showed nothing until the record
+// landed would report an empty plane during every first sync.
+func TestFilesFolder_AFolderWithFilesAndNoRecordIsStillAFolder(t *testing.T) {
+	st := NewStore(store.NewMemoryContentStore(), store.NewMemoryLocationIndex())
+	if _, err := st.Put("files/arrived/first.md", MarkdownFileType,
+		MarkdownFileData{Path: "first.md", Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := ListFilesFolders(st)
+	if len(got) != 1 || got[0].ID != "arrived" {
+		t.Fatalf("ListFilesFolders = %+v, want one folder `arrived`", got)
+	}
+	// With no record there is no label, and the honest thing to show is
+	// the id — never a label derived from it, which would read as
+	// something the person chose.
+	if got[0].Record.Label != "" {
+		t.Errorf("a folder with no record reported label %q", got[0].Record.Label)
+	}
+	if got[0].Display() != "arrived" {
+		t.Errorf("Display() = %q, want the id", got[0].Display())
 	}
 }

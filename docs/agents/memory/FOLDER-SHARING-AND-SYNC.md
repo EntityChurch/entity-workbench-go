@@ -8,6 +8,83 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
 
 ---
 
+- **⛔ A GREEN `pull` IS NOT EVIDENCE THAT A DELETE ARRIVED — and the two outcomes are each
+  locally consistent.** Symptom: a person deletes a file in a `files/` folder, the other device
+  pulls, the pull reports `fast_forward`, **and the file is still there.** Nothing errors on either
+  side. Cause: a delete reaches another peer **only as a version binding the canonical deletion
+  marker**; a version whose trie merely *lacks* the path is absence, and **mere absence is not
+  deletion** (`EXTENSION-REVISION` §4.4.4), so the receiving merge preserves its own binding —
+  forever. ⭐ **There are TWO roads to that version and the marker rides both:** F-7's versions
+  attachment (`workbench.EnableFilesFolderVersions`, verb `folder versions <id> on`), and an
+  **explicit `commit`**. §6.1 Amendment 2 requires it from either. **First thing to check** when a
+  delete does not travel: has a version been made at all — `folder versions <id>`, then whether
+  anything committed the prefix. Both roads measured in
+  `workbench/files_pull_twopeer_test.go` (`…_DeleteTravels`, `…_DeleteTravelsOnTheCommitRoad`).
+  ⚠ Not the same road as the revision **follow** mirror (`fetch-diff` + `tree:merge`), where a
+  delete never *takes effect* because `EXTENSION-TREE` §5.4 makes that merge additive — which is
+  why F-11 forbids that road for keeping a folder current.
+- **⛔ THIS ENTRY SAID THE OPPOSITE FOR A DAY, AND THE CORRECTION IS THE REUSABLE PART.** It read
+  *"the marker is emitted by the auto-versioner, so a delete travels iff the folder carries the
+  versions attachment"* — measured, both ways, in two live peers. **It was one kernel's defect
+  read as the specification**: go's `handleCommit` was skipping the marker, §6.1 Am. 2 had always
+  required it, and arch declined our proposed spec sentence as *"a kernel defect, not a spec gap"*.
+  The same misreading had been in `entitysdk/poc_delete_propagation_test.go` since July, promoted
+  there from an observation to a *"designed disposition"*. ⭐ **MEASURING IS NOT READING** — a
+  measurement says what an implementation does, only the spec says whether it should; when a
+  measurement implies a rule, quote the sentence it implies and check it exists. Full entry:
+  **AP124**.
+- **⚠ `extract(paths)` and `extract(since)` DISAGREE about whether a delete exists.** Same commit,
+  both documented recipes, measured in `entitysdk/poc_delete_propagation_test.go`: the 4-step
+  (`diff` → `collect_keys{added,changed}` → `extract(paths)` → `tree:merge`) **does not carry the
+  delete**, because paths-mode resolves each entry against the **live** tree where a deleted path
+  binds nothing, and a well-formed path that binds nothing is silently omitted (`core/tree/
+  operations.go` §6.1). The 2-step (`extract(since: root)`) **does**, because since-mode walks the
+  **committed** trie, which binds the marker. Each mode is locally correct; the pair is not
+  substitutable. ⇒ **a hand-assembled convergence walk propagates deletes or not depending on
+  which recipe it picked, with a success status either way** — which is F-11's *reach `pull` as one
+  dispatched operation* earning itself on a mechanism. Routed to core-go as a judgement call.
+- **A folder's merge rule rides the `pull`, and a `merge-config` MUST NOT carry one.**
+  `merge-config` is **global** and its `pattern` matches paths **relative to the prefix being
+  merged**, so no pattern can name a folder (`EXTENSION-REVISION` v3.16 §4.4.18 says this in its
+  own pseudocode). The surface that makes a per-folder rule expressible is **3.17 H-7**:
+  `revision:pull` takes `strategy` + `deletion_resolution`, forwards both to the merge, lets them
+  **outrank the whole §5.1 cascade for that one merge**, and stores neither. `PullOp` takes
+  `types.RevisionPullParamsData`; `workbench.PullFilesFolder` passes both halves on **every** pull,
+  the default included — sending nothing is not *the default*, it is *whatever this peer is
+  configured for*. ⛔ **Do not restore the old road**: we used to write a match-all config, pull,
+  and delete it, with a mutex to bound the window; F-13 now makes that a MUST NOT and
+  `TestNothingHereWritesAMergeRule` (repo-wide) is the guard. A bad rule answers **400
+  `invalid_strategy` before anything is fetched**, so passing it unconditionally costs no round
+  trip. ⚠ `keep-both` is a `strategy` and **never** a `deletion_resolution` — carrying the rule
+  onto the wrong field fails only for a folder with a non-default rule.
+- **⚠ A `FILES-RULE-OUTRANKS-CONFIG`-shaped check needs a COLLISION or it measures nothing.** A
+  strategy is consulted only in the kernel's `// Both changed.` arm (`ext/revision/
+  trie_merge.go`), so a *non-conflicting* edit merges cleanly with or without a per-call rule and
+  the check passes against a host that passes no rule at all. Two further traps when building one:
+  the three-way merge is **field-wise over the record's CBOR map**, so the two sides must change
+  *different* keys (a `media_type` against a `modified_at`) — changing the bytes collides on
+  `content`+`size` and is unresolvable under any rule; and those records cannot be written through
+  the write surface at all, because F-3 correctly refuses to rebind a path whose bytes are
+  unchanged. See `…_RuleOutranksConfig`, whose third arm is the falsifier.
+- **Two auto-versioning devices editing one folder apart converge in ONE round at the go kernel,
+  and the version cost is FLAT in the number of bound paths.** `FILES-EDIT-APART`, both sides
+  auto-versioned and writing, one editing while the other deletes: identical head hashes after one
+  mutual pull, the edit surviving under `preserve-on-conflict` with the same content hash on both,
+  and **2 versions minted per pull** — the same 2 at 5 bound paths and at 13. ⭐ The flatness is the
+  result: the open question (FILES §7 Q7) was whether a follower mints one auto-version *per bound
+  path* on top of the fetched head, as another implementation's follower does, because that count
+  grows and the devices then take more rounds to settle as the folder grows. ⚠ **It took two folder
+  sizes to say so** — "+2 on four files" is equally consistent with per-merge and per-path, and one
+  reading would have been reported as an answer.
+- **A `pull` that reports `fast_forward` has not put any file's bytes on this device**, and that is
+  measured, not a caveat: after the first pull the receiving peer holds the records and **does not
+  hold the blob** (`files_pull_twopeer_test.go` logs it). The bytes are a second leg, by hash
+  (`ContentAt(peer).FetchBlobClosure`). F-14 makes three sentences MUST NOTs for a surface — never
+  report a pull's success as *the folder is on this device*; a file whose bytes are absent is
+  *listed, not missing/empty/deleted*, described as *not available until the holder is reachable*;
+  and *keep on this device* is recorded **off** the folder, because anything under the prefix
+  travels. `workbench.FilesFolderPull` deliberately has **no field** that says the folder is here.
+
 - **The flow verbs are `peers` / `share` / `offers` / `accept` / `shares` / `unshare` /
   `access`** (`shellcmd/share_op.go` + `workbench/access_policy.go`, `workbench/share_offer.go`).
   `share` writes the permission AND the offer record; `accept` writes the delivery permission and

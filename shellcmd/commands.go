@@ -346,6 +346,18 @@ func init() {
 		Handler: cmdMounts,
 	})
 	r.Register(Command{
+		Name: "folder",
+		Usage: "folder new <label> | folder ls | folder show <id> | folder write <id> <name> <text…> | " +
+			"folder rm <id> <name> | folder versions <id> [on] | folder pull <id> <remote-alias> [remote-id]",
+		Help: "Your own folders — the `files/` plane, with this peer as the authority. " +
+			"A folder here has NO host directory, needs no mount, and works on a peer with no " +
+			"filesystem at all; `mount` binds one to a disk only if you want that. The id is " +
+			"minted and never changes, so a rename does not move anything that points at it. " +
+			"`pull` keeps a folder the same as another peer's copy of it: it converges which " +
+			"files exist and what they are, and each file's bytes are fetched separately.",
+		Handler: cmdFolder,
+	})
+	r.Register(Command{
 		Name:    "peers",
 		Usage:   "peers",
 		Help:    "Peers visible right now — announced on the local network, or connected.",

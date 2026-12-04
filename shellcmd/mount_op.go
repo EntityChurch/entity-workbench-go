@@ -294,6 +294,31 @@ func (ws *ShellWorkspace) Mount(req MountRequest) (MountOutcome, error) {
 	// the durable half that drives reload at peer startup.
 	ingestHandler.RegisterMount(sourcePrefix, targetPrefix)
 
+	// `retain_content` is set on EVERY root we mount, and the breadth is the
+	// decision rather than an oversight.
+	//
+	// `DOMAIN-LOCAL-FILES` v1.6 §2.2: a root a version history covers MUST
+	// set it, or the handler is free to drop the chunks of blobs it produced
+	// — which is the `WGO-4` defect measured in
+	// `shellboot/retain_content_wgo4_test.go`: conflict recovery needs those
+	// chunks and fails without them. The narrow set is the one
+	// `reconcileFolderHistory` covers (`f.Receives() && fs.Mounted`).
+	//
+	// **It is unconditional here for two reasons.** A mount's direction is
+	// not fixed at mount time — a folder mounted plainly today is shared and
+	// received tomorrow, and the flag would then have to be rewritten on a
+	// live root, with the window in between being exactly when the chunks go
+	// missing. And the pull road ahead (F-11) gives every synced folder a
+	// version DAG, so the narrow set is on its way to being all of them.
+	//
+	// ⚠ **The cost is real but it is not today's.** core-go still persists
+	// every chunk on every read (v1.5 behaviour; v1.6's read-does-not-copy
+	// rule is arch's cut C), so **this changes no behaviour at this tip** —
+	// it declares the intent before the default flips, which is what core-go
+	// asked for in `ROUTING-2026-11-07-c` §3. When cut C lands, roots that
+	// never needed retention will retain, and the place to narrow it is a
+	// per-folder surface that does not exist yet.
+	retainContent := true
 	rootCfg := localfiles.RootConfigData{
 		Prefix:             sourcePrefix,
 		FilesystemRoot:     absDir,
@@ -301,6 +326,7 @@ func (ws *ShellWorkspace) Mount(req MountRequest) (MountOutcome, error) {
 		Exclude:            excludePatterns,
 		Include:            includePatterns,
 		PublishDescriptors: req.PublishDescriptors,
+		RetainContent:      &retainContent,
 	}
 	if err := lfHandler.AddRoot(rootName, rootCfg, local.RawContentStore(), local.RawLocationIndex()); err != nil {
 		ingestHandler.UnregisterMount(sourcePrefix)

@@ -206,9 +206,21 @@ func (rc *RoleClient) ReDerive(
 // of its grants via scope) to delegateHash. expiresAt is optional —
 // pass nil for no explicit bound.
 //
-// Note: as of role v2.0 the Go handler returns 501 not_implemented.
-// The signature is stable; callers detect 501 via IsNotSupported and
-// the call site does not change once the impl lands.
+// ROLE DRAFT 2 is built at the go kernel, so this op is live — it no
+// longer answers 501. Two things about the request moved with it, and
+// both are invisible in this signature:
+//
+//   - **The context and the role name are carried by the resource path
+//     alone**, not in the body. `RoleDelegateRequestData` dropped its
+//     `Context` and `Role` fields, and the handler reads them back out
+//     of the delegator's assignment path (`ParseAssignmentPath`). We
+//     already addressed the assignment path, so the two body fields
+//     were restating what the path said; a kernel that trusted the body
+//     over the path would have been the ambiguity.
+//   - **`scope` is required.** An empty or nil scope is refused 400
+//     `invalid_delegate_request` at the handler, because a delegation
+//     carrying no grants is meaningless. We refuse it here by name
+//     rather than spending a round trip to be told.
 func (rc *RoleClient) Delegate(
 	ctx context.Context,
 	contextStr, roleName string,
@@ -216,10 +228,12 @@ func (rc *RoleClient) Delegate(
 	scope []types.GrantEntry,
 	expiresAt *uint64,
 ) (types.RoleDelegateResultData, error) {
+	if len(scope) == 0 {
+		return types.RoleDelegateResultData{}, WrapError(400, "invalid_delegate_request",
+			"scope is required: a delegation that carries no grants is meaningless (ROLE §5.6)", nil)
+	}
 	req := types.RoleDelegateRequestData{
 		Delegate:  delegate,
-		Context:   contextStr,
-		Role:      roleName,
 		Scope:     scope,
 		ExpiresAt: expiresAt,
 	}

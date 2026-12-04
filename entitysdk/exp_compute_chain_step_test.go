@@ -461,6 +461,31 @@ func TestExpA_4_ChainCompositionViaCompute(t *testing.T) {
 		Target:    computePattern,
 		Operation: "compute",
 		Params:    cbor.RawMessage(staticRaw),
+		// ⭐ **PEER-RELATIVE on purpose, and this is the only chain in
+		// the package that spells it this way.** V7 §1.4 permits it
+		// ("URIs in protocol messages MAY be fully qualified or
+		// peer-relative … implicitly scoped to the local peer") and
+		// `system/delivery-spec.uri` is typed `system/tree/path`, so
+		// `app/exp-a4/record` is legal.
+		//
+		// ⚠ This line was fully qualified for a long time and the
+		// comment explained why at length: go's
+		// `Dispatcher.DeliverTokenGrant` ran the field through
+		// `entity.ParseURI`, which requires the `entity://` scheme, so a
+		// spec-legal relative URI came back `400 missing_deliver_token`
+		// — a code naming an absent credential for a path that was never
+		// parsed. It was this test's red for a week. We routed it and go
+		// fixed it (`qualifyDeliveryURI`), so the workaround is gone
+		// from here and the relative form is now **exercised end to end
+		// through a real chain**, which is a stronger claim than the
+		// unit arm in `deliver_to_relative_uri_tripwire_test.go` can
+		// make on its own.
+		//
+		// The sibling chains (`compute_chain_multistep_test.go`,
+		// `continuation_shard_test.go`) deliberately stay qualified:
+		// both spellings must keep working, our production code
+		// qualifies (`shellcmd/sync_op.go:225`), and one test covering
+		// each is how a regression in either tells us which.
 		DeliverTo: &types.DeliverySpec{
 			URI:       recordingPattern,
 			Operation: "deliver",

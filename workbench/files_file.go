@@ -1,0 +1,376 @@
+package workbench
+
+import (
+	"fmt"
+
+	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/content"
+	"go.entitychurch.org/entity-core-go/ext/content/chunker"
+
+	"entity-workbench-go/workbench/filesplane"
+)
+
+// This file is the write side of the `files/` plane: placing bytes in a
+// folder of the person's own files, as `PROPOSAL-APP-CONVENTION-FILES`
+// F-2 shapes the record, F-3 governs the re-write and F-4 governs the
+// name.
+//
+// ⚠ **F-9 calls this PLACING, not importing**, and the distinction is
+// normative rather than vocabulary: *"opening a disk file and saving it
+// into a folder, dropping a disk file onto a folder, or an app's save
+// that the person directed into a folder, are each the person's act of
+// placing it. The file record is written in the folder directly, as any
+// write is."* `imports/{stamp}/` is for a subgraph that **arrived** from
+// elsewhere and has not been placed — a different road, and not this one.
+
+// FilesFileWriteStatus says what a write to the plane actually did.
+type FilesFileWriteStatus string
+
+const (
+	// FilesFileWritten means the record was bound.
+	FilesFileWritten FilesFileWriteStatus = "written"
+	// FilesFileUnchanged means F-3 refused the rebind: the bytes hash to
+	// the content already bound at this path.
+	FilesFileUnchanged FilesFileWriteStatus = "unchanged"
+)
+
+// FilesFileWrite reports one write.
+type FilesFileWrite struct {
+	// Path is where the record is bound: `files/{id}/{rel}`, with rel in
+	// Form C (F-4).
+	Path string
+	// Rel is the folder-relative name as bound — which may differ from
+	// the one the caller passed, because F-4 normalizes rather than
+	// refusing.
+	Rel string
+	// Content is the blob the record names.
+	Content hash.Hash
+	// Size is the byte count, which equals the blob's total_size (F-2).
+	Size uint64
+	// Status distinguishes a write from F-3's refusal to rebind.
+	Status FilesFileWriteStatus
+	// Note carries a condition a surface should say out loud rather than
+	// swallow. Empty in the ordinary case. Today it has exactly one
+	// producer: a bound blob whose `chunking` algorithm this build cannot
+	// reproduce, so F-3's comparison could not be made and the write went
+	// ahead — see [compareToBoundBlob].
+	Note string
+}
+
+// FilesFileWriteOptions carries the two DECLARATIONS F-2 admits.
+//
+// ⛔ **Both are optional and neither may be guessed.** A host that infers
+// a media type from the file's extension MUST NOT write the guess into
+// the record (two hosts' extension tables differ), and `modified_at` is
+// *when the writer changed the content* — never when this device
+// received or re-read it. A caller with nothing to declare leaves them
+// nil, which is a record with the fields absent, which is a different
+// record from one carrying values (F-10 pins it).
+type FilesFileWriteOptions struct {
+	// MediaType is what the writer declares the bytes are. nil when
+	// nobody declared one.
+	MediaType *string
+	// ModifiedAtMillis is ms since epoch, when the WRITER changed the
+	// content. nil when there is no such declaration to carry.
+	ModifiedAtMillis *uint64
+}
+
+// WriteFilesFile places bytes in a folder at rel.
+//
+// The name is normalized to Form C first (F-4) and `.folder` is refused
+// at the top of the folder (F-1). F-3's comparison runs before any
+// write: **a party that re-reads or re-saves a file whose bytes hash to
+// the `content` of the record already bound at that path MUST NOT rebind
+// the path**, and the comparison uses *the bound blob's own* chunk_size
+// and chunking rather than a local default.
+//
+// ⚠ **The folder must exist.** A write to an unknown id would create a
+// folder as a side effect of a typo — one with no record, which F-1
+// permits and which would then be indistinguishable from a folder whose
+// record has not yet arrived by pull. Either half establishes existence:
+// a record at `.folder`, or anything already under the prefix.
+func WriteFilesFile(st *Store, folderID, rel string, body []byte, opts FilesFileWriteOptions) (FilesFileWrite, error) {
+	if st == nil {
+		return FilesFileWrite{}, fmt.Errorf("WriteFilesFile: nil store")
+	}
+	if err := filesplane.ValidateFolderID(folderID); err != nil {
+		return FilesFileWrite{}, err
+	}
+	if !filesFolderExists(st, folderID) {
+		return FilesFileWrite{}, fmt.Errorf(
+			"no folder %q: nothing at %s and its prefix is empty — create one with `folder new <label>`",
+			folderID, filesplane.FolderPath(folderID))
+	}
+	path, err := filesplane.NormalizedFilePath(folderID, rel)
+	if err != nil {
+		return FilesFileWrite{}, err
+	}
+	boundRel, ok := filesplane.RelativeToFolder(path, folderID)
+	if !ok {
+		// Unreachable through NormalizedFilePath, which builds the path
+		// from this folder's own prefix. Kept because the alternative is
+		// reporting a Rel that is not the bound name.
+		return FilesFileWrite{}, fmt.Errorf("WriteFilesFile: %s is not a file inside folder %s", path, folderID)
+	}
+
+	// F-3, before anything is written or ingested.
+	same, note, err := compareToBoundBlob(st, path, body)
+	if err != nil {
+		return FilesFileWrite{}, err
+	}
+	if same {
+		ent, _ := st.Get(path)
+		existing, decErr := filesplane.FileDataFromEntity(ent)
+		if decErr != nil {
+			// compareToBoundBlob only reports `same` for a decoded file
+			// record, so this cannot happen without a concurrent rebind.
+			return FilesFileWrite{}, fmt.Errorf("WriteFilesFile: %s changed under us: %w", path, decErr)
+		}
+		return FilesFileWrite{
+			Path: path, Rel: boundRel, Content: existing.Content, Size: existing.Size,
+			Status: FilesFileUnchanged,
+		}, nil
+	}
+	return writeFilesFileRecord(st, path, boundRel, body, opts, note)
+}
+
+// writeFilesFileRecord ingests the bytes and binds the record.
+func writeFilesFileRecord(st *Store, path, boundRel string, body []byte, opts FilesFileWriteOptions, note string) (FilesFileWrite, error) {
+	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
+	blobHash, err := content.IngestBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, st.ContentStore())
+	if err != nil {
+		return FilesFileWrite{}, fmt.Errorf("ingest blob for %s: %w", path, err)
+	}
+
+	rec := filesplane.FileData{
+		Content:    blobHash,
+		Size:       uint64(len(body)),
+		MediaType:  opts.MediaType,
+		ModifiedAt: opts.ModifiedAtMillis,
+	}
+	if err := rec.Validate(); err != nil {
+		return FilesFileWrite{}, err
+	}
+	// F-2's `size` MUST is checked against the blob we just wrote, read
+	// back out of the store rather than against our own len(body). The
+	// two can only differ if the ingest chunked something else, and that
+	// is exactly the case a record carrying the wrong size would make
+	// unobservable afterwards.
+	blobEnt, ok := st.GetByHash(blobHash)
+	if !ok {
+		return FilesFileWrite{}, fmt.Errorf("ingest blob for %s reported %s, which is not in the store", path, blobHash)
+	}
+	blob, err := blobDataOf(blobEnt)
+	if err != nil {
+		return FilesFileWrite{}, fmt.Errorf("decode the blob just written for %s: %w", path, err)
+	}
+	if err := filesplane.ValidateFileAgainstBlob(rec, blob.TotalSize); err != nil {
+		return FilesFileWrite{}, err
+	}
+
+	if _, err := st.Put(path, filesplane.FileType, rec); err != nil {
+		return FilesFileWrite{}, fmt.Errorf("bind file record at %s: %w", path, err)
+	}
+	return FilesFileWrite{
+		Path: path, Rel: boundRel, Content: blobHash, Size: rec.Size,
+		Status: FilesFileWritten, Note: note,
+	}, nil
+}
+
+// FilesDeleteRoad names how a delete becomes a version, which is the
+// only way it reaches another device (F-11).
+type FilesDeleteRoad string
+
+const (
+	// FilesDeleteAutoVersioned — the folder has F-7's versions
+	// attachment, so the auto-versioner makes the version and binds the
+	// marker. Nothing further is needed.
+	FilesDeleteAutoVersioned FilesDeleteRoad = "auto-versioned"
+	// FilesDeleteOnCommit — the folder has no versions attachment, so
+	// this delete is not yet a version. It travels when the prefix is
+	// committed, and not before.
+	FilesDeleteOnCommit FilesDeleteRoad = "on-commit"
+)
+
+// FilesFileDelete reports one delete.
+type FilesFileDelete struct {
+	// Path and Rel are what was deleted.
+	Path string
+	Rel  string
+	// Removed is false when nothing was bound there.
+	Removed bool
+	// Road is how this delete becomes a version — which is how it
+	// reaches another device. It is a property of the FOLDER, decided
+	// before the delete, and nothing about the delete itself.
+	Road FilesDeleteRoad
+	// Note is the sentence to show a person: what has to happen, if
+	// anything, before this delete is on their other devices.
+	Note string
+}
+
+// Travelled reports whether the delete is already a version, so that
+// nothing further has to happen for it to reach a peer that pulls.
+//
+// ⚠ **It is not *"will this travel"*.** A delete on an unversioned
+// folder travels too — on the commit road — so a caller asking the
+// broader question must branch on [FilesFileDelete.Road].
+func (d FilesFileDelete) Travelled() bool { return d.Road == FilesDeleteAutoVersioned }
+
+// DeleteFilesFile removes a file from a folder.
+//
+// ⛔ **Whether a delete travels is decided before the delete, not by
+// it.** F-11: *"a delete is a version … mere absence is not deletion."*
+// Unbinding a path alone leaves a trie that merely LACKS the path, and
+// the receiving merge then preserves its own binding — so the file never
+// leaves the other device. What makes it a deletion is the canonical
+// **deletion marker**, and the marker is bound by whatever emits the
+// version.
+//
+// # ⭐ There are TWO roads to that version, and we had this wrong
+//
+// This surface used to report a single `WillTravel bool`, true exactly
+// when the folder carried F-7's versions attachment, on the reasoning
+// that the marker came from the auto-versioner *"and from nothing else
+// on this road"*. **That was one kernel's defect read as the rule.**
+// REVISION §6.1 Amendment 2 requires the marker whenever auto-version
+// **or an explicit `commit`** emits a version; the go kernel's commit
+// path skipped it, our two-peer arm measured the resulting behaviour,
+// and we routed the conclusion upstream (A-68). Architecture declined
+// the framing and filed it as a kernel defect, which go then fixed.
+//
+// So a bool cannot answer the question honestly: a delete on an
+// unversioned folder is not *stuck here*, it is *not a version yet*,
+// and committing the prefix sends it. [FilesDeleteRoad] says which case
+// this is, and the note says what the person has to do.
+//
+// It reports rather than refuses, either way: a person deleting a file
+// in their own folder is not something to block on configuration. What
+// would be wrong is letting them believe it reached their other devices
+// when it has not — or, now, telling them it never will when it will.
+func DeleteFilesFile(st *Store, folderID, rel string) (FilesFileDelete, error) {
+	if st == nil {
+		return FilesFileDelete{}, fmt.Errorf("DeleteFilesFile: nil store")
+	}
+	if err := filesplane.ValidateFolderID(folderID); err != nil {
+		return FilesFileDelete{}, err
+	}
+	path, err := filesplane.NormalizedFilePath(folderID, rel)
+	if err != nil {
+		return FilesFileDelete{}, err
+	}
+	boundRel, _ := filesplane.RelativeToFolder(path, folderID)
+	out := FilesFileDelete{Path: path, Rel: boundRel}
+
+	if _, versioned := FilesFolderVersionsEnabled(st, folderID); versioned {
+		out.Road = FilesDeleteAutoVersioned
+		out.Note = "this folder is versioned, so the delete is already a version and reaches " +
+			"every peer that pulls it (F-7, F-11)"
+	} else {
+		out.Road = FilesDeleteOnCommit
+		out.Note = "this folder has no versions attachment, so the delete is not a version yet " +
+			"and has not left this device — a delete reaches another peer only as a version " +
+			"binding the deletion marker. Commit the folder's prefix and it travels; turn " +
+			"versions on and every later change travels without being asked (F-7, F-11)"
+	}
+	out.Removed = st.Remove(path)
+	return out, nil
+}
+
+// compareToBoundBlob answers F-3's question: do these bytes hash to the
+// content already bound at path?
+//
+// ⚠ **It chunks with the BOUND blob's own `chunk_size` and `chunking`,
+// never with a local default**, which is the half of F-3 that is easy to
+// drop and expensive to drop: *"without it a peer with a different
+// default sees a change in every file it re-reads."* Our own default has
+// moved once already (4 MiB → 1 MiB), so this is not only a cross-impl
+// concern — it is also this tree's own history.
+//
+// The three answers are distinct on purpose:
+//
+//   - (false, "", nil) — nothing bound, or something that is not a file
+//     record. Write.
+//   - (true, "", nil) — same bytes. F-3 forbids the rebind.
+//   - (false, note, nil) — the bound blob declares a chunking this build
+//     cannot reproduce, so the comparison **could not be made**. We do
+//     not claim sameness we did not establish, so the caller writes —
+//     and the note says why, because the cost is a version recording a
+//     change that may not be one, and a silent one of those is the
+//     bounce F-3 exists to stop.
+func compareToBoundBlob(st *Store, path string, body []byte) (same bool, note string, err error) {
+	ent, ok := st.Get(path)
+	if !ok {
+		return false, "", nil
+	}
+	rec, decErr := filesplane.FileDataFromEntity(ent)
+	if decErr != nil {
+		// Not a file record of this convention (F-8). It is not ours to
+		// compare against, and overwriting it is the caller's act.
+		return false, "", nil
+	}
+	blobEnt, ok := st.GetByHash(rec.Content)
+	if !ok {
+		// F-6/F-14's listed-but-no-bytes case: the record arrived and
+		// the second leg has not run. We cannot compare, and writing is
+		// right — the person is supplying the bytes the record names.
+		return false, "", nil
+	}
+	blob, err := blobDataOf(blobEnt)
+	if err != nil {
+		return false, "", nil
+	}
+	var ranges []chunker.ChunkRange
+	switch blob.Chunking {
+	case types.ChunkingFastCDC:
+		ranges = chunker.ChunkFastCDC(body, blob.ChunkSize)
+	case types.ChunkingFixed:
+		ranges = chunker.ChunkFixed(body, blob.ChunkSize)
+	default:
+		return false, fmt.Sprintf(
+			"the blob bound at %s declares chunking algorithm %d, which this build cannot reproduce — "+
+				"F-3's unchanged-bytes comparison could not be made, so the write went ahead and may "+
+				"record a version for bytes that did not change",
+			path, blob.Chunking), nil
+	}
+	candidate, _, buildErr := content.BuildBlob(body, ranges, blob.Chunking, blob.ChunkSize)
+	if buildErr != nil {
+		return false, "", fmt.Errorf("re-chunk for the F-3 comparison at %s: %w", path, buildErr)
+	}
+	return candidate.ContentHash == rec.Content, "", nil
+}
+
+// blobDataOf decodes a `system/content/blob`, checking the tag first for
+// F-8's reason — the blob hash in a file record is a hash like any
+// other, and what it resolves to is whatever was put there.
+func blobDataOf(ent entity.Entity) (types.ContentBlobData, error) {
+	if ent.Type != types.TypeContentBlob {
+		return types.ContentBlobData{}, fmt.Errorf("expected %s, got %s", types.TypeContentBlob, ent.Type)
+	}
+	var blob types.ContentBlobData
+	if err := ecf.Decode(ent.Data, &blob); err != nil {
+		return types.ContentBlobData{}, err
+	}
+	return blob, nil
+}
+
+// filesFolderExists reports whether a folder is there at all — by its
+// record, or by anything under its prefix.
+//
+// Both halves are needed and the second is not belt-and-braces: F-1
+// permits a folder with no record, and F-11 makes it reachable, because
+// a `pull` can deliver a file before the record. A check on the record
+// alone would refuse a write into a folder that is demonstrably present.
+func filesFolderExists(st *Store, folderID string) bool {
+	if _, ok := st.Get(filesplane.FolderPath(folderID)); ok {
+		return true
+	}
+	for _, e := range st.List(filesplane.ContentPrefix(folderID)) {
+		if _, under := RelativeUnder(e.Path, filesplane.ContentPrefix(folderID)); under {
+			return true
+		}
+	}
+	return false
+}

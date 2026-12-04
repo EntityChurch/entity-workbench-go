@@ -207,6 +207,20 @@ type FileExplorerModel struct {
 	// built to show; the files/ plane has one.
 	unifiedLayer bool
 
+	// recordRel is the ONE binding-relative path that is not a file — the
+	// bound object's own record. Empty for a mount, `.folder` for a
+	// `files/` folder (F-1).
+	//
+	// ⚠ **It is one named path and not a pattern set, deliberately.** The
+	// need arrived when F-1 moved the folder record from beside the
+	// folder's prefix to inside it: it had been excluded by arithmetic,
+	// and now has to be excluded on purpose or every folder lists a
+	// phantom first file called `.folder`. A glob list here would invite
+	// using it for presentation filtering, which is what `include` and
+	// `exclude` are, and those are the mount's own filters — a structural
+	// "this is not a file" has to survive a caller clearing them.
+	recordRel string
+
 	dir string
 
 	// source and target are PRESENCE sets keyed by mount-relative path,
@@ -407,6 +421,18 @@ func (m *FileExplorerModel) SetTargetPrefix(prefix string) {
 	m.mu.Unlock()
 }
 
+// isNotAFileLocked reports whether a binding-relative path is the bound
+// object's own record rather than a file in it. Caller holds the lock.
+//
+// Every maintainer of a presence set goes through this — the seed in
+// SetFolder, onSourceEvent and onTargetEvent — because a record admitted
+// by any one of them becomes a row. The seed and the subscription are
+// two paths to the same set and fixing only one leaves a listing that is
+// correct until the first write.
+func (m *FileExplorerModel) isNotAFileLocked(rel string) bool {
+	return m.recordRel != "" && rel == m.recordRel
+}
+
 // onSourceEvent maintains the source presence set. Runs on an SDK-owned
 // goroutine — it must not touch a renderer; renderers see the effect at
 // their next Render.
@@ -417,7 +443,7 @@ func (m *FileExplorerModel) onSourceEvent(ev ChangeEvent) {
 		return
 	}
 	rel, under := RelativeUnder(ev.Path, m.sourcePrefix)
-	if !under || rel == "" {
+	if !under || rel == "" || m.isNotAFileLocked(rel) {
 		m.mu.Unlock()
 		return
 	}
@@ -447,7 +473,7 @@ func (m *FileExplorerModel) onTargetEvent(ev ChangeEvent) {
 		return
 	}
 	rel, under := RelativeUnder(ev.Path, m.targetPrefix)
-	if !under || rel == "" {
+	if !under || rel == "" || m.isNotAFileLocked(rel) {
 		m.mu.Unlock()
 		return
 	}

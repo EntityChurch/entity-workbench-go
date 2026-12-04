@@ -1,0 +1,286 @@
+package workbench_test
+
+import (
+	"strings"
+	"testing"
+
+	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/content"
+	"go.entitychurch.org/entity-core-go/ext/content/chunker"
+
+	"entity-workbench-go/entitysdk"
+	"entity-workbench-go/workbench"
+	"entity-workbench-go/workbench/filesplane"
+)
+
+// Tier: component (TESTING-STRATEGY §2) — one real peer's store, no
+// network. The store comes from `CreatePeer` and not from the cheap
+// `NewStore(NewMemoryContentStore(), …)` fixture on purpose: that
+// fixture has no namespacing index, so `List` hands back bare relative
+// paths and every prefix-arithmetic bug in this file's call graph would
+// be invisible (`tree_path.go` documents that as AP4's shape, and it has
+// cost this repo five bugs).
+
+func peerStore(t *testing.T) *workbench.Store {
+	t.Helper()
+	ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{})
+	if err != nil {
+		t.Fatalf("CreatePeer: %v", err)
+	}
+	t.Cleanup(func() { _ = ap.Close() })
+	return ap.Store()
+}
+
+func aFolder(t *testing.T, st *workbench.Store, label string) filesplane.Folder {
+	t.Helper()
+	f, err := workbench.CreateFilesFolder(st, label)
+	if err != nil {
+		t.Fatalf("CreateFilesFolder: %v", err)
+	}
+	return f
+}
+
+// TestWriteFilesFileWritesTheConventionsRecord is the plane's first file
+// record, and the assertion that matters is the TYPE.
+//
+// ⛔ This plane had never written a file record, so it carries no
+// migration debt — *and it keeps that only while the create verb writes
+// `app/files/file`.* Shipping it on `workbench.DocFileData` (which
+// carries `path`, `title`, `language`, `kind` and an extension-table
+// `media_type`) would manufacture the two-models-of-one-person's-files
+// problem on day one.
+func TestWriteFilesFileWritesTheConventionsRecord(t *testing.T) {
+	st := peerStore(t)
+	f := aFolder(t, st, "Notes")
+
+	body := []byte("the instrument said 0.\n")
+	w, err := workbench.WriteFilesFile(st, f.ID, "notes/a.md", body, workbench.FilesFileWriteOptions{})
+	if err != nil {
+		t.Fatalf("WriteFilesFile: %v", err)
+	}
+	if w.Status != workbench.FilesFileWritten {
+		t.Fatalf("status %q, want written", w.Status)
+	}
+	ent, ok := st.Get(w.Path)
+	if !ok {
+		t.Fatalf("nothing bound at %s", w.Path)
+	}
+	if ent.Type != filesplane.FileType {
+		t.Fatalf("bound a %s at %s, want %s — a doc/* record here is the migration debt this "+
+			"plane does not have yet", ent.Type, w.Path, filesplane.FileType)
+	}
+	rec, err := filesplane.FileDataFromEntity(ent)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if rec.Size != uint64(len(body)) {
+		t.Errorf("record size %d, want %d", rec.Size, len(body))
+	}
+	// The blob is real and its total_size is what the record claims.
+	blobEnt, ok := st.GetByHash(rec.Content)
+	if !ok {
+		t.Fatalf("the record names blob %s, which is not in the store", rec.Content)
+	}
+	if blobEnt.Type != types.TypeContentBlob {
+		t.Fatalf("the record's content is a %s, not a %s", blobEnt.Type, types.TypeContentBlob)
+	}
+
+	// The file shows up as a file in the folder, and the folder's own
+	// record does not (F-1 reserves `.folder`; forget the exclusion and
+	// every folder lists a phantom first file).
+	var names []string
+	for _, e := range st.List(filesplane.ContentPrefix(f.ID)) {
+		if rel, isFile := filesplane.RelativeToFolder(e.Path, f.ID); isFile {
+			names = append(names, rel)
+		}
+	}
+	if len(names) != 1 || names[0] != "notes/a.md" {
+		t.Fatalf("folder lists %v, want exactly [notes/a.md]", names)
+	}
+}
+
+// TestUnchangedBytesAreNotAWrite is F-3, the plain case.
+func TestUnchangedBytesAreNotAWrite(t *testing.T) {
+	st := peerStore(t)
+	f := aFolder(t, st, "Notes")
+	body := []byte("same bytes\n")
+
+	first, err := workbench.WriteFilesFile(st, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
+	if err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	before, _ := st.Get(first.Path)
+
+	again, err := workbench.WriteFilesFile(st, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
+	if err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+	if again.Status != workbench.FilesFileUnchanged {
+		t.Fatalf("re-saving identical bytes reported %q — F-3 makes NOT rebinding a MUST, because "+
+			"a rebind is a change to every replica and versioning records it", again.Status)
+	}
+	after, _ := st.Get(first.Path)
+	if before.ContentHash != after.ContentHash {
+		t.Fatal("the record's bytes changed on a no-op write")
+	}
+
+	// Control: different bytes DO write. Without this arm the test above
+	// passes against a function that never writes anything.
+	changed, err := workbench.WriteFilesFile(st, f.ID, "a.txt", []byte("other bytes\n"),
+		workbench.FilesFileWriteOptions{})
+	if err != nil {
+		t.Fatalf("changed write: %v", err)
+	}
+	if changed.Status != workbench.FilesFileWritten {
+		t.Fatalf("different bytes reported %q, want written", changed.Status)
+	}
+	if changed.Content == first.Content {
+		t.Fatal("different bytes produced the same content hash")
+	}
+}
+
+// TestUnchangedBytesUseTheBoundBlobsOwnChunking is the half of F-3 that
+// is easy to drop, and dropping it is expensive: *"the comparison chunks
+// the bytes with the bound blob's own `chunk_size` and `chunking`, never
+// with a local default … without it a peer with a different default sees
+// a change in every file it re-reads."*
+//
+// ⚠ Not only a cross-impl concern. **This tree's own default has already
+// moved once** (4 MiB → 1 MiB at CONTENT v3.6), so a folder can hold a
+// record written under the old one.
+//
+// The fixture binds a record naming a blob chunked FIXED at 64 KiB —
+// neither of our defaults — and then writes the same bytes. A comparison
+// using our own default computes a different blob hash and would report
+// a write; the correct one re-chunks the way the bound blob says.
+func TestUnchangedBytesUseTheBoundBlobsOwnChunking(t *testing.T) {
+	st := peerStore(t)
+	f := aFolder(t, st, "Notes")
+	body := []byte("bytes chunked another way\n")
+
+	foreignSize := types.MinChunkSize // 64 KiB, and not our default
+	ranges := chunker.ChunkFixed(body, foreignSize)
+	foreignBlob, err := content.IngestBlob(body, ranges, types.ChunkingFixed, foreignSize, st.ContentStore())
+	if err != nil {
+		t.Fatalf("ingest the foreign-chunked blob: %v", err)
+	}
+	ourBlob, err := content.IngestBlob(body,
+		chunker.ChunkFastCDC(body, types.DefaultChunkSize),
+		types.ChunkingFastCDC, types.DefaultChunkSize, st.ContentStore())
+	if err != nil {
+		t.Fatalf("ingest our-default blob: %v", err)
+	}
+	if foreignBlob == ourBlob {
+		t.Fatal("the fixture proves nothing: the two chunkings produced the same blob hash")
+	}
+
+	path, err := filesplane.NormalizedFilePath(f.ID, "a.txt")
+	if err != nil {
+		t.Fatalf("path: %v", err)
+	}
+	if _, err := st.Put(path, filesplane.FileType,
+		filesplane.FileData{Content: foreignBlob, Size: uint64(len(body))}); err != nil {
+		t.Fatalf("bind the foreign record: %v", err)
+	}
+
+	w, err := workbench.WriteFilesFile(st, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
+	if err != nil {
+		t.Fatalf("WriteFilesFile: %v", err)
+	}
+	if w.Status != workbench.FilesFileUnchanged {
+		t.Fatalf("re-saving the same bytes over a differently-chunked blob reported %q — the "+
+			"comparison used a local default instead of the bound blob's own chunking (F-3)",
+			w.Status)
+	}
+	if w.Content != foreignBlob {
+		t.Errorf("the result names %s, want the already-bound %s", w.Content, foreignBlob)
+	}
+}
+
+// TestFileWriteRefusesWhatTheConventionRefuses collects the boundary
+// cases, each with the rule it belongs to.
+func TestFileWriteRefusesWhatTheConventionRefuses(t *testing.T) {
+	st := peerStore(t)
+	f := aFolder(t, st, "Notes")
+
+	// F-1: the reserved name at the top of a folder. A write admitted
+	// here would overwrite the folder's own record with a file, losing
+	// the label and propagating the loss on the next pull.
+	if _, err := workbench.WriteFilesFile(st, f.ID, filesplane.FolderRecordName, []byte("x"),
+		workbench.FilesFileWriteOptions{}); err == nil {
+		t.Errorf("admitted a write at %s", filesplane.FolderRecordName)
+	}
+	// A folder that does not exist. Without this a typo creates a
+	// recordless folder, which F-1 permits and which is then
+	// indistinguishable from one whose record has not arrived yet.
+	if _, err := workbench.WriteFilesFile(st, "0123456789abcdef0123456789abcdef", "a.txt",
+		[]byte("x"), workbench.FilesFileWriteOptions{}); err == nil {
+		t.Error("admitted a write into a folder that does not exist")
+	}
+	// F-4's one refusal.
+	if _, err := workbench.WriteFilesFile(st, f.ID, string([]byte{0xff, 'x'}), []byte("x"),
+		workbench.FilesFileWriteOptions{}); err == nil {
+		t.Error("admitted a name that is not valid UTF-8")
+	}
+	// And F-4 normalizes rather than refusing: the decomposed name binds
+	// at the composed path, and the result says which name it used.
+	// Escapes, not literals: the two spellings are indistinguishable in
+	// a source file, and a fixture whose halves are byte-equal asserts
+	// nothing while looking right.
+	const decomposed, composed = "cafe\u0301.txt", "caf\u00e9.txt"
+	w, err := workbench.WriteFilesFile(st, f.ID, decomposed, []byte("x"),
+		workbench.FilesFileWriteOptions{})
+	if err != nil {
+		t.Fatalf("refused a decomposed name instead of normalizing it: %v", err)
+	}
+	if decomposed == composed {
+		t.Fatal("the fixture is not testing anything")
+	}
+	if !strings.HasSuffix(w.Path, composed) || w.Rel != composed {
+		t.Errorf("bound at %q with rel %q, want the composed form", w.Path, w.Rel)
+	}
+}
+
+// TestDeleteSaysWhetherItTravels pins the sentence, because the two
+// outcomes are each locally consistent and only a sentence tells them
+// apart. The cross-peer halves are in
+// `files_pull_twopeer_test.go`.
+func TestDeleteSaysWhetherItTravels(t *testing.T) {
+	st := peerStore(t)
+	f := aFolder(t, st, "Notes")
+	if _, err := workbench.WriteFilesFile(st, f.ID, "a.txt", []byte("x"),
+		workbench.FilesFileWriteOptions{}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	del, err := workbench.DeleteFilesFile(st, f.ID, "a.txt")
+	if err != nil {
+		t.Fatalf("DeleteFilesFile: %v", err)
+	}
+	if !del.Removed {
+		t.Fatal("removed nothing")
+	}
+	if del.Road != workbench.FilesDeleteOnCommit {
+		t.Errorf("road is %q, want %q: with no versions attachment the delete is not a version "+
+			"yet, so it reaches another device only once the prefix is committed",
+			del.Road, workbench.FilesDeleteOnCommit)
+	}
+	if del.Travelled() {
+		t.Error("claims the delete is already a version, with no versions attachment on the folder")
+	}
+	if del.Note == "" {
+		t.Error("a delete that has not left this device yet must say what sends it")
+	}
+	if _, stillBound := st.Get(del.Path); stillBound {
+		t.Errorf("%s is still bound locally", del.Path)
+	}
+	// Deleting what is not there removes nothing and is not an error:
+	// the caller decides whether that is worth reporting.
+	again, err := workbench.DeleteFilesFile(st, f.ID, "a.txt")
+	if err != nil {
+		t.Fatalf("second delete errored: %v", err)
+	}
+	if again.Removed {
+		t.Error("the second delete claims to have removed something")
+	}
+}

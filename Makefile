@@ -345,6 +345,41 @@ textual:
 # consumer is LivenessRender, so a literal snake_case match reports
 # every model as orphaned — and a sweep that cries wolf gets ignored,
 # which is this same failure one level up.
+# The second arm (added 2026-11-11) asks the NOUN-level question: does any
+# door exist into a workbench noun at all? It was added because the first
+# arm could not see the case that motivated it — `workbench/files_folder.go`
+# implements the whole `files/` plane and matches no `*_model.go` glob, so
+# `CreateFilesFolder`, `ListFilesFolders` and `LoadFilesFolder` had no verb
+# and no panel while this target printed "every model has a surface".
+# **A gate scoped to one corpus reads, to everybody downstream, as a gate on
+# the rule** (AP110), and a clean scan of the wrong corpus is byte-identical
+# to a clean one.
+#
+# ⚠ WHAT THIS ARM CANNOT DO, stated because a gate whose limit is unwritten
+# gets trusted past it: it follows ONE hop. A noun reached from a surface, or
+# from any other non-test file in `workbench/`, passes. A noun reached only
+# through two internal hops is invisible to it — which is a false POSITIVE
+# risk, not a false negative, so each one is excluded BY NAME with the route
+# written down rather than by loosening the predicate:
+#
+#   Mirror — `publish/content_set.go` → `workbench.ReadFeed` (feed_read.go)
+#            → `GatherTimeline`/`WriteMirror`/`LoadMirror` (feed_gather.go).
+#            Two hops, both inside workbench. Reachable; unfollowable here.
+#
+# ⛔ THE FALLBACK COUNTS CODE LINES, NOT PROSE, and it did not at first.
+# The one-hop fallback asks "does this noun appear in a SECOND non-test
+# workbench file", and the first form of it grepped the whole file — so a
+# `[WriteFilesFile]` in another file's DOC COMMENT satisfied it. Measured, not
+# theorised: renaming all three `files/`-plane calls out of `shellcmd/` left
+# this sweep printing `ok` at the same subject count, because two doc
+# references stood in for the surface that had just been removed. A gate whose
+# positive can be produced by a sentence is a gate on documentation. Whole-line
+# comments are stripped before the match.
+#
+# The FLOOR exists for the other half of AP110's tooth: a table-driven sweep
+# that walks an absent or renamed corpus finds nothing and exits 0. The
+# number is a lower bound against measuring nothing, NOT a target — raise it
+# only if the real count moves far above it.
 .PHONY: reachability
 reachability:
 	@echo "==> D23 reachability sweep"
@@ -352,18 +387,47 @@ reachability:
 	for e in $$(grep -h '^//export ' avalonia/bridge/*.go | awk '{print $$2}' | sort -u); do \
 	  grep -rq "\b$$e\b" avalonia/frontend/ avalonia/tests/ || { echo "  bridge export with no C# consumer: $$e"; miss=1; }; \
 	done; \
+	n=0; \
 	for f in workbench/*_model.go; do \
 	  case "$$f" in *_test*) continue;; esac; \
 	  m=$$(basename "$$f" _model.go); \
+	  n=$$((n+1)); \
 	  cat avalonia/frontend/Panels/*.cs console/*.go shellcmd/*.go 2>/dev/null \
 	    | tr -d '_' | grep -qi "$$(echo $$m | tr -d '_')" \
 	    || { echo "  workbench model no renderer or verb drives: $$m"; miss=1; }; \
 	done; \
+	for noun in $$(grep -hoE '^func (Create|List|Load|Save|Remove|Write|Delete|Enable|Pull)[A-Z][A-Za-z0-9]*' \
+	                 workbench/*.go 2>/dev/null | awk '{print $$2}' \
+	               | sed -E 's/^(Create|List|Load|Save|Remove|Write|Delete|Enable|Pull)//; s/s$$//' \
+	               | sort -u); do \
+	  [ -n "$$noun" ] || continue; \
+	  case "$$noun" in \
+	    Mirror) continue;; \
+	  esac; \
+	  n=$$((n+1)); \
+	  if grep -rqE "\b(Create|List|Load|Save|Remove|Write|Delete|Enable|Pull)$$noun" \
+	          shellcmd/ console/ avalonia/bridge/ programs/ shellboot/ 2>/dev/null; then \
+	    continue; \
+	  fi; \
+	  files=0; \
+	  for g in $$(ls workbench/*.go | grep -v '_test\.go'); do \
+	    sed -E 's,^[[:space:]]*(//|\*).*,,' "$$g" \
+	      | grep -qE "\b(Create|List|Load|Save|Remove|Write|Delete|Enable|Pull)$$noun" \
+	      && files=$$((files+1)); \
+	  done; \
+	  [ "$$files" -ge 2 ] \
+	    || { echo "  workbench NOUN reached only by its own file and its tests: $$noun"; miss=1; }; \
+	done; \
+	if [ $$n -lt 25 ]; then \
+	  echo "  -> FLOOR: only $$n subjects scanned (expected >= 25); this sweep is reading the"; \
+	  echo "     wrong corpus and a clean result from it means nothing (AP110)."; \
+	  exit 1; \
+	fi; \
 	if [ $$miss -ne 0 ]; then \
 	  echo "  -> a model or export with no shipped surface is not shipped (D23)."; \
 	  exit 1; \
 	fi; \
-	echo "  ok  every bridge export is consumed; every model has a surface"
+	echo "  ok  every bridge export is consumed; $$n workbench subjects have a surface"
 
 # --- Single granular target, bare-box --------------------------------
 #

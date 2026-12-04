@@ -15,42 +15,70 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// TestPOC_DeletePropagation validates the HANDOFF §4 disposition:
-// bare-removed paths preserve on the follower under the canonical
-// chain shape (without marker discipline on the sender). The
-// architecture team's disposition expects this — REVISION v3.1
-// deletion markers are an opt-in sender mechanism for callers who
-// need deletes to propagate.
+// TestPOC_DeletePropagation measures how a delete made by an explicit
+// `Commit` reaches a follower — and it is the **inverted** form of a POC
+// from July whose premise the kernel has since removed.
 //
-// **POC finding** (worth raising): the manual Commit() path used by
-// the workbench's revision client today does NOT emit deletion
-// markers — emitDeletionMarkers runs only in
-// `AutoVersioner.fire` (ext/revision/auto_version.go:260). The
-// HANDOFF's "canonical default — deletion markers via REVISION v3.1"
-// disposition implicitly assumes the AutoVersioner-driven path. The
-// canonical guide rewrite should call this out so callers using
-// manual commits understand the propagation semantic.
+// # ⛔ What it used to assert, and why that was wrong
 //
-// What this test confirms (under the manual-Commit, no-markers path):
+// It validated a disposition that read: *"bare-removed paths preserve on
+// the follower … REVISION v3.1 deletion markers are an opt-in sender
+// mechanism."* Its own **POC finding** was that *"the manual Commit()
+// path does NOT emit deletion markers — emitDeletionMarkers runs only in
+// `AutoVersioner.fire`"*, and it asked for the guide to say so.
 //
-//  1. alice removes a leaf and updates another, then commits.
-//  2. diff(X, Y) reports the removed leaf in `Removed` (NOT
-//     `Changed → marker`).
-//  3. The 4-step recipe's `collect_keys{fields:[added,changed]}`
-//     does NOT include the bare-removed path → tree:extract(paths)
-//     doesn't fetch it → bob's binding for it is preserved at the
-//     original entity hash.
-//  4. Same for the 2-step recipe: tree:extract(since) bundles only
-//     the diff closure; bare-deleted paths aren't represented as
-//     bindings to a marker, so the merge leaves bob's prior binding
-//     in place.
+// **That finding was a kernel defect, and we spent a session concluding
+// it was the rule.** REVISION §6.1 Amendment 2 requires the marker
+// whenever auto-version **or an explicit `commit`** emits a version; go's
+// `handleCommit` skipped it. We measured the behaviour, reasoned from the
+// measurement, and routed the conclusion to architecture as a sentence
+// F-11 was missing (A-68). Architecture declined the framing, filed it to
+// go as a defect, and go fixed `commit`. ⚠ **Three places in this tree
+// asserted the old behaviour**, and this file's July note is the one that
+// stated it as a designed disposition rather than as an observation.
 //
-// The verdict matches HANDOFF §4: "Bare-removed paths preserve on
-// follower under this disposition. This is by design — bare deletion
-// is not a deliberate-deletion signal." If a caller wants deletes to
-// propagate, they bind the canonical deletion marker themselves; that
-// path is a `changed` entry in the diff and rides through the same
-// envelope mechanism.
+// # What it asserts now
+//
+//  1. alice removes a leaf and updates another, then commits — no
+//     auto-versioner anywhere in this test.
+//  2. ⭐ `diff(X, Y)` reports the removed leaf in **`Changed`**, bound to
+//     the **canonical deletion marker**, and `Removed` is empty. The
+//     commit made the delete a *deliberate-deletion signal*.
+//  3. ⛔ The **4-step** recipe still does not carry it, for a new reason.
+//  4. ⭐ The **2-step** recipe does.
+//
+// # ⛔ The two recipes are NOT equivalent for a delete, and that is new
+//
+// Both are driven here against one commit, and they disagree:
+//
+//   - **4-step** — `collect_keys{added,changed}` → `tree:extract(paths)`.
+//     The path IS in the key set now, so the recipe asks for it. But
+//     **paths-mode reads the LIVE tree, path by path**, and alice's live
+//     tree has `leaf-03` unbound — the marker exists only inside the
+//     committed version trie. A well-formed path that binds nothing is
+//     *silently omitted* (`core/tree/operations.go`, §6.1), so the
+//     envelope carries nothing for the delete and bob keeps his copy.
+//   - **2-step** — `tree:extract(since: root)`. Since-mode walks the
+//     **committed trie** against the receiver's known root, and the
+//     committed trie binds `leaf-03` to the marker. It arrives.
+//
+// ⚠ **So a host that assembled its own convergence walk out of these
+// primitives would propagate deletes or not depending on which recipe it
+// picked, with nothing failing either way.** That is F-11's MUST
+// (*"a host reaches `pull` as one dispatchable operation … and MUST NOT
+// write its own convergence walk in its place"*) earning itself a second
+// time, on a mechanism rather than on an argument.
+//
+// # ⚠ And what arrives is still not a delete
+//
+// This drives `system/tree:merge`, which TREE §5.4 makes **additive** —
+// so what reaches bob on the 2-step road is the marker *bound as an
+// entity at the path*, not an unbind. "The marker travelled" and "the
+// file is gone" are different claims and this road delivers only the
+// first; it is why a content mirror is a forbidden road for keeping a
+// folder current. `workbench/files_pull_twopeer_test.go` measures the
+// second, through the dispatched `revision:pull` whose merge acts on the
+// marker.
 func TestPOC_DeletePropagation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -115,8 +143,11 @@ func TestPOC_DeletePropagation(t *testing.T) {
 	}
 	t.Logf("bob's prior binding at %q: %s", removedAbs, bobPriorHash)
 
-	// --- Step 1: revision:diff(X, Y). With manual Commit (no markers),
-	// the removed leaf surfaces in `Removed`, NOT `Changed`.
+	// --- Step 1: revision:diff(X, Y). An explicit Commit binds the
+	// deletion marker (REVISION §6.1 Am. 2), so the removed leaf
+	// surfaces in `Changed` — bound to the marker — and NOT in
+	// `Removed`. Absence would be `Removed`; a deliberate deletion is a
+	// binding.
 	diffParams := types.RevisionDiffParamsData{
 		Prefix: prefix,
 		Base:   commitX.Version,
@@ -134,17 +165,41 @@ func TestPOC_DeletePropagation(t *testing.T) {
 	t.Logf("diff X→Y: added=%d changed=%d removed=%d unchanged=%d",
 		len(diff.Added), len(diff.Changed), len(diff.Removed), diff.Unchanged)
 	relRemoved := "leaf-03"
-	if _, ok := diff.Removed[relRemoved]; !ok {
-		t.Fatalf("expected %q in Removed under manual Commit (no markers)", relRemoved)
+	markerHash := types.CanonicalDeletionMarkerHash()
+	changedTo, inChanged := diff.Changed[relRemoved]
+	if !inChanged {
+		t.Fatalf("⛔ %q is not in Changed. An explicit Commit MUST bind the canonical deletion "+
+			"marker (REVISION §6.1 Amendment 2 — the marker is required when auto-version OR an "+
+			"explicit commit emits a version). If it is in Removed instead, the kernel's commit "+
+			"path has stopped binding the marker and a delete made by hand is once again mere "+
+			"absence, which no receiving merge can tell from 'not yet received'. Diff was: "+
+			"added=%d changed=%d removed=%d", relRemoved, len(diff.Added), len(diff.Changed), len(diff.Removed))
 	}
-	if _, ok := diff.Changed[relRemoved]; ok {
-		t.Fatalf("did not expect %q in Changed — manual Commit doesn't emit markers", relRemoved)
+	if changedTo.TargetHash != markerHash {
+		t.Errorf("%q changed to %s, want the canonical deletion marker %s — a `changed` entry "+
+			"that is not the marker is an edit, not a delete", relRemoved, changedTo.TargetHash, markerHash)
+	}
+	if _, ok := diff.Removed[relRemoved]; ok {
+		t.Errorf("%q is in Removed as well as Changed; a deliberate deletion is a binding to the "+
+			"marker, and reporting it both ways makes a receiver's branch order decide the outcome",
+			relRemoved)
 	}
 
-	// --- Step 2: 4-step recipe applies. collect_keys{added,changed}
-	// excludes the removed path, so tree:extract(paths) doesn't fetch
-	// anything for it. After merge, bob's binding should be unchanged.
+	// --- Step 2: the 4-step recipe. `collect_keys{added,changed}` now
+	// INCLUDES the removed path — the delete is a `changed` entry bound
+	// to the marker — so the recipe ASKS for it. It still does not get
+	// it, because paths-mode reads the live tree.
 	paths := collectKeysInline(diff)
+	var carriesRemoved bool
+	for _, p := range paths {
+		if p == relRemoved {
+			carriesRemoved = true
+		}
+	}
+	if !carriesRemoved {
+		t.Errorf("⛔ collect_keys{added,changed} = %v does not include %q, so nothing about the "+
+			"delete is fetched and it cannot reach the follower on this road at all", paths, relRemoved)
+	}
 	extractParams := types.ExtractRequestData{Prefix: prefix, Paths: paths}
 	extractParamEnt, _ := extractParams.ToEntity()
 	extract4Ent, err := executeOnRemote(ctx, bob, aliceID, "system/tree", "extract", extractParamEnt)
@@ -154,20 +209,11 @@ func TestPOC_DeletePropagation(t *testing.T) {
 	if err := merge4Step(t, bob, prefix, extract4Ent); err != nil {
 		t.Fatalf("4-step merge: %v", err)
 	}
-	bobAfter4Hash, ok := bobLocationLookup(t, bob, removedAbs)
-	if !ok {
-		t.Fatalf("after 4-step merge: bob's binding at %q is gone (expected preservation)", removedAbs)
-	}
-	if bobAfter4Hash != bobPriorHash {
-		t.Errorf("after 4-step merge: bob's binding at %q = %s, want preserved %s",
-			removedAbs, bobAfter4Hash, bobPriorHash)
-	} else {
-		t.Logf("4-step recipe: bare-removed path PRESERVED on follower (expected per HANDOFF §4 disposition)")
-	}
+	assertDeleteRoad(t, bob, removedAbs, bobPriorHash, markerHash, "4-step", false)
 
-	// --- Step 3: 2-step recipe — same expectation. tree:extract(since)
-	// bundles the diff closure; bare-deleted paths aren't bindings to
-	// a marker, so merge leaves bob's prior binding alone.
+	// --- Step 3: the 2-step recipe — same expectation.
+	// `tree:extract(since)` bundles the diff closure, and the marker IS
+	// a binding in that closure now, so it rides this road too.
 	sinceRoot := loadVersionTrieRoot(t, bob, commitX.Version)
 	extract2Params := types.ExtractRequestData{Prefix: prefix, Since: sinceRoot}
 	extract2ParamEnt, _ := extract2Params.ToEntity()
@@ -178,15 +224,60 @@ func TestPOC_DeletePropagation(t *testing.T) {
 	if err := merge4Step(t, bob, prefix, extract2Ent); err != nil {
 		t.Fatalf("2-step merge: %v", err)
 	}
-	bobAfter2Hash, ok := bobLocationLookup(t, bob, removedAbs)
-	if !ok {
-		t.Fatalf("after 2-step merge: bob's binding at %q is gone (expected preservation)", removedAbs)
-	}
-	if bobAfter2Hash != bobPriorHash {
-		t.Errorf("after 2-step merge: bob's binding at %q = %s, want preserved %s",
-			removedAbs, bobAfter2Hash, bobPriorHash)
-	} else {
-		t.Logf("2-step recipe: bare-removed path PRESERVED on follower (expected per HANDOFF §4 disposition)")
+	assertDeleteRoad(t, bob, removedAbs, bobPriorHash, markerHash, "2-step", true)
+}
+
+// assertDeleteRoad checks what one `tree:merge` recipe delivered for a
+// deleted path, against whether that recipe is expected to carry the
+// marker at all.
+//
+// ⛔ **Four outcomes, and all four are named, because three of them are
+// somebody's bug and the messages are how the next reader tells them
+// apart.** Unbound ⇒ `tree:merge` has started interpreting markers,
+// which TREE §5.4 says it does not and which would make a content mirror
+// a legitimate sync road — a bigger change than it looks, not one to
+// absorb silently. Marker present where it is not expected ⇒ paths-mode
+// has started reading the committed trie, and the two recipes have
+// become equivalent, which is good news that should be adopted
+// deliberately. Marker absent where it IS expected ⇒ either the commit
+// stopped binding it or since-mode stopped carrying it. Anything else ⇒
+// a third entity nobody here predicted.
+func assertDeleteRoad(
+	t *testing.T, bob *entitysdk.AppPeer, absPath string,
+	prior, markerHash hash.Hash, recipe string, wantMarker bool,
+) {
+	t.Helper()
+	got, bound := bobLocationLookup(t, bob, absPath)
+	switch {
+	case !bound:
+		t.Errorf("⚠ %s recipe: bob's binding at %q is GONE. `system/tree:merge` is additive "+
+			"(TREE §5.4), so it binds the marker and never unbinds the path. If the kernel now "+
+			"interprets markers inside a tree merge, F-11's content-mirror prohibition needs "+
+			"re-reading before anything relies on this", recipe, absPath)
+	case got == markerHash && wantMarker:
+		t.Logf("⭐ %s recipe: the canonical deletion marker ARRIVED at %q (was %s). The delete "+
+			"travelled as a signal; the path is still bound, because this merge is additive and "+
+			"does not act on it", recipe, absPath, prior)
+	case got == markerHash && !wantMarker:
+		t.Errorf("⭐ %s recipe: the marker arrived at %q, and this arm expected it NOT to. That "+
+			"is an improvement, not a regression: paths-mode must have started resolving against "+
+			"the committed trie rather than the live tree, which makes the two recipes equivalent "+
+			"for deletes. Adopt it deliberately — flip this arm's expectation and re-read the "+
+			"recipe asymmetry in this test's doc comment", recipe, absPath)
+	case got == prior && !wantMarker:
+		t.Logf("⛔ %s recipe: bob's binding at %q is unchanged at %s — the delete did NOT travel. "+
+			"Expected: paths-mode reads the LIVE tree path by path, alice's live tree has this "+
+			"path unbound, and a well-formed path that binds nothing is silently omitted. The "+
+			"recipe asked for the delete and the envelope carried nothing for it",
+			recipe, absPath, prior)
+	case got == prior && wantMarker:
+		t.Errorf("⛔ %s recipe: bob's binding at %q is unchanged at %s, so the delete did not "+
+			"travel on the road that is supposed to carry it. Check two things in order: that "+
+			"an explicit Commit still binds the deletion marker (REVISION §6.1 Am. 2), and that "+
+			"since-mode still walks the committed trie", recipe, absPath, prior)
+	default:
+		t.Errorf("%s recipe: bob's binding at %q moved to %s — neither the prior entity %s nor "+
+			"the canonical deletion marker %s", recipe, absPath, got, prior, markerHash)
 	}
 }
 

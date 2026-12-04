@@ -3,8 +3,9 @@ package workbench
 import (
 	"fmt"
 	"sort"
-	"time"
+	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/ext/localfiles"
 
@@ -128,20 +129,43 @@ func (localFilesRows) Decode(ent entity.Entity) (rowMeta, bool) {
 	return m, true
 }
 
-// filesPlaneRows reads `doc/*` — the person's files, where the document
-// entity IS the file and there is no separate source layer to ingest
-// from.
+// filesPlaneRows reads the person's files: F-2's `app/files/file`
+// first, and this repo's older `doc/*` records second.
 //
-// It decodes through [DocFileDataFromEntity], which handles every
-// registry doc type including markdown. There is no modification time:
-// the disk's mtime is the disk's fact, and a folder with no mount has no
-// such fact. Reporting 0 is correct here and the renderer already treats
-// 0 as "not recorded" rather than as the epoch.
+// ⚠ **Two record types on one plane is a transition, not a design.**
+// F-2 is the convention's record and is what [WriteFilesFile] writes;
+// the `doc/*` records are the mount road's, they predate the
+// convention, and a folder that was browsed before the create verb
+// existed can hold them. Both are decoded **type-first** (F-8) rather
+// than by trying decoders until one fits — this tree has measured a
+// `doc/*` markdown record decoding cleanly as a `local/files/file`,
+// with the correct size, which is how a reader reads one record as
+// another and never finds out.
+//
+// `modified_at` comes only from F-2's field, which is *the writer's*
+// declaration of when the content changed. A disk's mtime is the disk's
+// fact and a folder with no mount has no such fact, so 0 here means
+// "not recorded" — which is what the renderer already treats it as,
+// rather than as the epoch.
 type filesPlaneRows struct{}
 
 func (filesPlaneRows) Plane() string { return "files" }
 
 func (filesPlaneRows) Decode(ent entity.Entity) (rowMeta, bool) {
+	if ent.Type == filesplane.FileType {
+		fd, err := filesplane.FileDataFromEntity(ent)
+		if err != nil {
+			return rowMeta{}, false
+		}
+		m := rowMeta{Size: int64(fd.Size)}
+		if fd.MediaType != nil {
+			m.MediaType = *fd.MediaType
+		}
+		if fd.ModifiedAt != nil {
+			m.ModifiedAtMillis = int64(*fd.ModifiedAt)
+		}
+		return m, true
+	}
 	dd, err := DocFileDataFromEntity(ent)
 	if err != nil {
 		return rowMeta{}, false
@@ -151,7 +175,8 @@ func (filesPlaneRows) Decode(ent entity.Entity) (rowMeta, bool) {
 
 // --- folders -------------------------------------------------------------
 
-// CreateFilesFolder binds a new folder entity at `files/{id}`.
+// CreateFilesFolder mints a folder id and binds its record at
+// `files/{id}/.folder`.
 //
 // No directory is created, nothing is stat-ed, and no mount is involved.
 // That is the entire point: this is row one of
@@ -159,93 +184,235 @@ func (filesPlaneRows) Decode(ent entity.Entity) (rowMeta, bool) {
 // system; no disk anywhere"* — which was inexpressible before this
 // function existed.
 //
-// An existing folder is an error rather than a silent overwrite: a
-// create that quietly adopted an existing folder would make "new" and
-// "open" the same verb, and the operator would have no way to find out
-// which one happened.
-func CreateFilesFolder(st *Store, id, label string) (filesplane.FolderData, error) {
+// ⚠ **It takes a label and NOT an id**, which is the F-1 adoption and not
+// a convenience. The id is minted here, carries ≥128 bits, and never
+// changes; a caller-supplied id is the hole a label-derived or
+// root-name-derived id walks through, and that is exactly what this
+// package's own `workbench.FolderID` does for the other (relationship)
+// object. To bind a folder whose id already exists elsewhere — one that
+// arrived by `pull`, or a restore — use [BindFilesFolder].
+func CreateFilesFolder(st *Store, label string) (filesplane.Folder, error) {
 	if st == nil {
-		return filesplane.FolderData{}, fmt.Errorf("CreateFilesFolder: nil store")
+		return filesplane.Folder{}, fmt.Errorf("CreateFilesFolder: nil store")
+	}
+	id, err := filesplane.MintFolderID()
+	if err != nil {
+		return filesplane.Folder{}, err
+	}
+	return BindFilesFolder(st, id, label)
+}
+
+// BindFilesFolder binds a folder record for an id the caller already
+// holds — a folder that arrived by `pull`, or one being restored.
+//
+// An existing folder is an error rather than a silent overwrite: a create
+// that quietly adopted an existing folder would make "new" and "open" the
+// same verb, and the operator would have no way to find out which one
+// happened.
+//
+// ⚠ It does NOT mint, so it is the wrong entry point for a new folder of
+// the person's own — see [CreateFilesFolder]. It validates the id as a
+// path segment but cannot check F-1's entropy floor, because an id that
+// arrived from another device is that device's to have minted properly.
+func BindFilesFolder(st *Store, id, label string) (filesplane.Folder, error) {
+	if st == nil {
+		return filesplane.Folder{}, fmt.Errorf("BindFilesFolder: nil store")
 	}
 	if err := filesplane.ValidateFolderID(id); err != nil {
-		return filesplane.FolderData{}, err
+		return filesplane.Folder{}, err
 	}
 	path := filesplane.FolderPath(id)
 	if _, exists := st.Get(path); exists {
-		return filesplane.FolderData{}, fmt.Errorf("a folder already exists at %s", path)
+		return filesplane.Folder{}, fmt.Errorf("a folder already exists at %s", path)
 	}
-	fd := filesplane.FolderData{
-		ID:              id,
-		Label:           label,
-		CreatedAtMillis: time.Now().UnixMilli(),
+	f := filesplane.Folder{ID: id, Record: filesplane.FolderData{Label: label}}
+	if _, err := st.Put(path, filesplane.FolderType, f.Record); err != nil {
+		return filesplane.Folder{}, fmt.Errorf("bind folder at %s: %w", path, err)
 	}
-	if _, err := st.Put(path, filesplane.FolderType, fd); err != nil {
-		return filesplane.FolderData{}, fmt.Errorf("bind folder at %s: %w", path, err)
-	}
-	return fd, nil
+	return f, nil
 }
 
-// LoadFilesFolder reads the folder entity at `files/{id}`.
+// LoadFilesFolder reads the folder record at `files/{id}/.folder`.
 //
 // The three outcomes are kept distinct — found, absent, and present but
 // undecodable — because a surface that renders the last two identically
 // is lying about one of them (AP33, and the same reasoning `SetRoot`
 // gives for refusing a missing mount instead of showing an empty list).
-func LoadFilesFolder(st *Store, id string) (filesplane.FolderData, bool, error) {
+func LoadFilesFolder(st *Store, id string) (filesplane.Folder, bool, error) {
 	if st == nil {
-		return filesplane.FolderData{}, false, fmt.Errorf("LoadFilesFolder: nil store")
+		return filesplane.Folder{}, false, fmt.Errorf("LoadFilesFolder: nil store")
 	}
-	ent, ok := st.Get(filesplane.FolderPath(id))
+	path := filesplane.FolderPath(id)
+	ent, ok := st.Get(path)
 	if !ok {
-		return filesplane.FolderData{}, false, nil
+		return filesplane.Folder{}, false, nil
 	}
 	fd, err := filesplane.FolderDataFromEntity(ent)
 	if err != nil {
-		return filesplane.FolderData{}, true,
-			fmt.Errorf("folder at %s did not decode: %w", filesplane.FolderPath(id), err)
+		return filesplane.Folder{ID: id}, true,
+			fmt.Errorf("folder at %s did not decode: %w", path, err)
 	}
-	return fd, true, nil
+	return filesplane.Folder{ID: id, Record: fd}, true, nil
 }
 
 // ListFilesFolders returns every folder in the plane, ID-ordered.
 //
-// It lists only folder ENTITIES, not every path under `files/`: a folder
-// holding a thousand files is one row here. Paths with a further
-// separator are therefore skipped rather than mistaken for folders whose
-// IDs contain one — which `filesplane.ValidateFolderID` makes impossible
-// to create, but not impossible to arrive by sync.
-func ListFilesFolders(st *Store) []filesplane.FolderData {
+// It lists folder RECORDS, not every path under `files/`: a folder
+// holding a thousand files is one row here. Since F-1 the record is a
+// `.folder` *inside* each folder's prefix, so this selects on that name
+// rather than on depth — [filesplane.IsFolderRecordPath] is the one place
+// that layout is known.
+//
+// ⚠ **A folder with files and no record is still a folder, and is
+// listed.** F-1 permits it (*"a host MAY show the id when a folder has no
+// record"*) and F-11 makes it reachable: a `pull` can deliver a file
+// before the record, and a reader that showed nothing until the record
+// landed would report an empty plane during every first sync. Such a
+// folder renders as its id, which is what [filesplane.Folder.Display]
+// returns for an empty label.
+func ListFilesFolders(st *Store) []filesplane.Folder {
 	if st == nil {
 		return nil
 	}
-	var out []filesplane.FolderData
+	byID := map[string]filesplane.Folder{}
 	for _, e := range st.List(filesplane.Prefix) {
-		rel, under := RelativeUnder(e.Path, filesplane.Prefix)
-		if !under || rel == "" {
+		if id, isRecord := filesplane.IsFolderRecordPath(e.Path); isRecord {
+			ent, ok := st.Get(e.Path)
+			if !ok {
+				continue
+			}
+			fd, err := filesplane.FolderDataFromEntity(ent)
+			if err != nil {
+				// F-8: a reader checks the type before decoding. A path a
+				// sync can deliver to holds whatever was delivered, so a
+				// foreign entity at a record address is not a folder
+				// record — but the folder's prefix still exists, so keep
+				// the id without inventing a label for it.
+				if _, seen := byID[id]; !seen {
+					byID[id] = filesplane.Folder{ID: id}
+				}
+				continue
+			}
+			byID[id] = filesplane.Folder{ID: id, Record: fd}
 			continue
 		}
-		if id, _ := filesplane.FolderIDFromPath(e.Path); id != rel {
-			// A path deeper than one segment: a file, not a folder.
-			continue
-		}
-		ent, ok := st.Get(e.Path)
+		// Any other path inside the plane establishes that its folder
+		// EXISTS, without saying anything about its label.
+		//
+		// ⚠ Both the helper and `RelativeUnder` are used, and the pairing
+		// is AP58: `Store.List` returns PEER-QUALIFIED paths, so the id
+		// comes from a helper that handles both spellings and the
+		// depth check comes from the one that strips the qualification.
+		// An earlier version of this loop used neither correctly and
+		// reported ZERO folders on a peer that had them.
+		id, ok := filesplane.FolderIDFromPath(e.Path)
 		if !ok {
 			continue
 		}
-		fd, err := filesplane.FolderDataFromEntity(ent)
-		if err != nil {
-			// Not a folder entity (or not decodable): a foreign entity
-			// bound at a folder address is possible by sync, and it is
-			// not a folder of the person's files.
+		if rel, under := RelativeUnder(e.Path, filesplane.Prefix); under && rel == id {
+			// `files/{id}` with nothing under it. Before F-1 this was
+			// where the record lived; it is not a folder now, and the
+			// migration below moves it rather than this listing adopting
+			// it silently.
 			continue
 		}
-		if fd.ID == "" {
-			fd.ID = rel
+		if _, seen := byID[id]; !seen {
+			byID[id] = filesplane.Folder{ID: id}
 		}
-		out = append(out, fd)
+	}
+	out := make([]filesplane.Folder, 0, len(byID))
+	for _, f := range byID {
+		out = append(out, f)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// MigrateFilesFolderRecords moves pre-F-1 folder records from
+// `files/{id}` to `files/{id}/.folder`, re-typing them to
+// `app/files/folder` and dropping the `id` and `created_at_millis`
+// members.
+//
+// ⚠ **It reads the record back from the store after writing it**, rather
+// than trusting the `Put`. These are a person's folders; the label is the
+// only thing the record carries, and a migration that wrote a record the
+// reader cannot decode would present every migrated folder as unnamed
+// with the original already removed. The read-back is the difference
+// between a failed migration and a silent one.
+//
+// It is idempotent and safe to run on a tree that has never held the old
+// shape: with nothing at the old address it reports nothing moved.
+func MigrateFilesFolderRecords(st *Store) (moved []string, problems []string) {
+	if st == nil {
+		return nil, nil
+	}
+	// Collect first. The loop writes and removes inside the plane, and
+	// iterating a listing while mutating what it enumerates is how a
+	// migration skips an entry.
+	type candidate struct{ id, oldPath string }
+	var todo []candidate
+	for _, e := range st.List(filesplane.Prefix) {
+		rel, under := RelativeUnder(e.Path, filesplane.Prefix)
+		if !under || rel == "" || strings.Contains(rel, "/") {
+			continue
+		}
+		todo = append(todo, candidate{id: rel, oldPath: filesplane.Prefix + rel})
+	}
+	sort.Slice(todo, func(i, j int) bool { return todo[i].id < todo[j].id })
+
+	for _, c := range todo {
+		ent, ok := st.Get(c.oldPath)
+		if !ok {
+			continue
+		}
+		// Only the OLD folder type migrates. Anything else at this
+		// address is a foreign entity (F-8) and moving it would be
+		// inventing a folder out of whatever a sync delivered.
+		if ent.Type != legacyFilesFolderType {
+			problems = append(problems,
+				fmt.Sprintf("%s holds a %s, not a %s — left alone", c.oldPath, ent.Type, legacyFilesFolderType))
+			continue
+		}
+		var legacy legacyFolderData
+		if err := ecf.Decode(ent.Data, &legacy); err != nil {
+			problems = append(problems, fmt.Sprintf("%s did not decode: %v — left alone", c.oldPath, err))
+			continue
+		}
+		newPath := filesplane.FolderPath(c.id)
+		if _, exists := st.Get(newPath); exists {
+			problems = append(problems,
+				fmt.Sprintf("%s would migrate to %s, which already exists — left alone", c.oldPath, newPath))
+			continue
+		}
+		if _, err := st.Put(newPath, filesplane.FolderType, filesplane.FolderData{Label: legacy.Label}); err != nil {
+			problems = append(problems, fmt.Sprintf("bind %s: %v — %s left in place", newPath, err, c.oldPath))
+			continue
+		}
+		// READ BACK before removing the original. R8 governs a person's
+		// bytes and this is the only copy of the label.
+		readBack, found, err := LoadFilesFolder(st, c.id)
+		if err != nil || !found || readBack.Record.Label != legacy.Label {
+			problems = append(problems, fmt.Sprintf(
+				"%s was written but does not read back as the same label (found=%v err=%v) — %s left in place",
+				newPath, found, err, c.oldPath))
+			continue
+		}
+		st.Remove(c.oldPath)
+		moved = append(moved, c.oldPath+" -> "+newPath)
+	}
+	sort.Strings(problems)
+	return moved, problems
+}
+
+// The pre-F-1 shape, kept only so the migration can read what it is
+// migrating. Nothing else may use these — the live shape is
+// `filesplane.FolderData`.
+const legacyFilesFolderType = "doc/files-folder"
+
+type legacyFolderData struct {
+	ID              string `cbor:"id"`
+	Label           string `cbor:"label,omitempty"`
+	CreatedAtMillis int64  `cbor:"created_at_millis,omitempty"`
 }
 
 // --- the explorer, bound to a folder instead of a mount -----------------
@@ -321,9 +488,12 @@ func (m *FileExplorerModel) SetFolder(folderID string) error {
 	m.sourcePrefix = filesplane.ContentPrefix(folderID)
 	m.targetPrefix = m.sourcePrefix
 	sourcePrefix := m.sourcePrefix
+	// F-1's record lives INSIDE this prefix, so it is in everything the
+	// prefix enumerates and is not a file. See recordRel.
+	m.recordRel = filesplane.FolderRecordName
 
 	for _, e := range m.store.List(sourcePrefix) {
-		if rel, under := RelativeUnder(e.Path, sourcePrefix); under && rel != "" {
+		if rel, under := RelativeUnder(e.Path, sourcePrefix); under && rel != "" && !m.isNotAFileLocked(rel) {
 			m.source[rel] = struct{}{}
 		}
 	}
@@ -358,4 +528,5 @@ func (m *FileExplorerModel) resetBindingLocked() {
 	m.bindErr = ""
 	m.rows = localFilesRows{}
 	m.unifiedLayer = false
+	m.recordRel = ""
 }

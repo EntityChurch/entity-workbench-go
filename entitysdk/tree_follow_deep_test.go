@@ -89,9 +89,19 @@ func TestTreeFollow_DeepTreeConvergence(t *testing.T) {
 	// not the dispatch target (alice). MintCrossPeerChainCapability also
 	// rewrites bare `*` to this form, but the canonical shape is named
 	// here so the test documents what's required.
+	// ⭐ **`get` is required alongside `extract`, and this test's absence of
+	// it was the whole of the red** — core-go bisected it for us
+	// (`ROUTING-2026-11-07-c` §1). `EXTENSION-TREE` §8 maps `extract` to the
+	// base permission **`get`** for its path check, and core §6.3's
+	// `check_path_permission` matches that MAPPED operation against
+	// `grant.operations`. So a grant of `extract` alone passes dispatch's
+	// handler-scope check and then fails the path check inside the handler —
+	// which is why the refusal arrived as a confusing error from `merge` one
+	// step later rather than from `extract`. TREE §8's own example credential
+	// lists `["get", "snapshot", "extract"]`; ours listed one of the three.
 	crossPeerGrants := []types.GrantEntry{{
 		Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
-		Operations: types.CapabilityScope{Include: []string{"extract"}},
+		Operations: types.CapabilityScope{Include: []string{"extract", "get"}},
 		Resources:  types.CapabilityScope{Include: []string{fmt.Sprintf("/%s/*", aliceID)}},
 	}}
 	crossPeerCapEnt, err := bob.MintCrossPeerChainCapability(aliceID, crossPeerGrants, nil)

@@ -8,6 +8,20 @@ Addressing, path qualification, what routes remotely versus locally, derived ind
 
 ---
 
+- **⛔ AP58's FIFTH SHAPE: A VALUE YOU SENT *THROUGH A HANDLER* COMES BACK PEER-QUALIFIED, AND THE
+  RULE WE HAD DOES NOT COVER IT.** `tree_path.go`'s rule says *any path that came OUT of the store*
+  — a `LocationEntry.Path`, a `ChangeEvent.Path` — goes through `TreeRelative` first. **A field
+  inside an entity is neither.** `system/revision:config` with `action: "set"` canonicalizes its
+  `prefix` into the peer's namespace, so writing `files/{id}/` and reading the config back gives
+  `/{peer}/files/{id}/`. Our first `FilesFolderVersionsEnabled` compared those directly and
+  **reported versions OFF for a folder that had just had them switched ON** — a confident false,
+  no error, and a surface would have told a person their deletes were not propagating while they
+  were. **Rule: normalize anything that round-tripped through a handler, not only what a listing
+  handed back.** The kernel does document it, in a validator
+  (`entity-core-go/cmd/internal/validate/revision_kept_version.go:311`) rather than on the op —
+  asked for as `C-2` in the core-go packet of 2026-11-11.
+
+
 - **A tolerant fallback that turns malformed input into a well-formed entity is a bug, not
   leniency** (AP33). `put`'s `// Not valid JSON — treat as literal string` wrote an entity
   that decodes nowhere, and the failure surfaced an hour later in a consumer as *the
@@ -285,3 +299,76 @@ Addressing, path qualification, what routes remotely versus locally, derived ind
   3 skipped" while its own unit tests — which build Go ints directly — stayed green. Refuse a
   non-integral value rather than truncating it (AP33). When a fixture has to prove a cross-verb
   type contract, encode it through the *writing* verb's path, not by hand.
+- ⭐ **When an upstream contract grows a field, ask what that field makes somebody ELSE responsible
+  for — a mechanical port compiles and can still be a regression.** The kernel's discovery
+  extension changed a backend's `Scan` to return *observations* (a candidate plus a stable key and
+  a TTL) instead of bare candidates. The type-level port is twenty minutes. But our rendezvous
+  backend deliberately emitted each observed deposit **exactly once**, because a candidate record
+  embeds the time it was seen, so re-emitting per poll minted a fresh entity per poll and a consumer
+  showed one peer N times. The new contract moves that dedup upstream — the substrate keys the
+  candidate by `Observation.Key`, binds it at a stable path, and compares sightings in a way that
+  **ignores the timestamp**, so a re-sighting costs nothing and writes nothing.
+  ⇒ **Emit-once then becomes the bug.** A keyed observation ages out when it stops being
+  re-observed (`now - last_seen > grace`, grace defaulting to 2×TTL), so a backend still doing its
+  old job would have let a counterpart who is **still standing in the rendezvous bucket** disappear
+  from the list, on a timer, with nothing failing anywhere. The workaround for the old hazard had
+  become the cause of a new one.
+  ⇒ Two things to carry: **report the RECORD's TTL, not your poll cadence** (the grace window is
+  derived from it, and at 2× a 5s poll a single tolerated poll failure reaps a live peer); and
+  **an unkeyed observation is a different contract, not a lazier one** — it means *kept until an
+  explicit unbind, with no departure handling*, which is right for a one-shot backend like a
+  scanned code and wrong for anything with a real departure signal.
+  ⚠ **Postscript 2026-11-11, and it is the half the port got wrong.** All of the above is right
+  about *how* the keyed contract works, and the session that wrote it checked the kernel's code and
+  not the kernel's **spec**. `EXTENSION-DISCOVERY` §3.0.1 gained a **rule 5** that names
+  `rendezvous` as its first instance: a backend with a *carrier-native departure signal* reaps on
+  absence **immediately, with no local grace window**, and *"no second grace window is applied on
+  top of the carrier's."* Reporting the record's TTL is exactly that second window. ⇒ *"Report the
+  RECORD's TTL, not your poll cadence"* is the right rule for a rule-2 backend and the **wrong**
+  rule for a rule-5 one, and the kernel's `Observation` cannot currently express rule 5 at all
+  (every TTL value maps to a positive grace; the only route to zero also discards the stable key).
+  Carried as a known non-compliance at `RendezvousDepositTTL` and routed. **The lesson is D28:**
+  read what a fold ADDED, not only what it carried of yours.
+  ✅ **Resolved 2026-11-12.** core-go added `discovery.Observation.CarrierNativeDeparture bool` —
+  the first of the two shapes we offered — and we set it. With it the candidate keeps its stable
+  key **and** its rule-3 refresh, gets no local grace window, and the age reaper never touches it;
+  `TTL` is ignored but still reported, because it is a true fact about the deposit. Rule 5 is
+  satisfied here for the first time and the pin's `derivedAt` says so.
+  ⛔ **The thing to know before setting that flag anywhere: it makes the reap callback the ONLY
+  road to removal.** A backend that sets it and fails to reap holds every peer it ever saw,
+  forever, with nothing failing — and a gate asserting only *the flag is set* passes in exactly
+  that state. `TestRendezvous_DepartureIsCarrierNative` therefore drives a real departure too.
+  ⚠ **And `AnnounceStop` is NOT a departure.** It cancels our re-offer loop and nothing more: the
+  deposit stays in the node's bucket until its own §4.5 TTL, so a scan straight afterwards
+  correctly still sees the peer and correctly keeps the candidate. *Having stopped announcing* and
+  *having left the carrier* are a minute apart, and conflating them makes a test report a reaping
+  bug that is not there — which is what it did on the first run. Drive departure at
+  `reapDeparted`, the one place that produces the signal.
+- ⭐ **A refusal code names a subject, and when it names the wrong one it costs days — budget for
+  that when reading any kernel refusal, including a plausible-looking one.** Two instances, one
+  week, both in the kernel and both found by reading its source rather than by believing its text:
+  `capability_denied: no signature found for capability X` arrived while we were signing correctly
+  and merely not binding (the real subject was the *index*, not the signature), and
+  `400 missing_deliver_token` arrives when a `deliver_to.uri` is **peer-relative** — spec-legal per
+  V7 §1.4, refused because the kernel runs the field through a parser that requires the `entity://`
+  scheme. Nothing was missing; a path was not parsed.
+  ✅ **The `deliver_to` half is FIXED at go, 2026-11-12** (`qualifyDeliveryURI`): the URI is
+  qualified before it is parsed — `entity://` unchanged, an absolute `/{peer_id}/rest` as written,
+  a peer-relative path into this peer's namespace — with the not-another-peer guard running on the
+  **result**. The `entity://` prefixes three continuation tests carried as a workaround are no
+  longer needed; one of the three now exercises the relative form end to end, the other two stay
+  qualified so a regression in either spelling says which. ⚠ **The code `missing_deliver_token` is
+  unchanged**, so the amplifier below still applies: one code still names eight causes.
+  ⭐ **The tripwire that caught the fix is worth copying, not the fix.** It pinned the **cause**
+  (`missing scheme prefix`), not merely the failure, so when go fixed it the refusal became *"no
+  handler serves …"* and the test said *the refusal is gone but no longer for the reason this
+  pins — re-derive*. Its own note said *delete this test*; we **inverted** it instead, because a
+  gate deleted on a green-to-red transition leaves the behaviour you just asked for with nothing
+  watching it.
+  ⇒ **The amplifier, and the thing to know before you start:** a continuation chain's failure
+  marker (`system/runtime/chain-errors/lost/…`) records the **code and not the message**. For
+  `missing_deliver_token` there are eight distinct producers, and every one of them lands as a
+  marker identical but for `target_uri` — and the stderr line drops the message too. So a chain
+  failure cannot be diagnosed from the tree or the log; you read the kernel's source and reason
+  backwards about which branch could have fired. **Do that first rather than last**, and go
+  straight to the refusal's construction site instead of trying to make the error say more.

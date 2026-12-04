@@ -106,18 +106,47 @@ func TestValidateFolderID(t *testing.T) {
 }
 
 func TestPathHelpers(t *testing.T) {
-	if got, want := FolderPath("notes"), "files/notes"; got != want {
+	// F-1: the record binds INSIDE the folder's prefix, so that it travels
+	// with the folder under a `pull` (F-7, F-11). It was `files/notes`
+	// until 2026-11-11.
+	if got, want := FolderPath("notes"), "files/notes/.folder"; got != want {
 		t.Errorf("FolderPath = %q, want %q", got, want)
 	}
 	if got, want := ContentPrefix("notes"), "files/notes/"; got != want {
 		t.Errorf("ContentPrefix = %q, want %q", got, want)
 	}
-	if got, want := FilePath("notes", "a/b.md"), "files/notes/a/b.md"; got != want {
-		t.Errorf("FilePath = %q, want %q", got, want)
+	if !strings.HasPrefix(FolderPath("notes"), ContentPrefix("notes")) {
+		t.Error("the folder record is not under the folder's own prefix; a pull would not carry it")
+	}
+	if got, err := FilePath("notes", "a/b.md"); err != nil || got != "files/notes/a/b.md" {
+		t.Errorf("FilePath = %q, %v", got, err)
 	}
 	// A caller that passes a rooted rel must not produce a doubled slash.
-	if got, want := FilePath("notes", "/a.md"), "files/notes/a.md"; got != want {
-		t.Errorf("FilePath(rooted rel) = %q, want %q", got, want)
+	if got, err := FilePath("notes", "/a.md"); err != nil || got != "files/notes/a.md" {
+		t.Errorf("FilePath(rooted rel) = %q, %v", got, err)
+	}
+}
+
+// TestIsFolderRecordPath pins the one place the record's layout is known.
+func TestIsFolderRecordPath(t *testing.T) {
+	for _, c := range []struct {
+		path, wantID string
+		want         bool
+	}{
+		{"files/notes/.folder", "notes", true},
+		{"/files/notes/.folder", "notes", true},
+		{"files/notes/a.md", "", false},
+		{"files/notes", "", false},
+		{"files/.folder", "", false},
+		// Depth-one only: a nested `.folder` is an ordinary file, not a
+		// second folder record.
+		{"files/notes/sub/.folder", "", false},
+		{"local/files/notes/.folder", "", false},
+	} {
+		id, ok := IsFolderRecordPath(c.path)
+		if ok != c.want || id != c.wantID {
+			t.Errorf("IsFolderRecordPath(%q) = %q, %v; want %q, %v", c.path, id, ok, c.wantID, c.want)
+		}
 	}
 }
 
@@ -135,12 +164,24 @@ func TestContentPrefixIsNotASubstringMatch(t *testing.T) {
 	}
 }
 
-// TestFolderIsNotItsOwnChild pins that the folder entity's own path is
-// not a file in the folder. A caller that let it through would render the
-// folder as its first child.
+// TestFolderIsNotItsOwnChild pins that neither the folder's prefix nor
+// its own record is a file in the folder. A caller that let either
+// through would render it as the folder's first child.
+//
+// ⚠ The second case ARRIVED with F-1. While the record sat at
+// `files/{id}` it was outside the content prefix and excluded by
+// arithmetic; inside the prefix it has to be excluded on purpose.
 func TestFolderIsNotItsOwnChild(t *testing.T) {
 	if rel, inside := RelativeToFolder("files/notes", "notes"); inside {
-		t.Errorf("the folder entity path reported as inside itself (rel=%q)", rel)
+		t.Errorf("the folder prefix reported as inside itself (rel=%q)", rel)
+	}
+	if rel, inside := RelativeToFolder("files/notes/.folder", "notes"); inside {
+		t.Errorf("the folder's own record reported as a file in it (rel=%q) — "+
+			"every folder would list a phantom first file called %q", rel, FolderRecordName)
+	}
+	// But a nested one is a real file.
+	if rel, inside := RelativeToFolder("files/notes/sub/.folder", "notes"); !inside || rel != "sub/.folder" {
+		t.Errorf("RelativeToFolder(nested .folder) = %q, %v; want \"sub/.folder\", true", rel, inside)
 	}
 }
 
@@ -188,5 +229,95 @@ func TestTheTwoPlanesAreNotPrefixesOfEachOther(t *testing.T) {
 	}
 	if _, ok := FolderIDFromPath("local/files/notes/a.md"); ok {
 		t.Error("a local/files path resolved to a files/ folder id")
+	}
+}
+
+// TestPlaneHelpersAcceptAPeerQualifiedPath is AP58's arm, and it is here
+// because the bug it pins was LIVE and its own test could not see it.
+//
+// `Store.List` returns PEER-QUALIFIED paths (`/{peer_id}/files/{id}/…`)
+// while every literal in our source is peer-relative (`files/{id}/…`). A
+// helper that only matched the relative spelling returned a confidently
+// empty answer against a real store — `ListFilesFolders` reported zero
+// folders on a peer that had them — and the workbench test did not fail,
+// because the store it drives happens to list relative paths. It surfaced
+// only when a shell verb ran the same function against a real peer.
+//
+// ⇒ **Both spellings, in every helper that takes a path**, and asserted
+// here rather than at one call site.
+func TestPlaneHelpersAcceptAPeerQualifiedPath(t *testing.T) {
+	const pid = "2KHfy1T6NGE1DktBoDX1QiAoY1LTTqsSdtzf5zybQLBcF6"
+	const id = "e17b512e9ce4e31d8df53926f5730e99"
+
+	for _, p := range []string{
+		"files/" + id + "/.folder",
+		"/files/" + id + "/.folder",
+		"/" + pid + "/files/" + id + "/.folder",
+	} {
+		got, ok := IsFolderRecordPath(p)
+		if !ok || got != id {
+			t.Errorf("IsFolderRecordPath(%q) = %q, %v; want %q, true", p, got, ok, id)
+		}
+	}
+	for _, p := range []string{
+		"files/" + id + "/a.md",
+		"/" + pid + "/files/" + id + "/a.md",
+		"/" + pid + "/files/" + id + "/.folder",
+	} {
+		got, ok := FolderIDFromPath(p)
+		if !ok || got != id {
+			t.Errorf("FolderIDFromPath(%q) = %q, %v; want %q, true", p, got, ok, id)
+		}
+	}
+	// A path in the OTHER plane must still be refused in both spellings —
+	// dropping a leading segment must not turn `local/files/…` into a
+	// folder of the person's files.
+	for _, p := range []string{
+		"local/files/notes/a.md",
+		"/" + pid + "/local/files/notes/a.md",
+		"/" + pid + "/app/workbench/folders/notes",
+	} {
+		if got, ok := FolderIDFromPath(p); ok {
+			t.Errorf("FolderIDFromPath(%q) = %q, true — a path outside the plane was adopted", p, got)
+		}
+		if got, ok := IsFolderRecordPath(p); ok {
+			t.Errorf("IsFolderRecordPath(%q) = %q, true", p, got)
+		}
+	}
+	// And the segment drop happens AT MOST once, so a doubly-qualified
+	// path is not quietly accepted.
+	if got, ok := FolderIDFromPath("/" + pid + "/" + pid + "/files/" + id + "/a.md"); ok {
+		t.Errorf("a doubly-qualified path was accepted as %q", got)
+	}
+}
+
+// TestRelativeToFolderAcceptsAQualifiedPath — the third helper to need
+// this, and the third place the bug was live. See
+// TestPlaneHelpersAcceptAPeerQualifiedPath for why it kept surviving its
+// own tests: every literal in a test is relative, and only a real store's
+// listing is qualified.
+func TestRelativeToFolderAcceptsAQualifiedPath(t *testing.T) {
+	const pid = "2KHfy1T6NGE1DktBoDX1QiAoY1LTTqsSdtzf5zybQLBcF6"
+	for _, p := range []string{
+		"files/notes/a.md",
+		"/files/notes/a.md",
+		"/" + pid + "/files/notes/a.md",
+	} {
+		if rel, ok := RelativeToFolder(p, "notes"); !ok || rel != "a.md" {
+			t.Errorf("RelativeToFolder(%q) = %q, %v; want \"a.md\", true", p, rel, ok)
+		}
+	}
+	// Qualified forms of the exclusions must also be excluded.
+	for _, p := range []string{
+		"/" + pid + "/files/notes/.folder",
+		"/" + pid + "/files/notes",
+	} {
+		if rel, ok := RelativeToFolder(p, "notes"); ok {
+			t.Errorf("RelativeToFolder(%q) = %q, true; the record and the prefix are not files", p, rel)
+		}
+	}
+	// And a sibling folder's file is still not this folder's.
+	if rel, ok := RelativeToFolder("/"+pid+"/files/notes-archive/a.md", "notes"); ok {
+		t.Errorf("sibling leak: %q", rel)
 	}
 }

@@ -136,17 +136,21 @@ func (a *AppPeer) DiscoverPeers(ctx context.Context) ([]types.CandidateData, err
 	if !ok {
 		return nil, NewError(400, "no_backend", "mdns backend not registered")
 	}
-	cands, err := b.Scan(ctx, nil)
+	obs, err := b.Scan(ctx, nil)
 	if err != nil {
 		return nil, WrapError(500, "scan_failed", "mdns scan", err)
 	}
 	localPID := string(a.peer.PeerID())
-	out := cands[:0]
-	for _, c := range cands {
-		if c.PeerID == localPID {
+	out := make([]types.CandidateData, 0, len(obs))
+	for _, o := range obs {
+		// The observation's Key and TTL are the substrate's business —
+		// they say how to keep the watchable prefix in step. This call
+		// bypasses that prefix by design (see the doc comment), so it
+		// returns the candidates and drops the bookkeeping.
+		if o.Candidate.PeerID == localPID {
 			continue
 		}
-		out = append(out, c)
+		out = append(out, o.Candidate)
 	}
 	return out, nil
 }

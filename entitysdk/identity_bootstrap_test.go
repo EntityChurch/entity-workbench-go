@@ -158,13 +158,25 @@ func TestBootstrapIdentity_RoleStillWorksAfter(t *testing.T) {
 		t.Errorf("Define returned empty role path")
 	}
 
+	// ⚠ **Another peer, not `ap.IdentityHash()`.** This arm asked for a
+	// MINT to prove role is still operational after the bootstrap, and it
+	// used to assign the host to its own role — which ROLE DRAFT 2's
+	// RD-SELF now answers with an assignment and deliberately no token
+	// (see `TestRoleClient_AssignToTheHostItselfMintsNothing`). Against
+	// the kernel's `dev` this went red while role was working perfectly:
+	// the assertion was reading the one case that is specified to mint
+	// nothing. The cross-extension question — does the mint path still
+	// work once the peer's identity has been replaced by a bootstrapped
+	// one — is only asked by assigning somebody else.
 	asn, err := rc.Assign(context.Background(), "post-bootstrap-ctx",
-		ap.IdentityHash(), "reader")
+		anotherPeersIdentity(t), "reader")
 	if err != nil {
 		t.Fatalf("Role.Assign after bootstrap: %v", err)
 	}
 	if len(asn.DerivedTokens) == 0 {
-		t.Errorf("Role.Assign returned no derived tokens")
+		t.Errorf("Role.Assign minted nothing for another peer after the identity bootstrap — " +
+			"the bootstrap replaced the authority the mint signs with, so this is the arm that " +
+			"would catch it having replaced it with one that cannot sign")
 	}
 }
 

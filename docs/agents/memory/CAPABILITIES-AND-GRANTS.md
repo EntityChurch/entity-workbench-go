@@ -8,6 +8,33 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
 
 ---
 
+- **⭐ `system/role:assign` MINTS NOTHING WHEN THE ASSIGNEE IS THE HOST ITSELF — and the
+  assignment is still recorded.** ROLE DRAFT 2's **RD-SELF**: the host already holds every
+  authority in its own context (core §5.5 root trust), so a token it minted for itself at a
+  caller's request is **stored authority** (core §6.2 rule 3) that is never presented and grants
+  nothing. Symptom when this surprises you: `Assign` returns 200 with an `AssignmentPath` and an
+  **empty `DerivedTokens`**. ⛔ *Minted nothing* is not *refused* — a surface that treats an empty
+  `DerivedTokens` as failure reports an error for an operation that succeeded, and one that skips
+  binding the assignment loses the record of who holds the role. Gate:
+  `entitysdk/role_test.go::TestRoleClient_AssignToTheHostItselfMintsNothing`. The same rule
+  refuses a `:delegate` naming the host, by name, with `400 invalid_params`.
+- **⚠ THREE OF OUR ROLE TESTS BROKE ON RD-SELF BECAUSE THEY ASSIGNED THE HOST TO ITS OWN ROLE AS A
+  SHORTCUT**, with a comment admitting it: *"we use the local peer's own identity hash for
+  simplicity. In practice this would be a remote peer's identity hash."* **A convenience that
+  stands in for the real case is a test of whatever the kernel later decides that case means.** One
+  of the three did not fail an assertion but **panicked on `DerivedTokens[0]`**, which presents as
+  a crash in our SDK rather than as a kernel answering differently — so index a result slice only
+  after checking it, in a test as much as in product code. `anotherPeersIdentity(t)` is the helper;
+  a whole second peer, because a synthesized hash would also have to avoid colliding with the
+  host's and avoid the zero hash (which `assign` refuses at the role layer per SEC-18).
+- **`system/role:delegate` is live, and its context and role name ride the RESOURCE PATH, not the
+  request body.** `RoleDelegateRequestData` dropped its `Context` and `Role` fields in ROLE
+  DRAFT 2 — the handler reads them back out of the delegator's assignment path
+  (`ParseAssignmentPath`), so the body fields were restating what the path said. **`scope` is now
+  required**: an empty or nil scope is `400 invalid_delegate_request`, because a delegation
+  carrying no grants is meaningless. `entitysdk.RoleClient.Delegate` refuses that by name rather
+  than spending a round trip, and the old *"the Go handler returns 501 not_implemented"* note is
+  gone.
 - **AN ABSENT CAPABILITY DIMENSION IS A DEFAULT, NOT AN ABSENCE — AND HERE THE DEFAULT IS "THIS
   PEER ONLY"** (AP85–AP87, 2026-09-10). The kernel made the executing handler's own grant the
   gate on outbound sub-dispatch (0.8.2.19 Delta E1 / F67). §5.2 Dimension 4 defaults an absent
@@ -189,3 +216,61 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
   every `/{them}/…` target. Use `AppPeer.MintMirrorCapability` +
   `Executor.executeAs`; the destination itself comes from the publisher's signed
   published-root via `AppPeer.MirrorDestination`, never from a caller-chosen string.
+- ⛔ **A signature in the content store is not a findable signature — and the reason is stronger
+  than "findable": an unindexed detached signature is UNADDRESSABLE.** *(Corrected 2026-11-11: the
+  first version of this entry said "a verifier resolves through the location index," which is wrong
+  about who reads what. The conclusion held; the mechanism matters, because the loose version
+  invites the belief that a content-store row is merely inconvenient to reach.)*
+  - A content store is addressed **by content hash**. A capability's granter and grantee are
+    hashes *carried inside the cap entity*, so an identity is an ordinary `Get`. A detached
+    signature's hash is named by **nothing**: its content is `{target, signer, signature_bytes}`,
+    and `signature_bytes` cannot be recomputed without the private key. **No verifier can derive
+    the hash to look it up.** That is why the §3.5 invariant pointer exists.
+  - **`VerifyChain` never touches the location index.** It reads only `included`. What reads the
+    index is the **bundler on the signing side** — `CollectChainBundle` → `findBoundSignature`,
+    resolving `/{signer_peer_id}/system/signature/{target_hex}` — which is what *assembles*
+    `included`, and which treats an absent pointer exactly like an absent signature.
+  - ⇒ **There are exactly two ways to make a detached signature reachable, and the bug was using
+    neither:** bind it at the pointer (for anything verified later or by someone else), or hand it
+    to the caller for `included` (what `mintSubscriberToken` does, and what the kernel's own
+    `mintDeliverToken` does by returning cap + sig + identity together).
+  - ⚠ **Two path helpers, and checking that they agree is the step to not skip.** We bind the
+    relative `types.LocalSignaturePath`; the bundler resolves the absolute
+    `types.InvariantSignaturePath(signer, target)`. They meet only because `Peer.LocationIndex()`
+    returns the **namespaced** index, which qualifies an unqualified path to `/{localNS}/…`, and
+    `localNS` is the same derivation the bundler performs from the signer's public key. Bind
+    through the raw inner index instead and you write a key nobody reads, silently.
+
+  A verifier that finds no pointer reports *no signature found*, which is byte-identical to the
+  report for a capability nobody ever signed. **Both of our mint paths persisted and stopped for
+  months**
+  (`entitysdk/capability_mint.go`, and the owner self-capability in `entitysdk/app.go`): the
+  signature was present, correct and cryptographically valid, and invisible. The binding to make
+  is the one the kernel's own peer bootstrap performs for its owner capability — set the pointer in
+  the location index, do not merely put the entity.
+  ⚠ **It stayed invisible because nothing verified a locally-minted capability.** The day the
+  kernel began verifying a stored dispatch capability at continuation install, **ten SDK tests went
+  red in one run** with a refusal whose own text — *no signature found* — pointed at the wrong
+  conclusion: the natural reading is *we are not signing*, and we were. **The generalisation worth
+  more than the fix: a check that has never been reached is indistinguishable from a check that
+  passes**, so an authority you mint and nobody validates is an authority of unknown shape. If you
+  add a mint path, make something verify its output in the same session.
+  ⛔ **And the rule is NORMATIVE and was readable the whole time — cite the spec, not the kernel.**
+  `ENTITY-CORE-PROTOCOL` §3.5 has said since **v7.44** that a capability token which can appear as
+  a link in a chain *transported and re-verified away from its issuer* **MUST** have its signature
+  discoverable at the invariant pointer, and it states the rationale we reconstructed from scratch:
+  *"the only general, peer-agnostic mechanism that finds a detached signature to bundle it into
+  transport is the invariant pointer path constructed from (signer, target) … this binds the
+  extension that locally mints such a cap."* §7.45 generalizes it as **discovery locality**:
+  anything core machinery must *discover* rather than fetch by a held hash is either
+  observationally recorded or reachable by a core-general constructable path, and relying on an
+  extension-private scheme is named as the defect class. ⇒ **the fix was found by copying the
+  kernel and the authority is the spec**, which is the D12 failure mode exactly — *read canonical
+  sources*. When a neighbour's code answers your question, go find the sentence that made them do
+  it; if there is none, that is a different and bigger finding.
+  ⚠ **And the operation the specification names for this does not exist here** — a kernel gap, not
+  a spec gap: §6.2's signature handler is fully specified down to its error ladder. The guidance that a
+  load-bearing type should be created through its owning handler's operation points at
+  `system/signature:keep`; there is no signature extension in the Go kernel, so there is no handler
+  to route to and the binding is direct. Expect that to change, and keep the write in one helper so
+  it is one edit when it does.
