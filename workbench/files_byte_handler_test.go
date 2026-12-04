@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
+	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
@@ -39,11 +40,21 @@ type byteRig struct {
 	t  *testing.T
 	cs store.ContentStore
 	li store.LocationIndex
+	// blobAt is the blob each written path's record binds, so [byteRig.get]
+	// can send A12-1's now-REQUIRED `blob_hash` without every call site
+	// having to carry it. Before A12-1 the rig sent `{hashes}` alone, which
+	// the handler accepted and a conformant holder refuses.
+	blobAt map[string]hash.Hash
 }
 
 func newByteRig(t *testing.T) *byteRig {
 	t.Helper()
-	return &byteRig{t: t, cs: store.NewMemoryContentStore(), li: store.NewMemoryLocationIndex()}
+	return &byteRig{
+		t:      t,
+		cs:     store.NewMemoryContentStore(),
+		li:     store.NewMemoryLocationIndex(),
+		blobAt: map[string]hash.Hash{},
+	}
 }
 
 // writeFile stores a blob + chunks and binds an `app/files/file` naming it at
@@ -81,13 +92,30 @@ func (r *byteRig) writeFile(id, rel string, body []byte) (hash.Hash, []hash.Hash
 	if err := r.li.Set(path, fh); err != nil {
 		r.t.Fatalf("li.Set: %v", err)
 	}
+	r.blobAt[path] = blobEnt.ContentHash
 	return blobEnt.ContentHash, chunks
 }
 
-// get drives the handler for one path and hash list.
+// get drives the handler for one path and hash list, with the `blob_hash` the
+// record at that path actually binds.
+//
+// ✏️ **It used to send `types.ContentGetRequestData{Hashes}`** — no
+// `blob_hash`, and the kernel's system type — because the handler accepted
+// that and we ourselves sent it. **FILES A12-1 makes both a `400
+// invalid_params`**, so the rig's default is now the conformant shape and the
+// refused shapes have their own builders ([byteRig.getSystemTyped],
+// [byteRig.getWithoutBlobHash]), used by one gate that asserts the refusals.
+// A rig that could only build the valid shape could not measure them.
 func (r *byteRig) get(path string, hashes []hash.Hash) *handler.Response {
 	r.t.Helper()
-	params, err := types.ContentGetRequestData{Hashes: hashes}.ToEntity()
+	blob, ok := r.blobAt[path]
+	if !ok {
+		// A path with no record of ours: the handler answers before it reads
+		// params, so any present-and-non-zero hash satisfies A12-1 here. Zero
+		// would be indistinguishable from absent.
+		blob = absentHash(r.t, "no-record-at-"+path)
+	}
+	params, err := filesplane.GetRequestData{BlobHash: blob, Hashes: hashes}.ToEntity()
 	if err != nil {
 		r.t.Fatalf("params: %v", err)
 	}
@@ -108,6 +136,100 @@ func (r *byteRig) get(path string, hashes []hash.Hash) *handler.Response {
 		r.t.Fatalf("FilesGetRequest: %v", err)
 	}
 	return resp
+}
+
+// getDeclaring drives the handler with A5-1's REAL params — `{blob_hash,
+// hashes}` — where [byteRig.get] sends only `hashes`.
+//
+// ⚠ **Both forms are kept on purpose and the asymmetry is the point.** We
+// ourselves sent the `hashes`-only shape until 2026-11-28 (`W-28b-1`), so the
+// handler must keep answering it; and a conformant caller sends `blob_hash`,
+// so the handler must honour A5-1 step 2 when it is there. A rig with only
+// one of the two cannot tell those apart.
+func (r *byteRig) getDeclaring(path string, blobHash hash.Hash, hashes []hash.Hash) *handler.Response {
+	r.t.Helper()
+	params, err := filesplane.GetRequestData{BlobHash: blobHash, Hashes: hashes}.ToEntity()
+	if err != nil {
+		r.t.Fatalf("params: %v", err)
+	}
+	resp, err := FilesGetRequest(context.Background(), &handler.Request{
+		Path:      FilesHandlerPattern,
+		Operation: FilesGetRequestOp,
+		Params:    params,
+		Context: &handler.HandlerContext{
+			Store:          r.cs,
+			LocationIndex:  r.li,
+			HandlerPattern: FilesHandlerPattern,
+			Origin:         handler.OriginPeer,
+			LocalPeerID:    byteHandlerPeerID,
+			Resource:       &types.ResourceTarget{Targets: []string{path}},
+		},
+	})
+	if err != nil {
+		r.t.Fatalf("FilesGetRequest: %v", err)
+	}
+	return resp
+}
+
+// ⭐ **A5-1 step 2's first clause, on a `blob_hash` the CALLER supplied:**
+// *"The record's `content` is not `blob_hash` … that hash is inadmissible,
+// and it is answered exactly as a hash not held."*
+//
+// ⚠ **The status is the rule, not the styling.** An error here would make the
+// answer an oracle — a caller could tell *this peer holds a different version
+// of that file* from *that hash means nothing here*, and walk the store by
+// guessing. Core `-L` L2: an inadmissible hash answers exactly as an absent
+// one. So: `200`, nothing in `found`, the asked-for hash in `missing`.
+//
+// This clause arrived with the `W-28b-1` fix. Before it, our admission set
+// was already right — `admissibleForRecord` derives blob and chunks from the
+// bound record, so a caller-supplied hash never widened what we serve — but
+// the *answer* did not distinguish the two cases at all, because the field
+// was not read.
+func TestFilesGetRequest_ADeclaredBlobHashThatIsNotTheRecordsIsAnsweredAsNotHeld(t *testing.T) {
+	r := newByteRig(t)
+	blob, chunks := r.writeFile("aa11bb22cc33dd44ee55ff6677889900", "notes/a.md",
+		[]byte("the real bytes of the real file\n"))
+	path, err := filesplane.FilePath("aa11bb22cc33dd44ee55ff6677889900", "notes/a.md")
+	if err != nil {
+		t.Fatalf("FilePath: %v", err)
+	}
+
+	// The control: the SAME call with the record's own blob declared serves
+	// normally. Without this arm, a handler that refused every declared
+	// `blob_hash` would pass the assertion below.
+	ok := decodeGetResponse(t, r.getDeclaring(path, blob, []hash.Hash{blob}))
+	if len(ok.Found) == 0 {
+		t.Fatalf("declaring the record's OWN blob served nothing (found=%d missing=%d) — "+
+			"the step-2 check is rejecting a correct request", len(ok.Found), len(ok.Missing))
+	}
+
+	// ⭐ The clause. A well-formed blob hash that this record does not bind.
+	wrong := absentHash(t, "a blob this record does not name")
+	resp := r.getDeclaring(path, wrong, []hash.Hash{blob})
+	if resp.Status != 200 {
+		t.Fatalf("status %d for a wrong blob_hash; A5-1 step 2 says *answered exactly as a "+
+			"hash not held*, and L2 forbids an error status here — an error is an oracle",
+			resp.Status)
+	}
+	out := decodeGetResponse(t, resp)
+	if len(out.Found) != 0 {
+		t.Errorf("%d entity(ies) served under a blob_hash the record does not bind; the "+
+			"caller declared a different file's blob and must be told nothing", len(out.Found))
+	}
+	if len(out.Missing) == 0 {
+		t.Errorf("nothing reported in `missing`: the request is not an error, so the hash " +
+			"asked for has to come back as not held")
+	}
+
+	// And a chunk of the real file is withheld the same way, so the clause is
+	// not only about the blob entity itself.
+	if len(chunks) > 0 {
+		chunkResp := decodeGetResponse(t, r.getDeclaring(path, wrong, []hash.Hash{chunks[0]}))
+		if len(chunkResp.Found) != 0 {
+			t.Errorf("a chunk was served under a wrong blob_hash: %d found", len(chunkResp.Found))
+		}
+	}
 }
 
 // absentHash is a hash this peer provably does not hold: a real entity's
@@ -428,4 +550,119 @@ func TestNoGrantHereTakesPutUnderFiles(t *testing.T) {
 			}
 		}
 	}
+}
+
+// getSystemTyped builds the params shape **we** sent until 2026-11-28: the
+// kernel's `system/content/get-request`, whose schema is `{hashes}`.
+func (r *byteRig) getSystemTyped(path string, hashes []hash.Hash) *handler.Response {
+	r.t.Helper()
+	params, err := types.ContentGetRequestData{Hashes: hashes}.ToEntity()
+	if err != nil {
+		r.t.Fatalf("params: %v", err)
+	}
+	return r.drive(path, params)
+}
+
+// getWithoutBlobHash builds `app/files/get-request` with the required field
+// absent — correctly tagged, incompletely filled.
+func (r *byteRig) getWithoutBlobHash(path string, hashes []hash.Hash) *handler.Response {
+	r.t.Helper()
+	params, err := filesplane.GetRequestData{Hashes: hashes}.ToEntity()
+	if err != nil {
+		r.t.Fatalf("params: %v", err)
+	}
+	return r.drive(path, params)
+}
+
+// drive is the dispatch the three builders share.
+func (r *byteRig) drive(path string, params entity.Entity) *handler.Response {
+	r.t.Helper()
+	resp, err := FilesGetRequest(context.Background(), &handler.Request{
+		Path:      FilesHandlerPattern,
+		Operation: FilesGetRequestOp,
+		Params:    params,
+		Context: &handler.HandlerContext{
+			Store:          r.cs,
+			LocationIndex:  r.li,
+			HandlerPattern: FilesHandlerPattern,
+			Origin:         handler.OriginPeer,
+			LocalPeerID:    byteHandlerPeerID,
+			Resource:       &types.ResourceTarget{Targets: []string{path}},
+		},
+	})
+	if err != nil {
+		r.t.Fatalf("FilesGetRequest: %v", err)
+	}
+	return resp
+}
+
+// TestFilesGetRequest_A12_1_TheInputIsTypedAndBlobHashIsRequired is
+// `FILES-GET-REQUEST-TYPED`, one of the three requirements FILES A12-5 added
+// on 2026-11-28, measured at this holder.
+//
+// ⭐ **Both arms were GREEN — as in accepted — a day earlier, and that was
+// correct then.** The input type was unspecified: §4.2 gives the fields and no
+// name, so this host was deliberately tolerant of the tag and of an absent
+// `blob_hash`, on the reasoning that *being strict about a field the spec
+// states and liberal about a name it does not is the only posture that cannot
+// be wrong.* The tolerance is what let the first cross-implementation folder
+// run happen at all. A12-1 names the type and makes the field required, so the
+// posture inverts — and the gate pins the new one so nobody restores the old
+// one as a kindness to an old caller.
+//
+// ⚠ **Note which refusal each arm measures.** `system/content/get-request` is
+// a real type with the schema `{hashes}` (CONTENT §6.2), so arm 1 is not a
+// nonsense tag — it is the type a caller reading §4.2's "reuses" sentence too
+// far would pick, which is what we did.
+func TestFilesGetRequest_A12_1_TheInputIsTypedAndBlobHashIsRequired(t *testing.T) {
+	rig := newByteRig(t)
+	blob, _ := rig.writeFile("folder-1", "notes.md", []byte("the bytes of a real file\n"))
+	path, _ := filesplane.FilePath("folder-1", "notes.md")
+
+	t.Run("the system type is refused", func(t *testing.T) {
+		resp := rig.getSystemTyped(path, []hash.Hash{blob})
+		if resp.Status != 400 {
+			t.Fatalf("status %d, want 400 for %s — A12-1: a type is one schema, and that "+
+				"name's schema is {hashes}", resp.Status, "system/content/get-request")
+		}
+		if code := errCode(t, resp); code != "invalid_params" {
+			t.Errorf("code = %q, want invalid_params", code)
+		}
+	})
+
+	t.Run("a missing blob_hash is refused", func(t *testing.T) {
+		resp := rig.getWithoutBlobHash(path, []hash.Hash{blob})
+		if resp.Status != 400 {
+			t.Fatalf("status %d, want 400 — A12-1 makes blob_hash required", resp.Status)
+		}
+		if code := errCode(t, resp); code != "invalid_params" {
+			t.Errorf("code = %q, want invalid_params", code)
+		}
+	})
+
+	t.Run("the conformant shape still answers", func(t *testing.T) {
+		// The falsifier for the pair above: a gate that refused everything
+		// would pass both arms and break every reader.
+		resp := rig.getDeclaring(path, blob, []hash.Hash{blob})
+		if resp.Status != 200 {
+			t.Fatalf("status %d (%s), want 200 for A5-1's own shape",
+				resp.Status, errCode(t, resp))
+		}
+	})
+
+	t.Run("a caller who may not read the path still learns only 403", func(t *testing.T) {
+		// ⛔ **Ordering, not wording.** The params refusals run AFTER §6.8 and
+		// after `not_found`, so a malformed request cannot be used to tell
+		// *bound* from *not bound* at a path the caller cannot read. Measured
+		// through the one asymmetry a hand-built context can show: a path with
+		// no record answers 404 even when the params are refusable, which is
+		// the handler reaching the record step first.
+		empty, _ := filesplane.FilePath("folder-1", "nothing-here.md")
+		resp := rig.getSystemTyped(empty, []hash.Hash{blob})
+		if resp.Status != 404 {
+			t.Fatalf("status %d, want 404 — the params check must not run before the "+
+				"record step, or its refusal becomes an oracle for what is bound",
+				resp.Status)
+		}
+	})
 }

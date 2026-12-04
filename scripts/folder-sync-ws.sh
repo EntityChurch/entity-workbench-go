@@ -33,7 +33,10 @@
 # own code path, establishing a folder share and a standing follow; a commit
 # on one side reaching the other **with nobody asking**, records AND bytes,
 # asserted through `folder follows`' own sentence (*every file is on this
-# device*); and the declaration surviving a restart of the follower.
+# device*); the declaration surviving a restart of the follower; and
+# **phase 8, both peers as MEMBERS of one folder at one id** — each sharing
+# to and following the other, edits travelling in both directions at once,
+# which is A7-3's shape and the joint run's.
 #   IT DOES NOT CLAIM: file sync with another implementation. Both peers
 #   here are entity-workbench-go, so this is our own folder road agreeing
 #   with itself — exactly what `twopeer-sync.sh`'s header says of itself.
@@ -350,5 +353,80 @@ wait_for_show peer-b "$FID" "notes/c.md" \
   "peer-b holds the file written after its restart"
 wait_for_follow_line peer-b "every file is on this device" \
   "after a restart peer-b converges again, bytes included"
+
+# --- phase 8: both peers are MEMBERS, not a holder and a follower -----
+# ⭐⭐ **The shape `APP-CONVENTION-FILES` A6-1/A7-3 actually specifies, and
+# the shape the joint run with `entity-browser-rust` has** — their
+# `backend/tests/crossimpl_workbench_folder.rs` has our shell create the
+# folder, serve their join, AND follow their copy back, all on one folder at
+# one id. Everything above this line runs our binary in ONE role per peer:
+# peer-a only ever holds, peer-b only ever follows. **Nothing in this repo
+# had ever run one peer as both at once**, which is where a role conflict
+# would live — an echo between two loops, an auto-versioner racing the
+# merge it just caused, or a follow that pulls back the commit it produced.
+#
+# A7-3: *every member pulls from every other*. So peer-b shares the same
+# folder at the same id back to peer-a, peer-a follows it, and then BOTH
+# directions must work at once — the new one, and the one that was already
+# green, which is the half a regression would land in.
+log "PHASE 8 — the symmetric member arm: both peers hold and follow one folder"
+
+# Versions at peer-b, on peer-b's own prefix. The folder arrived by pull, so
+# peer-b has revision state for it; what peer-b does NOT necessarily have is
+# the auto-versioner, and without it peer-b's own writes never commit and
+# peer-a's follow has nothing to see. A joining member versions its own
+# prefix — browser-rust's `-28-a` §1 states it as part of a join.
+MARK=$(log_lines peer-b)
+say peer-b "folder versions $FID on"
+expect_after peer-b "$MARK" "versions are on|already" \
+  "peer-b's own prefix is versioned, so its writes can travel"
+
+MARK=$(log_lines peer-b)
+say peer-b "folder share $FID a"
+expect_after peer-b "$MARK" "shar|grant|a" "peer-b shares the same folder back to peer-a"
+
+# ⚠ peer-a is the peer that must re-dial now, because peer-a is the one that
+# will dispatch (it pulls). Same handshake rule as phase 4b, other direction.
+say peer-a "disconnect b"
+sleep 1
+say peer-a "connect b ws://peer-b:$PORT/ws"
+sleep 1
+
+MARK=$(log_lines peer-a)
+say peer-a "folder follow $FID b"
+expect_after peer-a "$MARK" "follow|run" "peer-a established a follow of peer-b's copy"
+
+# ⭐ An edit at the peer that used to be only a follower.
+say peer-b "folder write $FID from-b.md written-at-b"
+wait_for_show peer-a "$FID" "from-b.md" \
+  "peer-b's own edit reached peer-a — the reverse direction works"
+
+# ⭐⭐ And the direction that was already green still is, with both follows
+# running. This is the assertion the phase exists for: a peer that is now a
+# member in both directions has not broken the leg it already served.
+say peer-a "folder write $FID notes/d.md fourth"
+wait_for_show peer-b "$FID" "notes/d.md" \
+  "and peer-a's edit still reaches peer-b with both follows live"
+
+# Both members hold every file, asked of each peer's own store rather than of
+# either one's run line (AP145).
+for c in peer-a peer-b; do
+  MARK=$(log_lines "$c")
+  say "$c" "folder show $FID"
+  for f in notes/a.md notes/b.md notes/c.md notes/d.md from-b.md; do
+    expect_after "$c" "$MARK" "$f" "$c holds $f"
+  done
+done
+
+# ⚠ Reported, not asserted. Two members merging each other's commits is
+# exactly where `oscillation_detected` or a conflict entity would show up,
+# and what the right answer is for a mixed ring is still open at both seats
+# (`K-70`). Record it; do not gate on it.
+for c in peer-a peer-b; do
+  MARK=$(log_lines "$c")
+  say "$c" "folder follows" >/dev/null 2>&1
+  log "--- $c's follow accounting after the symmetric arm ---"
+  out "$c" | tail -n +"$((MARK + 1))" | sed 's/^/    /' >&2
+done
 
 report

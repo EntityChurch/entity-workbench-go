@@ -34,6 +34,8 @@ import (
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
+
+	"entity-workbench-go/workbench/filesplane"
 )
 
 // budgetState is a connection whose frame budget is whatever the test says.
@@ -49,10 +51,12 @@ type budgetState struct{ budget uint64 }
 
 func (b budgetState) EffectiveFrameBudget() uint64 { return b.budget }
 
-// getWithBudget drives the handler with a declared frame budget.
+// getWithBudget drives the handler with a declared frame budget, in A12-1's
+// params shape — `app/files/get-request` with the record's `blob_hash`, which
+// is required since 2026-11-28 and which this rig sent neither of before.
 func (r *byteRig) getWithBudget(path string, hashes []hash.Hash, budget uint64) *handler.Response {
 	r.t.Helper()
-	params, err := types.ContentGetRequestData{Hashes: hashes}.ToEntity()
+	params, err := filesplane.GetRequestData{BlobHash: r.blobAt[path], Hashes: hashes}.ToEntity()
 	if err != nil {
 		r.t.Fatalf("params: %v", err)
 	}

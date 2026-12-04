@@ -3,6 +3,8 @@ package shellcmd
 import (
 	"fmt"
 	"sort"
+
+	"entity-workbench-go/entitysdk"
 )
 
 // cmdPeer dispatches `peer <subcommand>` — the peer-management surface
@@ -52,7 +54,54 @@ func cmdPeerLs(sh *Shell, _ []string) (Result, error) {
 	for _, a := range aliases {
 		lines = append(lines, formatPeerRow(sh.Conns[a], false))
 	}
+
+	// ⛔ **Peers that reached US, which this listing could not see.** The alias
+	// table is what `connect` writes, so a peer that dialed this shell appeared
+	// nowhere — `entity-browser-rust` recorded *"W `peer ls` lists nothing"*
+	// one row above the share that then failed (`BW-28d-2`). The verbs accept
+	// such a peer now (`peer_ref.go`), and a name a person cannot discover is
+	// D23's shape all over again: they would have to already know the peer-id
+	// to type it.
+	if unnamed := sh.unaliasedLivePeers(); len(unnamed) > 0 {
+		lines = append(lines, "",
+			fmt.Sprintf("%-16s  %-14s  %s", "(no alias)", "PEER-ID", "DIRECTION"))
+		for _, p := range unnamed {
+			short := p.PeerID
+			if len(short) > 14 {
+				short = short[:14]
+			}
+			lines = append(lines, fmt.Sprintf("%-16s  %-14s  %s",
+				shortPeerAlias(p.PeerID), short, p.Direction+" (connected now)"))
+		}
+		lines = append(lines,
+			"",
+			"  These dialed us, so there is no address to dial back. Name one by the",
+			"  alias in the first column, or by its peer-id, and it is bound from then on.")
+	}
 	return LinesResult(lines), nil
+}
+
+// unaliasedLivePeers is every peer holding a live connection that this shell
+// has no alias for, in peer-id order.
+func (sh *Shell) unaliasedLivePeers() []entitysdk.PeerInfo {
+	if sh.Local == nil || sh.Local.Peer == nil {
+		return nil
+	}
+	var out []entitysdk.PeerInfo
+	seen := map[string]bool{}
+	self := sh.Local.Peer.PeerID()
+	for _, info := range sh.Local.Peer.ConnectedPeers() {
+		if info.PeerID == "" || info.PeerID == self || seen[info.PeerID] {
+			continue
+		}
+		if sh.AliasFor(info.PeerID) != "" {
+			continue
+		}
+		seen[info.PeerID] = true
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
+	return out
 }
 
 func formatPeerRow(pc *PeerConn, local bool) string {
@@ -66,7 +115,16 @@ func formatPeerRow(pc *PeerConn, local bool) string {
 	}
 	addr := pc.Address
 	if addr == "" {
-		addr = "(local)"
+		// ⚠ **"(local)" for an empty address was true until peers could be
+		// adopted from an inbound connection.** One of those has no address on
+		// purpose (an inbound connection's remote address is the dialer's
+		// ephemeral port, and dialling it is refused), and printing it as
+		// *local* would say a remote peer is this machine.
+		if local {
+			addr = "(local)"
+		} else {
+			addr = "(they dialed us — no address to dial back)"
+		}
 	}
 	return fmt.Sprintf("%-16s  %-14s  %s", alias, short, addr)
 }

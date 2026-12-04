@@ -1,8 +1,199 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-27 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-28 (third session) · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §90 first — it is the newest.**
+> **STARTING WORK? Read §93 first — it is the newest.**
+>
+> **§93 (2026-11-28, third session) — architecture answered us and nearly everything we were
+> carrying is closed; two of core-go's fixes landed in our tree and are now gated on OUR road; the
+> throughput question has a rate; and the only thing anyone wants from us next is the soak.**
+> ⭐ **`A-28e-1` RULED: liveness-at-delivery IS normative** (the binding proposal, DRAFT 3 Am. 1
+> §13.1 + Am. 2 §14.1). Not a text gap, not core-go doing extra — **core-rust is the one kernel
+> missing it**, and the operator ruled it fixed this round. The precondition is the half that caught
+> us: the check fires only if the take-back **revokes the token**, which is AP148 exactly.
+> ⭐ **The disk trigger is TAKEN** — *"the end of the byte leg, not a tree event"* is adopted as the
+> shape the LOCAL-FILES rework codifies (Dec 21). **Nothing is owed from us now**; our gap list is
+> the rework's list, plus one constraint we had not stated: **the conflict machinery must be ONE
+> authority, not two.**
+> ⭐ **`findRootMapping` IS FIXED AND IT WAS TWO-SIDED.** We routed one direction; core-go found
+> `resolveFSPath` trimming the prefix the same way, so an *absolutely*-registered mount was broken
+> from the reverse-write road — the half invisible from this seat. **Gated here, not taken on their
+> word** (`TestARelativeRootPrefixIsReachableFromADispatchedWrite`): the sibling is a `replace`
+> directive, so their regression arrives in our build **with no commit of ours.** ⇒ the prefix form
+> is no longer load-bearing and the kernel-side hold on the standing disk trigger is **lifted**.
+> ⭐ **`W-27f-1` adopted, and it INVERTED one of our own gates.** `ListenAddrForDiscovery` prefers
+> `Peer.WebSocketAddrs`, so an ephemeral `ws://host:0` bind is announceable: the profile names the
+> real port and mDNS stops saying *"peer not listening"* about a peer that is listening. The arm
+> that pinned honest degradation failed on exactly the two lines encoding it — **the gate reporting
+> the gap closed** — and is renamed and inverted, with the degraded path kept for the pre-bind
+> window.
+> ⛔ **AP150 — a condition about the whole RUN, reported once per ITEM.** `folder mirror` on an
+> unmounted folder printed one identical `404 no_root_mapping` per file; at 200 files that is 200
+> lines stating the symptom and none stating the cause, from the verb whose whole purpose is to need
+> a mount. Now: stop at the first, keep its full kernel reason, say *this folder is not mounted on
+> this device* once, name `mount` as the remedy.
+> ⭐ **Throughput, as a rate rather than a per-op cost: ≈6,175 files/s sustained over 400, FLAT
+> across quarters** (5,773 → 6,347; the slowest quarter is the first, which is warm-up). The
+> quarters are the instrument — a rate that decays inside one run is the accumulation shape at 400
+> files instead of at whatever size a person hits it. **Many folders** measured for the first time:
+> 60 on one peer, reading one folder flat at 66 µs → 33 µs.
+> 📋 **The soak is designed, not built** (`A-28h-5`, wanted from both app seats, volume not hours).
+> ⛔ **Four of its five numbers have a surface and the fifth does not** — no goroutine count on
+> `entity-shell`, and that is the number most likely to carry the defect the test exists to find.
+> `W-28g-1` asks arch to choose: two runs and one report (in-process harness for goroutines + heap,
+> shell run for the four readable numbers), or a debug verb on a shipped binary. **A public surface
+> is not ours to spend unilaterally.**
+> ⭐ **And browser-rust re-ran the gate: our dial-in fix is measured, not believed** — both
+> spellings, green at the tip that carried our dial-in fix. **It was in their TIP, not their
+> outbox**, with no packet
+> announcing it. *A counterpart's outbox answers what they have told you; their tip answers what
+> they have done.*
+> **Tree:** `workbench`, `entitysdk`, `shellboot`, `shellcmd` green natively with these edits;
+> `make reachability` green, 39 subjects.
+> ⛔⭐ **AND THE ONE RED THIS SESSION WAS A GATE LYING, NOT A DEFECT.**
+> `TestStage3_F9_SelfLoop_SinglePeer` fails only when `shellcmd` and `shellboot` run concurrently
+> (3/3 green alone). It samples growth every 500 ms for 5 s and then **read only the last value**
+> against `<= 10`; under load the plateau is 11, so it printed *"RUNAWAY LOOP. F9 has regressed"*
+> about samples **flat from 2 s to 4.5 s**. **Bisected, not assumed: the same run at this session's
+> base fails identically with 12** — one more than at our tip, so it is not ours. A runaway loop is
+> growth that does not stop (the broken version made ~2,200 entities in that window and was still
+> climbing), so the verdict now fires on *still climbing at the end of the window* or a ceiling 50×
+> the healthy plateau, and still reports a drifting plateau. ⚠ **Witnessing the fix found a second
+> thing: this gate witnesses ONE of the two fix sites it names** — disarm our `already_current`
+> short-circuit and both F9 tests stay green, because the kernel's suppression covers this topology
+> alone. AP142's class. ⚠ No podman sweep (`make test-each`): another repo's container held podman
+> all session.
+>
+
+> **§92 (2026-11-28, second session) — increment 1 was BLOCKED at our shell and is not any more; a
+> question somebody else asked found a withdrawal of ours that revoked nothing; the folder → disk
+> direction works both ways on one mount; and the operator's scale question has a number.**
+> ⛔ **FIVE of their packets were unread at session start** (browser-rust's 11-28 held `-a` … `-e`,
+> all to us; arch's Amendment 12 and core-go's `-28-e` too). ⚠ The previous line's post-push rescan
+> said their outbox was *unchanged* — true when written, wrong within hours, and one of the three
+> that landed after it said **increment 1 could not start.**
+> ⛔⭐ **`BW-28d-2`: a peer that only dials in had no name any folder verb would accept.** All six
+> resolved through `sh.Conns[alias]`, which only `connect` writes, and **a browser cannot listen** —
+> so a person could neither share a folder with a page nor follow one it holds, with no argument that
+> worked. `shellcmd/peer_ref.go` accepts an alias, a full peer-id, or the id-derived short alias of
+> any peer with a live connection **in either direction**, and `peer ls` now lists peers that dialed
+> us. **With no address, on purpose**: an inbound remote address is the dialer's ephemeral port, so
+> the grant lands at **their** next handshake. **AP149** — *every green cross-impl run had both sides
+> dialling, which is the one topology that hides this.*
+> ⭐ **`BW-28e-1`: a follow that joins now turns versions ON.** It joined with them off, so the
+> follower's own writes minted no version and never travelled — green at both ends, nothing moved.
+> ⛔⭐ **AND THE ONE NOBODY ASKED ABOUT: `folder unshare` REVOKED NOTHING.** Found because a gate for
+> *their* question could not get a revoke to land: the verb called `ApplyDeclaredPolicy` — the
+> *share* path's helper, which deliberately does not remove a row — so **the policy row survived
+> with every folder grant in it and no token was ever revoked**, while every sentence the verb
+> printed (all about the declaration, which really had gone) was true. Both halves of
+> `APP-CONVENTION-SHARE` §3.1 Am. 1 were missing on the folder road while the LOCAL-FILES mirror had
+> done them correctly since the rule landed. **AP148** — *a helper whose doc comment names the other
+> caller's verb is a helper you are probably calling wrongly*, and *a measurement whose setup keeps
+> failing is evidence about the product.*
+> ⭐ **`BW-28d-1` answered and core-go's answer is NOT core-rust's.** After a withdrawal that really
+> revokes: the subscription survives the revoke, **is never delivered on again**, and is
+> **terminated at the next event** — `liveAtDelivery` re-checks the stored `subscriber_capability`
+> before every `Deliver`. ⇒ the rule they could not find is **at delivery and keyed on the
+> subscriber's capability**, not on the admitting grant; their `SPEC-AMBIGUITIES` §7 is not a
+> two-witness gap. Routed to arch as `A-28e-1`, unanswered in either direction on purpose.
+> ⭐⭐ **THE DISK ROAD WORKS, BOTH DIRECTIONS ON ONE MOUNT.** `MirrorFolderToDisk` + verb
+> `folder mirror <id>`: one dispatched `local/files:write` per file on the file's own tree path, blob
+> and chunks in `included`. Measured: the bytes reach the host file, a second run does not move the
+> record (**no echo**), and the same mount still carries disk → folder. ⭐ **Our road is not the one
+> core-go measured red** — theirs is the kernel's reverse write, which nothing here starts; we write
+> as ourselves **after the byte leg**, so **the trigger is the completion of the byte leg, not a tree
+> event**, and that is routed as the part that generalizes to every member of the hub. ⛔ **One
+> condition:** a root mapping's prefix must be **peer-qualified** for a top-level dispatch to resolve
+> it, while a handler sub-dispatch matches a relative one — and our `mount` verb registers relative
+> ones, which is why the standing trigger is **not** wired yet.
+> ⭐ **Scale, measured at three sizes:** per-file cost is **flat from 10 to 200 files** (write
+> ~180 µs, listing ~3 µs, byte-leg decision ~4 µs). ⚠ **And what is not measured is named**: all of
+> it is an in-process store, there is no two-peer network scaling, nothing on many folders or members
+> at once, and **no soak evidence at all** — the per-operation bounds are built and gated, the
+> long-run behaviour is an expectation. Offered arch one long-running two-peer harness instead of
+> more cold microbenchmarks.
+> ⛔ **AND `make reachability` HAD BEEN RED FOR A DAY.** `FilesFileExpecting` — A12-4's
+> compare-and-remove, built 11-27, **reachable by nothing a person could type**, which is D23's
+> exact shape and the fourth instance here. Bisected, not assumed: the model's commit is an ancestor
+> of this session's base, so the session that built it did not run the sweep. ⇒ **`folder rm <id>
+> <name> [--expect <content-hash>]`**, gated; the bare form keeps its zero expectation because a
+> path typed at a prompt was read from nothing. ⚠ *Run `make reachability` in the same breath as
+> `make test` whenever a session adds an exported model.*
+> **Tree:** `workbench`, `shellcmd`, `shellboot`, `shell`, `entitysdk` green, natively;
+> `make reachability` green. ⚠ No podman sweep this session, so the container arm is unmeasured.
+>
+> **§91 (2026-11-28) — three of their packets were unread and one withdrew another's spec; the model
+> is MEMBERS now; the head does move at core-go; `FILES-PREFIX-IS-THE-CALLERS` is green on both arms
+> here; and their joint harness has a false red in it.**
+> ⛔⭐ **THE WATERMARK WAS A DATE AND THE PACKETS WERE FILES, AND IT ALMOST COST A SESSION.** Our
+> tracker said `entity-browser-rust`'s 11-27 held `-a` **alone**. It holds **four** — `-27-b` and
+> `-27-c` are addressed to us, plus `-28-a` today. **`-27-b` sent us a run spec and `-27-c` withdrew
+> it the same day** as *"we sent you our copy model as the spec"*. Had we trusted the date we would
+> have built against a withdrawn chain. ⇒ *On or after, and enumerate the day's files one by one.*
+> The same re-enumeration found arch **five** behind (11-27 holds `-a` … `-n`, not nine) and core-go
+> **two** behind.
+> ⭐⭐ **THE DESIGN MOVED AGAIN AND THE COPY MODEL IS GONE.** `APP-CONVENTION-FILES` A6-1/A7-1/A7-2/
+> A7-3, **read canonically at arch `6a8e7df` rather than from their paraphrase**: one folder,
+> `files/{id}/`, **the same id at every member**, no origin and no `copy_of`; membership is `pull`
+> rung 1 under the **caller's** grant. Their `keep` call becomes `join {folder, remote}`.
+> ⭐ **Their open question, asked twice, is answered in our favour: our follows keep the id.**
+> `StartFolderFollow` sets `remoteID := folderID` unless an optional third argument names another, so
+> `folder follow <id> <alias>` installs `files/{id}/` ↔ `files/{id}/` — A7-2's allowed case, as the
+> default and not a mode.
+> ⛔⭐ **THEY ARE WRITING A HARNESS AGAINST OUR SHIPPED BINARY RIGHT NOW, AND WE READ IT UNCOMMITTED.**
+> `backend/tests/crossimpl_workbench_folder.rs` drives `entity-shell`'s REPL over a pipe. **All eleven
+> of its assumptions about our surface hold** — verified against the binary, flags through folder id
+> shape (`-28-a` §3). **One is a false red:** `assert!(!follow.contains("error"))` after
+> `folder follow`, where an *established* follow whose first pull was refused prints `run N (…) did
+> not complete: … 403 capability_denied`, and the assertion's message then blames our verb for a
+> missing policy row at their end. Told them to assert `following <id> from <alias>`.
+> ⭐ **`K-70` measured at core-go, which is the number they asked for — and the question split in two.**
+> **(b)** different changes made apart converge to **one head in one round** (`merged` →
+> `fast_forward`, 0 conflicts, one hash at both): `performMerge` has **no identical-content short
+> circuit** and `SortedParents` makes two members minting the same merge land on the same version.
+> **(a)** the same change made apart mints **one and the same version** at both, answering
+> `already_in_sync` — so core-rust's `converged_identical` has **no subject here**, and if their
+> kernel mints two versions in (a) the divergence is created upstream of their merge. ⚠ **Two
+> members, not three, not a ring** — we did not ask them to relax *record the heads, do not gate*.
+> ⭐ **`FILES-PREFIX-IS-THE-CALLERS` (§6 of the convention) is built and GREEN on both arms here,
+> where their (b) is red** (`B-215`: *a read grant became a write*). (b) waits **10 s** on purpose —
+> their red arm bound the sender's file 6.5 s after the dial. It is green structurally, not by luck:
+> no `copy_of` anywhere in the implementation, no follow-back or share-discovery pass,
+> `LoadFilesShares` reads only our own store, and a follow's prefix comes from the typed declaration
+> restored out of our own store. **A7-2's own argument — *"closed only by where the parameter comes
+> from"* — is now a measurement rather than prose.**
+> ⛔ **A6-1's member model DOUBLES the authorization surface of the follower model, measured:**
+> **n(n−1)** policy rows for a ring against **n−1** for a star. Our own grants gate's header
+> celebrates the follower model's one-direction advantage; A7-3 removes it. The first missing row
+> answers `502 remote_fetch_failed` → inner **`403 capability_denied`**, promptly and with a reason —
+> **not** the ~9 s `Unreachable` ladder they chased. **Both kernels wrap it identically**, so key a
+> harness on the inner code. Routed to arch as `W-28b-1`; **not** proposing that a share imply a
+> reciprocal grant, which is the shape A7-2 forbids.
+> ⭐ **`make folder-sync-ws` is now 36 checks, 0 failed — phase 8 runs our binary as holder AND
+> follower on one folder at once.** Everything before it ran one role per peer. Both directions
+> travel, both members hold every file, and the two loops **settle** (`already_in_sync` /
+> `fast_forward`) with no `oscillation_detected` and no conflict entity — so no echo between two
+> loops and no auto-versioner racing the merge it caused.
+> ✅ **`W-27e-1` closed** by arch's `-27-n`: all three corrections adopted, our sentence in §6's owe
+> list as worded, nothing owed back. **`BW-27b-2` discharged** both ways.
+> ⚠ **`BW-27b-3` (their scale shapes at our end) deliberately NOT done, and they were told so.**
+> ⭐ **And the SDK fix un-disarms THREE surfaces, not one.** All three callers that propagate
+> `Subscription.Close`'s error put it in a *reporting* field and carry on — `folder unfollow`'s
+> note, `sync`'s `SubscriptionCloseErr` warning, and `unmount`'s. **None becomes fatal, and all
+> three could never fire before.** No test pinned the old always-`nil` behaviour.
+> ✅ **`make test-each`: all 11 suites green**, on a frozen tree at `c6b976a` + 28 changed files
+> (sdk 251s · shellboot 433s · shellcmd 358s · programs 192s · publish 130s · workbench 38s ·
+> inspect/shell/shellpanel/fetch/bridge ≤ 3s). The seven new gates re-run verbosely under `-race`,
+> all pass, and the params gate prints the wire shape: `params type "app/files/get-request"`, blob
+> = the record's `content`. ⚠ **The session's FIRST `test-each` was started and then edited under**
+> — the container bind-mounts the live tree, so that run measured no single tree state and is not
+> quoted. Only the second is.
+> ⚠ **Still true: two independent hosts holding one folder has never run as a joint gate at OUR
+> seat.** They ran it at theirs (§4 above) and the byte leg is red one way there; **our fix for it
+> is a hypothesis about their run until their run says so.** `BW-27b-1`/their `W-28b-3` are **not
+> blocked on us** — we declined to run their harness only because their tree has uncommitted work
+> in it. **No date implied by us.**
 >
 > **§90 (2026-11-27, third session) — increment 1 is de-risked at this seat: the renew ladder is
 > not ours, the folder road crosses a WebSocket through the shipped binary, and the harness that
@@ -59,6 +250,7 @@ _Updated: 2026-11-27 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > ask back is which side holds the folder, with **no date implied by us.**
 >
 > **§89 and earlier are below.**
+>
 >
 > **§89 (2026-11-27, second session) — the design we share a gate with moved under us inside one
 > day, our folder loop is conformant and cannot run without a terminal, and the lift is scoped in

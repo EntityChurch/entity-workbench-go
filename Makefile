@@ -79,7 +79,7 @@ export GOTOOLCHAIN ?= $(GO_PIN)
 # includes the same file and uses the caps on every podman build/run.
 include caps.mk
 
-.PHONY: loadtest crossimpl-go twopeer-sync folder-sync-ws threepeer-sync conflict-semantics gui-drive twopeer-gui consume-live workbench-test console-build console-run test test-each test-each-native test-native test-sdk test-shell test-shellboot test-shellcmd test-shellpanel test-workbench test-programs test-inspect test-publish test-fetch test-bridge perfreview build build-native shell shell-test shell-help shell-once shell-build publish-build publish-serve vcs-build fetch-build go clean clean-strays ensure-bindir image help lint fmt check lint-native lint-perfreview fmt-native
+.PHONY: loadtest crossimpl-go twopeer-sync folder-sync-ws threepeer-sync conflict-semantics gui-drive twopeer-gui consume-live workbench-test console-build console-run test test-each test-each-native test-native test-sdk test-shell test-shellboot test-shellcmd test-shellpanel test-workbench test-programs test-inspect test-publish test-fetch test-bridge perfreview build build-native shell shell-test shell-help shell-once shell-build publish-build publish-serve vcs-build fetch-build go clean clean-strays ensure-bindir image help outbox-scan lint fmt check lint-native lint-perfreview fmt-native
 
 # ============================================================
 # make + podman — bare-box entry points
@@ -146,6 +146,7 @@ help:
 	@echo "    make gui-test    Avalonia headless UI tests (podman)"
 	@echo "    make lint        go vet across all modules (read-only)"
 	@echo "    make reachability  D23: every bridge export consumed, every model surfaced"
+	@echo "    make outbox-scan   SESSION START: counterpart packets dated on/after our watermark"
 	@echo "    make crossimpl-go  LIVE cross-impl: consume entity-core-go's signed root (podman)"
 	@echo "    make consume-live  LIVE public federation: walk a registry, resolve, follow (network)"
 	@echo "    make twopeer-sync  the SHARE flow, two containers, real TCP + grants (entity-shell)"
@@ -338,6 +339,18 @@ check: lint test
 # shows the NUL sitting in. A sweep that is structurally unable to see
 # the defect it is named for is worse than no sweep. The script reads
 # bytes. Host-side and instant, like `reachability`.
+# ⭐ Run this FIRST, every session. A watermark is a DATE and a packet is a
+# FILE: *nothing newer than my watermark* and *nothing I have not read* are
+# different questions, and a counterpart who sends several packets in one day
+# makes the first answer the wrong one. The prose rule (AGENTS-STANDARD) was
+# missed three times in two days by sessions that each believed they had
+# scanned — once costing us a withdrawn run spec we would have built against.
+# Host-side and instant; no podman, no network beyond the sibling checkouts.
+.PHONY: outbox-scan
+outbox-scan:
+	@echo "==> counterpart packets dated ON OR AFTER our watermark"
+	@python3 tools/outbox-scan.py
+
 .PHONY: textual
 textual:
 	@echo "==> textual sweep (no raw control bytes in tracked sources)"

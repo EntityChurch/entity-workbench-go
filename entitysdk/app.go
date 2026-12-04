@@ -143,12 +143,13 @@ type AppPeer struct {
 	// operator's summary line — therefore got "not listening" about a peer
 	// that is listening, and a ws peer was never announced on the LAN.
 	//
-	// ⚠ **This is what we ASKED for, not what was bound, and the difference
-	// is the whole remaining gap:** with a concrete port the two are the same
-	// and this is the right answer; with port 0 it is not an answer at all,
-	// so [AppPeer.ListenAddrForDiscovery] reports unknown rather than
-	// pretending. Reporting a ws listener's real bound port is core-go's to
-	// add, and it is routed.
+	// ⚠ **This is what we ASKED for, not what was bound**, and with port 0 it
+	// is not an answer at all. ✅ **No longer the gap it was:** reporting a ws
+	// listener's real bound port was routed as `W-27f-1` and built at core-go
+	// `3957f6f2` (`Peer.WebSocketAddrs`), which
+	// [AppPeer.ListenAddrForDiscovery] now prefers — so this field is only the
+	// window before the bind completes, and the "unknown" answer survives for
+	// that window alone.
 	wsListenMu   sync.Mutex
 	wsListenAddr string
 
@@ -1088,7 +1089,7 @@ func assembleAppPeer(bo *builtOptions) (*AppPeer, error) {
 			// that was listening.
 			listenAddr := ap.ListenAddrForDiscovery()
 			if listenAddr == "" {
-				return 0, nil, fmt.Errorf("mdns: peer not listening, or listening on a port it cannot read back (a ws bind on port 0)")
+				return 0, nil, fmt.Errorf("mdns: peer not listening, or its listener has not finished binding yet")
 			}
 			host, portStr, splitErr := splitHostPort(listenAddr)
 			_ = host

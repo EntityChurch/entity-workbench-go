@@ -233,19 +233,33 @@ func (a *AppPeer) setWSListenAddr(addr string) {
 // as a string, for the consumers that need a port: mDNS announcement, the
 // self-published transport profile, and the operator's summary line.
 //
-// It prefers the kernel's own read-back ([AppPeer.Addr]) and falls back to the
-// address a WebSocket bind was asked for, because core-go's `Peer.Addr()` does
-// not cover a ws listener at all.
+// It reads, in order: the kernel's TCP read-back ([AppPeer.Addr]); the
+// kernel's **ws** read-back (`Peer.WebSocketAddrs`); then the address a ws bind
+// was asked for, which is all this process knows before that bind completes.
 //
-// ⛔ **An empty return means "this peer cannot say where it is listening", and
-// callers MUST treat it as that rather than substituting a guess.** The one
-// case that reaches it is a ws bind on port 0: the kernel chose a port and
-// told nobody, so the honest answer is unknown. A caller that published the
-// requested address instead would publish `:0`, which is a bind instruction
-// and not a dial target.
+// ⭐ **The ws read-back is `W-27f-1`, built at core-go `3957f6f2`** on this
+// seat's finding that `Peer.Addr()` covers a TCP listener only, so every
+// ws-bound peer announced nothing. Preferring it is what makes **a `:0` bind
+// announceable**: the kernel chose the port, and that is the one place the
+// choice is readable. `Addr()` stays the TCP listener's, so a peer holding both
+// is not ambiguous — and this returns the TCP one first for exactly that
+// reason.
+//
+// ⛔ **An empty return still means "this peer cannot say where it is
+// listening", and callers MUST treat it as that rather than substituting a
+// guess.** What reaches it is now only the window before a bind completes: a
+// requested `:0` is a bind instruction, not a dial target, so it is never
+// published as one.
 func (a *AppPeer) ListenAddrForDiscovery() string {
 	if addr := a.peer.Addr(); addr != nil {
 		return addr.String()
+	}
+	// ⚠ **Bind order, first entry.** A peer holding several ws listeners has
+	// no one address, and discovery announces one; the first bind is the one
+	// this wrapper's own `wsListenAddr` would have reported, so preferring it
+	// changes no existing answer except by making it accurate.
+	if addrs := a.peer.WebSocketAddrs(); len(addrs) > 0 && addrs[0] != nil {
+		return addrs[0].String()
 	}
 	a.wsListenMu.Lock()
 	ws := a.wsListenAddr
@@ -254,6 +268,8 @@ func (a *AppPeer) ListenAddrForDiscovery() string {
 		return ""
 	}
 	// Port 0 is not an address. Say unknown rather than something unusable.
+	// Reached only before the listener binds — after it binds, the read-back
+	// above answers with the port the kernel actually chose.
 	if _, port, err := net.SplitHostPort(ws); err != nil || port == "0" {
 		return ""
 	}

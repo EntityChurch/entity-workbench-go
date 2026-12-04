@@ -8,6 +8,38 @@ Addressing, path qualification, what routes remotely versus locally, derived ind
 
 ---
 
+- ⛔⭐ **`Subscription.Close` used to declare an `error`, discard the unsubscribe's, and always
+  return `nil` — so every caller got the same answer whether the granter refused or the
+  subscription really ended.** This is `entitysdk`'s **public** surface, so it was a disarmed
+  instrument for anybody building on the SDK, not only for us: `workbench.FolderFollow.Stop`
+  propagates it and `shellcmd`'s `folder unfollow` renders it as *"the subscription could not be
+  cancelled at `<alias>`"* — **a note that could never fire.** ⭐ **Three surfaces, not one:** the
+  same dead channel is `sync`'s `SubscriptionCloseErr` warning (`shellcmd/sync_op.go`, rendered by
+  `cmd_sync.go` and `avalonia/bridge/`) and `unmount`'s (`mount_op.go`). **All three put it in a
+  reporting field and carry on, so none becomes fatal now that it can arrive** — checked caller by
+  caller, and no test pinned the old behaviour. It hid a grant naming `cancel` where
+  the kernel dispatches `unsubscribe` (see `CAPABILITIES-AND-GRANTS.md`), for as long as the grant
+  existed, at every seat. **Fixed 2026-11-28:** the error is captured and returned **after
+  unconditional local teardown**, so ⇒ **a non-nil return from `Close` means *the remote still
+  thinks it is subscribed*, never *this handle is still live*.** Callers that ignore it are not
+  wrong — they are choosing the local half, which is what every shutdown path wants. ⚠ **The
+  general shape:** `_, _ =` on a dispatch inside a teardown function is where a refusal goes to
+  die, because teardown is the one leg no convergence test exercises.
+- ⛔ **`types.ContentGetRequestData` is the kernel's type for `system/content:get` (EXTENSION-CONTENT
+  §6.2) and is NOT the params of a handler's `get-request` (§4.2).** The two are different
+  operations: §6.2 takes `{hashes}`, §4.2 takes **`{blob_hash, hashes}`**. We used the system type
+  for `app/files:get-request` and a conformant counterpart refused it `400 invalid_params`. ⚠ **The
+  kernel is not at fault** — its type is right for its own operation; reaching for a nearby type
+  whose fields overlap is the error. Ours is now `filesplane.GetRequestData`
+  (`workbench/filesplane/getrequest.go`), tag **`app/files/get-request`**. ⭐ **The tag is
+  unspecified by §4.2 and the spec's asymmetry is the evidence:** the schema block names only
+  `output_type: "system/content/content-response"` and the prose says *"the response reuses"* — it
+  says nothing of the kind about the input, in the one place where saying it would have been
+  natural. Routed as `W-28c-1`. **Our holder stays tolerant of the tag and of an absent
+  `blob_hash`** — strict on the field the spec states, liberal on the name it does not — and that
+  tolerance is deliberate, documented at the function, and must not be tightened without a spec
+  sentence to cite.
+
 - **⛔⭐ A FOLDER'S VERSION HISTORY IS HELD BY NOTHING — 1 OF 21 VERSIONS, MEASURED, AND BOTH
   POSSIBLE ANSWERS ARE BAD.** `perfreview/folder_scale_test.go`
   `TestFolderScale_HistoryRetention`, 2026-11-25: a folder with 21 commits reports

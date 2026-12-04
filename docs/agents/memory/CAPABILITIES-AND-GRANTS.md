@@ -8,6 +8,41 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
 
 ---
 
+- ⛔⭐ **A grant that names an operation the kernel never dispatches refuses the one it does, and it
+  fails on the TEARDOWN leg where nothing is watching.** `FolderFollowerGrants` granted
+  `system/subscription` × `subscribe, **cancel**` for as long as it existed. The extension's
+  operations are `subscribe` / **`unsubscribe`**; **`cancel` is the name of `unsubscribe`'s INPUT
+  TYPE** (`types.TypeSubscriptionCancel`), which is the whole origin of the mistake — and F-12 spells
+  the watch `subscribe`, `unsubscribe`. ⇒ every follower's cancel was `403`, so `folder unfollow`
+  left a subscription running at the granter. **Nothing here could see it:** both ends read the
+  same wrong constant, no convergence gate exercises teardown, and the surface reports a failed
+  remote cancel as a *note* (correctly — the local loop stops either way). Found by a second
+  implementation **reading our grant's text against the subscription manifest**, never by running
+  anything. ⇒ **When writing a grant, read the handler's `Manifest()` operation keys, not the type
+  names beside them**, and gate it behaviourally — `workbench/files_follower_grant_ops_test.go`
+  drives a follower that must both start and *stop* its watch. ⚠ See `TESTING-AND-SWEEPS.md`: the
+  first version of that gate passed with the defect restored, because `Subscription.Close` was
+  discarding the error.
+- ⛔ **A6-1's member model DOUBLES the authorization surface of the follower model it replaces —
+  n(n−1) policy rows for a ring against n−1 for a star.** A7-3 makes membership `pull` rung 1 under
+  the **caller's** grant, so every member is a holder to every other and authors a row per
+  counterpart: **6 rows at n=3, 90 at n=10.** The follower model's advantage — recorded in
+  `files_pull_grants_twopeer_test.go`'s own header, *"the follower makes every call, so only the
+  LEADER writes a policy entry"* — **is gone**, and the cost is nowhere in the amendment. Routed to
+  arch 2026-11-28 (`W-28b-1`, our `-28-b`). ⚠ **Do not "fix" it by having a share imply a
+  reciprocal grant**: that lets one peer's act author authority in another peer's name, which is
+  the shape A7-2 exists to forbid.
+- ⭐ **The first missing row's observable is GOOD, and both kernels agree on it — so key a harness
+  on the inner code.** A member pair with only one policy row fails the reverse pull with
+  **`502 remote_fetch_failed`** carrying **`403 capability_denied`, *"insufficient capability for
+  handler scope"*** inside it. Prompt, with a reason — **not** the ~9 s `Unreachable` establish
+  ladder a counterpart spent a session chasing. The `502` envelope is `revision:pull`'s, at eight
+  sites in `../entity-core-go/ext/revision/pull.go`, **and core-rust does exactly the same**
+  (`extensions/revision/src/lib.rs`; the sibling's own SDK test records *"502 remote_fetch_failed
+  (inner 403)"*). ⚠ **Considered routing the envelope to core-go as a diagnosability note and
+  dropped it**: the two kernels agree, so there is nothing to reconcile and a packet would have
+  been a preference dressed as a defect. If it is ever raised it belongs at arch.
+
 - **⛔ `system/capability` WAS NEVER REGISTERED BY THIS SDK, SO `revoke` ANSWERED 404 ON EVERY
   PEER WE HAVE EVER BUILT** — including every shipped binary, from the SDK's first commit until
   2026-11-23 (`717c3b1`). `[source]` `entitysdk/app.go` (the wiring, now there),

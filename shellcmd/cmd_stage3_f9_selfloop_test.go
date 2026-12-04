@@ -52,6 +52,18 @@ import (
 // at a small constant (~5: 1 file + 1 blob + 1 chunk + a few system
 // entries). Under runaway loop, growth scales with elapsed time.
 //
+// ⚠ **Second documented limitation, measured 2026-11-28: this gate witnesses
+// ONE of the two fix sites it names.** With
+// `workbench/blob_resolve.go`'s `already_current` short-circuit disarmed
+// (`if false &&`), both this test and `TestStage3_F9_BisectDualWatch` stay
+// green and the plateau does not move — the kernel's
+// `reverseTracker.markWritten` suppresses the loop on its own in this
+// topology. So a regression in the workbench half would not be caught here,
+// and the comfort these tests give about fix site 2 is unearned. AP142's
+// class (*a check whose green is compatible with the thing it watches for*),
+// and the missing arm is a topology where the kernel's suppression cannot
+// apply — not a tighter threshold on this one.
+//
 // **Documented limitation:** self-subscription on the SAME peer-id
 // might not fire delivery if the subscription engine treats
 // local-peer-id specially. If the entity-count stays flat with no
@@ -139,19 +151,54 @@ func TestStage3_F9_SelfLoop_SinglePeer(t *testing.T) {
 	finalEntities := alice.EntityCount() - preWriteEntities
 	finalBindings := len(listPrefix(alice, sourcePrefix)) - preWriteBindings
 
+	// ⭐ **The verdict is on the SHAPE, not on a bare count** — rewritten
+	// 2026-11-28, and the reason is that the count version failed on data that
+	// showed the thing it was looking for was absent.
+	//
+	// ⛔ **What happened:** under load (this suite running concurrently with
+	// `shellboot`) the plateau came in at **11 entities, and at 12 on the
+	// commit before**, against a threshold of `<= 10` — so the gate printed
+	// *"RUNAWAY LOOP. F9 has regressed"* about samples that were **flat from
+	// 2s to 4.5s**. Bisected across the session boundary, identical both
+	// sides: the threshold was load-sensitive, the suppression was not.
+	//
+	// **A runaway loop is defined by growth that does not stop** — the
+	// unsuppressed version of this produced ~2,200 entities in the same 5s
+	// window and was still climbing. That is what the window is sampled for,
+	// and reading only its last value threw the whole series away. ⇒ it is a
+	// regression if the count is **still climbing at the end of the window**,
+	// or if it clears a ceiling so far above the healthy plateau that no
+	// amount of scheduling noise explains it.
+	//
+	// ⚠ **The plateau is still reported when it drifts**, because 4 → 12 is
+	// real and worth seeing; what it is not is evidence of a loop.
+	const runawayCeiling = 200 // 50x the healthy plateau, 10x below the broken one
+	tailGrowth := 0
+	if n := len(samples); n >= 4 {
+		tailGrowth = samples[n-1].entities - samples[n-4].entities
+	}
+
 	switch {
 	case finalEntities == 0:
 		t.Logf("VERDICT: no entity growth — self-subscription via local-peer-id likely doesn't fire delivery. Need two-peer hub-and-spoke variant to repro the original F9.")
-	case finalEntities <= 10:
-		t.Logf("VERDICT: bounded growth (%d entities, %d bindings) — F9 LOOP SUPPRESSION WORKING.", finalEntities, finalBindings)
-		t.Logf("  F9 fix sites (closed):")
-		t.Logf("    1. ext/localfiles/operations.go::handleWrite — calls reverseTracker.markWritten before disk write (core-go 8ad52bc)")
-		t.Logf("    2. workbench/blob_resolve.go::Handle — idempotency short-circuit when local tree already has the same blob hash at target path")
-		t.Logf("  Without either fix, this test produced ~2200 entities / 5s; with both, bounded at ~4.")
-	default:
-		t.Logf("VERDICT: %d entities, %d bindings from ONE user write — RUNAWAY LOOP. F9 has regressed.", finalEntities, finalBindings)
+	case tailGrowth > 0 || finalEntities > runawayCeiling:
+		t.Logf("VERDICT: %d entities, %d bindings from ONE user write, and STILL GROWING (+%d over the last 1.5s) — RUNAWAY LOOP. F9 has regressed.",
+			finalEntities, finalBindings, tailGrowth)
 		t.Logf("Check: (1) ext/localfiles/operations.go::handleWrite still calls reverseTracker.markWritten")
 		t.Logf("       (2) workbench/blob_resolve.go::Handle still has the tryGetLocalFileBlobHash idempotency check")
-		t.Errorf("F9 regression: expected bounded growth, got %d entities", finalEntities)
+		t.Errorf("F9 regression: growth did not stop inside the window (+%d over the last 1.5s, %d total)",
+			tailGrowth, finalEntities)
+	default:
+		t.Logf("VERDICT: bounded growth (%d entities, %d bindings, +0 over the last 1.5s) — F9 LOOP SUPPRESSION WORKING.",
+			finalEntities, finalBindings)
+		t.Logf("  F9 fix sites (closed):")
+		t.Logf("    1. ext/localfiles/operations.go::handleWrite — calls reverseTracker.markWritten before disk write")
+		t.Logf("    2. workbench/blob_resolve.go::Handle — idempotency short-circuit when local tree already has the same blob hash at target path")
+		t.Logf("  Without either fix, this test produced ~2200 entities / 5s AND WAS STILL CLIMBING; with both, it plateaus.")
+		if finalEntities > 10 {
+			t.Logf("  ⚠ the plateau is %d, above the ~4 recorded when both fixes landed. Bounded, so not a loop — "+
+				"but if it keeps drifting upward across sessions, something is doing more work per write than it was.",
+				finalEntities)
+		}
 	}
 }

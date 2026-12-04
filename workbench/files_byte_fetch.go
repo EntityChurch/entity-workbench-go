@@ -587,7 +587,7 @@ func fetchFolderFileClosure(
 	// careful reading. [TestNoContentStoreGetDecidesPresence] is that check.
 	if !cs.Has(blobHash) {
 		placed, _, included, answer, err := folderGetRequest(
-			ctx, ap, cs, holderURI, remotePath, []hash.Hash{blobHash})
+			ctx, ap, cs, holderURI, remotePath, blobHash, []hash.Hash{blobHash})
 		rounds++
 		if err != nil {
 			return rounds, err
@@ -632,7 +632,7 @@ func fetchFolderFileClosure(
 				len(missingChunks(cs, blob.Chunks)), blobHash, rounds)
 		}
 		want := missingChunks(cs, blob.Chunks)
-		placed, answered, _, answer, err := folderGetRequest(ctx, ap, cs, holderURI, remotePath, want)
+		placed, answered, _, answer, err := folderGetRequest(ctx, ap, cs, holderURI, remotePath, blobHash, want)
 		rounds++
 		if err != nil {
 			return rounds, err
@@ -694,9 +694,19 @@ func folderGetRequest(
 	ap *entitysdk.AppPeer,
 	cs store.ContentStore,
 	holderURI, remotePath string,
+	blobHash hash.Hash,
 	want []hash.Hash,
 ) (placed, answered int, included map[hash.Hash]entity.Entity, answer types.ContentGetResponseData, err error) {
-	paramEnt, err := types.ContentGetRequestData{Hashes: want}.ToEntity()
+	// ⛔ **`blob_hash` is A5-1's, and leaving it out cost the first
+	// cross-implementation folder run its byte leg in one direction.** We
+	// sent `types.ContentGetRequestData{Hashes}` — the kernel's type for
+	// `system/content:get`, EXTENSION-CONTENT §6.2 — for a §4.2 *handler*
+	// operation whose input is `{blob_hash, hashes}`. A conformant holder
+	// refuses that with `400 invalid_params`, and browser-rust's did, twice,
+	// while every go↔go gate stayed green because our own holder derives its
+	// admission set from the bound record and never read the params' type.
+	// See [filesplane.GetRequestData].
+	paramEnt, err := filesplane.GetRequestData{BlobHash: blobHash, Hashes: want}.ToEntity()
 	if err != nil {
 		return 0, 0, nil, answer, fmt.Errorf("encode %s params: %w", FilesGetRequestOp, err)
 	}

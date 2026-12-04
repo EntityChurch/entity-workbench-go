@@ -8,6 +8,42 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
 
 ---
 
+- ⛔⭐ **RUN THE MUTATION CHECK — a gate for a silent failure is itself the most likely thing to be
+  silently broken, and on 2026-11-28 the gate we wrote for one was.** `entity-browser-rust` found
+  `FolderFollowerGrants` granting `system/subscription` × `subscribe, **cancel**` where the
+  extension dispatches `subscribe` / **`unsubscribe`** (`cancel` is the *input type*'s name). We
+  fixed the word and wrote a behavioural gate — a real follower holding only that grant must be
+  able to **stop** its watch — and **it passed with the defect restored.** The cause was one layer
+  below: `entitysdk`'s `Subscription.Close` declared an `error`, **discarded the unsubscribe's, and
+  always returned `nil`**, so `FolderFollow.Stop` could not report a refused cancel and
+  `cmdFolderUnfollow`'s *"the subscription could not be cancelled at `<alias>`"* note **could never
+  fire**. ⇒ our `folder unfollow` had never cancelled a subscription at a granter, at any seat,
+  and every surface said it was fine. ⭐ **The instrument was disarmed one layer below the thing it
+  was pointed at**, which is why writing the gate was not enough and restoring the defect was.
+  `workbench/files_follower_grant_ops_test.go` now goes green with `unsubscribe` and red with
+  `cancel`, carrying the `403`. **Same family as AP145 and as the tripwire that could not fire
+  (11-27 (a)): the question is never *did I write a check* but *have I watched it fail*.**
+- ⛔⭐ **A shape both ends of a road agree on is a shape neither end checks, and no convergence test
+  can find it.** We sent `system/content/get-request` — the kernel's type for `system/content:get`,
+  EXTENSION-CONTENT §6.2 — as the params of `app/files:get-request`, which is §4.2's *handler*
+  operation taking `{blob_hash, hashes}`. **Every gate stayed green for as long as the defect
+  existed**, for three independent reasons: our own holder derives its admission set from the bound
+  record and never reads the params' type, so the field was unused and the tag unchecked; every
+  test asserted that *the bytes arrived*, which they did; and both halves of the road are one code
+  base. It was found the first time a second implementation asked us
+  (`400 invalid_params: expected app/files/get-request, got system/content/get-request`). ⇒ **For
+  any shape another implementation reads, assert on WHAT YOU PUT ON THE WIRE, not on the outcome.**
+  `workbench/files_get_request_params_test.go` wraps the real holder in a recorder and checks the
+  params' type tag and that `blob_hash` is the record's `content`. Compare `B-14`'s derive-to-meet
+  measurement, which is the same discipline: check the comparand against the *other* seat's value,
+  never against your own.
+- ⚠ **Do not edit the tree while a sweep runs — the container bind-mounts it live, so the result is
+  not a measurement of any single tree state.** Done accidentally on 2026-11-28: `make test-each`
+  was started and then three test files were added under it, so whichever package compiled after
+  the edit saw a different tree from the ones before. **It is not the podman collider** (that is a
+  second `:Z` mount revoking the first, and its tell is a suite failing in 0s) — this one produces
+  a plausible, quotable, meaningless table. ⇒ **Freeze the tree, then sweep, and quote only the run
+  that started after the last edit.**
 - ⛔⭐ **`W-25c-4` WAS OURS, AND THE FOUR ENTRIES BELOW ARE SUPERSEDED — SOLVED 2026-11-27 BY THE
   CAPTURE THEY ASKED FOR.** Read this one; the rest are kept because the way they were wrong is the
   lesson.
@@ -612,6 +648,16 @@ which are kernel trace, so a 6-minute run produces no usable information and has
 `make test-each` writes `.test-logs/<suite>.log` for exactly this reason — **prefer it**, or
 `grep -E '^--- FAIL|^ok|^FAIL'` rather than `tail`.
 
+⛔ **Repeated 2026-11-28, and the repeat has a cause worth naming: a BACKGROUND run's pipeline is
+written minutes before anybody reads it.** A four-package run was launched with `| tail -25`, came
+back `FAIL entity-workbench-go/shellcmd` — and the 25 lines kept were kernel trace, so **which test
+failed is simply not recoverable** and the suite had to be re-run (it passed alone, 286 s). When the
+command is in the foreground the cost of `tail` is obvious because you are watching it; when it is
+backgrounded, the decision and the consequence are separated by the whole rest of the session. ⇒
+**Redirect a background run to a FILE and grep the file** (`> /tmp/<suite>.log 2>&1`, then
+`grep -E '^--- FAIL|^ok|^FAIL'`); never pipe one through `tail`. The output you did not keep is the
+only evidence that run will ever produce.
+
 ## ⛔ A gate's witness must be the state it is waiting FOR — AP142, 2026-11-27
 
 **`TestFilesGetResponseMirrorsKernelShape` was green on the day it existed to fail.** It guarded
@@ -699,3 +745,69 @@ discarded unquoted for exactly this reason.
 **This is the same coupling that bit us from a NEIGHBOUR's tree on 11-25** (`AP138`'s second half:
 22 of 23 reds met core-go's uncommitted branch). Self-inflicted is the easier version — it has one
 owner.
+
+## ⭐ Gate a SIBLING's fix at your own seat — the `replace` directive makes their regression yours, with no commit of yours (2026-11-28)
+
+Every `go.mod` here resolves `entity-core-go` through a `replace` to the sibling working tree. So a
+kernel fix arrives in our build **the moment they commit it**, and so does its regression — in a
+tree whose `git log` shows nothing. A packet saying *we fixed it* is their claim about their gate,
+and their gate cannot assert anything about our road.
+
+**2026-11-28, both halves in one day.** We routed `findRootMapping`'s prefix-form defect (a mount
+registered relatively was unreachable from a top-level dispatch, `404 no_root_mapping` naming a path
+plainly under it); core-go fixed it within hours, and their fix was **two-sided** —
+`resolveFSPath` trimmed the prefix the same way, so an *absolutely* registered mount was broken from
+the reverse-write road, which is the half this seat never saw. We added
+`TestARelativeRootPrefixIsReachableFromADispatchedWrite` rather than updating a comment, and it is
+green. ⇒ **When a sibling fixes something you routed, the adoption is a gate on YOUR road, not a
+status edit.** Cheap test, and it is the only thing that converts *they said so* into *we measured
+it* — the standard `[ADR-0012]` applies to our own claims too.
+
+## ⚠ An adopted fix INVERTS the gate that pinned the degradation — rewrite it, keep its history, do not delete it (2026-11-28)
+
+`TestBringUpListener_WebSocketEphemeralDoesNotPublishAPortItCannotRead` existed to pin *honesty, not
+success*: a ws listener's ephemeral port could not be read back (core-go's `Peer.Addr()` covers the
+TCP listener only), so the requirement was to publish **no** profile and say why, rather than
+advertise `ws://host:0/ws` to a counterpart mid-run. `W-27f-1` was routed, core-go built
+`Peer.WebSocketAddrs`, and adopting it made that arm fail **on exactly the two lines that encoded
+the degradation** — `PortUnknown` true, and a summary saying *cannot read back*.
+
+- **That red is the gate working.** It is the signal that the condition it was written for is gone,
+  and the cheapest confirmation that the adoption actually reached the consumers.
+- **Rename and invert it in place** (`…EphemeralPublishesThePortTheKernelChose`), and keep the
+  history in the header: the next reader needs to know the assertion once pointed the other way, or
+  the inversion looks like someone weakening a test.
+- ⚠ **Do not delete the degraded path** — `ListenAddrForDiscovery`'s empty return still governs the
+  window before a bind completes. What changed is which road reaches it.
+
+## ⛔⭐ A COUNT THRESHOLD IS NOT A LOOP DETECTOR — judge the shape, and the series was already being sampled (2026-11-28)
+
+`TestStage3_F9_SelfLoop_SinglePeer` samples entity growth every 500 ms for 5 s after one user write,
+and then threw the series away: the verdict read the **last value** against `finalEntities <= 10`.
+Under load (this suite running concurrently with `shellboot`) the plateau came in at **11**, and at
+**12** on the commit before — so the gate printed *"RUNAWAY LOOP. F9 has regressed"* about samples
+that were **flat from 2 s to 4.5 s**.
+
+- **Bisected across the session boundary, identical both sides**, which is the only reason it was not
+  attributed to that session's diff: the threshold is load-sensitive, the suppression is not. ⇒ never
+  label a red pre-existing without this, and never label one *yours* without it either.
+- ⭐ **A runaway loop is defined by growth that does not stop.** The unsuppressed version of this
+  produced ~2,200 entities in the same window **and was still climbing**. The rule is now *still
+  climbing at the end of the window* (last sample minus the one 1.5 s earlier) **or** a ceiling 50×
+  above the healthy plateau — and the plateau is still reported when it drifts, because 4 → 12 is
+  worth seeing even though it is not a loop.
+- **The general form:** when a check already samples a series, a threshold on one point of it is
+  strictly weaker than the shape, and it fails in the direction that wastes a session. Same lesson
+  the folder throughput probe landed on the same day from the other end — *the quarters are the
+  instrument, not the average.*
+
+## ⚠ A gate that names two fix sites may witness only one — and this one does (2026-11-28)
+
+Both F9 tests name their two fix sites in the passing output: the kernel's
+`reverseTracker.markWritten` and `workbench/blob_resolve.go`'s `already_current` short-circuit.
+**Disarm the workbench half (`if false &&`) and both tests stay green with the plateau unmoved** —
+the kernel suppresses the loop on its own in this topology, so a regression in our half is
+unwitnessed and the comfort the output gives about site 2 is unearned. AP142's class. **The missing
+arm is a topology where the kernel's suppression cannot apply, not a tighter threshold on this one**
+— and the cheap check that found it is the one worth repeating: *disarm each named fix site in turn
+and see whether the gate notices.*

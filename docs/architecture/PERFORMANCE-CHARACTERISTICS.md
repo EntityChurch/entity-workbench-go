@@ -291,6 +291,60 @@ Routed to core-go as `W-25c-1`. **Deleting every file does not shrink
 anything** either — measured: DB 408 KiB → 408 KiB, entities 479 → **492**,
 because a delete is a version too.
 
+## 2.13 A rate rather than a cost, and many folders at once
+
+`workbench/files_folder_scale_probe_test.go`, 2026-11-28. **An in-process store,
+which is the difference from §2.12** — that one is `perfreview` on SQLite and is
+the figure to quote for a real deployment. These two run in the ordinary sweep,
+and they answer two questions §2.12 does not ask.
+
+**Throughput, measured as a rate, in quarters of one burst.** 400 small files
+into one folder through `WriteFilesFile`:
+
+| quarter | files | rate |
+|---|---|---|
+| 1 | 0–99 | 5,773 files/s |
+| 2 | 100–199 | 6,339 files/s |
+| 3 | 200–299 | 6,279 files/s |
+| 4 | 300–399 | 6,347 files/s |
+
+**≈6,175 files/s sustained, and the rate does not decay inside the run** — the
+first quarter is the slowest, which is warm-up, not accumulation. ⭐ **Why the
+quarters and not one average:** a rate that falls from the first quarter to the
+last is the accumulation shape, visible at 400 files instead of at whatever size
+a person happens to hit it. The gate is on that ratio, loosely (4×), not on the
+figure.
+
+**Many folders on one peer**, which every earlier folder measurement here held
+at one: 60 folders × 3 files.
+
+| | |
+|---|---|
+| build | 541 µs/folder |
+| `ListFilesFolders` over 61 folders | 428 µs |
+| reading **one** folder, the first created | 66 µs |
+| reading **one** folder, the sixtieth | 33 µs |
+
+**Reading one folder does not cost more because sixty exist.** Gated at 8×, for
+the same reason the per-file factor is loose.
+
+**Also newly gated, and it is a bound rather than a rate:** a relatively
+registered root mapping now resolves from a top-level dispatched write
+(core-go's canonical-absolute-form fix to `findRootMapping` and `resolveFSPath`),
+so the folder → disk road works on a mount our own
+`mount` verb created. §2.12's companion road, `files_folder_disk.go`, had
+required a peer-qualified prefix.
+
+⚠ **What none of this measures, stated because the shape of the answer matters
+more than the numbers:** no second peer, no duration, no memory / goroutine /
+subscription / store-size accounting over time, and no many-members case. **The
+per-operation bounds are evidence; the long-run behaviour is still an
+expectation.** The instrument that would change that is the accumulation smoke
+test (arch `A-28h-5`): two peers, sustained edits on both sides, four numbers
+sampled *over* the run, reported as a shape over time rather than as one figure.
+It is planned, not built, and until it runs no sentence here should be read as
+covering accumulation.
+
 ## 3. Proven capabilities (end-to-end, test-cited)
 
 Beyond raw speed, these are behaviors the workbench has demonstrated **working**

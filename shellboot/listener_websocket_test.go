@@ -90,15 +90,25 @@ func TestBringUpListener_WebSocketConcretePortIsDialable(t *testing.T) {
 	}
 }
 
-// TestBringUpListener_WebSocketEphemeralDoesNotPublishAPortItCannotRead is the
-// arm that was red.
+// TestBringUpListener_WebSocketEphemeralPublishesThePortTheKernelChose is the
+// arm that was red, then honest-degraded, and is now the fix.
 //
-// ⭐ **The assertion is honesty, not success.** We cannot know the port — that
-// is core-go's gap and it is routed. What we must not do is publish
-// `ws://host:0/ws` as a dialable profile and report no error, because the
-// failure then surfaces at whoever tries to dial us, which is the other
-// implementation in the middle of a joint run.
-func TestBringUpListener_WebSocketEphemeralDoesNotPublishAPortItCannotRead(t *testing.T) {
+// ⭐ **The history is the point, so it is kept.** This arm first pinned
+// *honesty, not success*: we could not read an ephemeral ws port back, so the
+// requirement was to publish nothing and say why rather than advertise
+// `ws://host:0/ws` to the implementation in the middle of a joint run. The
+// read-back was core-go's to add, was routed as `W-27f-1`, and **was built at
+// core-go `3957f6f2`** (`Peer.WebSocketAddrs`) and adopted here in
+// `AppPeer.ListenAddrForDiscovery`.
+//
+// ⚠ **The assertion therefore INVERTS, and that is what adopting a fix looks
+// like**: `PortUnknown` must now be false and the profile must name the port
+// the kernel chose. Witnessed: with the adoption in place and this arm still
+// asserting the degraded shape, it failed on `PortUnknown is false` and on a
+// `Summary()` that no longer says *cannot read back* — the gate reporting that
+// the gap closed. The degraded path is not deleted, it is now unreachable on
+// this road, and `ListenAddrForDiscovery`'s empty return still governs it.
+func TestBringUpListener_WebSocketEphemeralPublishesThePortTheKernelChose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	t.Setenv("HOME", t.TempDir())
@@ -124,23 +134,37 @@ func TestBringUpListener_WebSocketEphemeralDoesNotPublishAPortItCannotRead(t *te
 
 	if strings.Contains(li.AdvertisedURL, ":0/") || strings.HasSuffix(li.AdvertisedURL, ":0") {
 		t.Errorf("published %q as this peer's dial URL. Port 0 is not an address: a peer that "+
-			"reads this profile dials nothing, and we reported no error. Either read the bound "+
-			"port back or decline to publish and say why.", li.AdvertisedURL)
+			"reads this profile dials nothing, and we reported no error.", li.AdvertisedURL)
 	}
-	if li.AdvertisedURL == "" && li.AdvertiseErr == nil {
-		t.Error("no profile published and no reason given — an operator asking " +
-			"\"why can nobody reach me?\" is answered by the error fields and by nothing else")
+	if li.AdvertisedURL == "" {
+		t.Errorf("an ephemeral ws bind published NO profile (AdvertiseErr=%v). The port is "+
+			"readable now (Peer.WebSocketAddrs, W-27f-1), so declining to publish is no "+
+			"longer the honest answer — it is a peer nothing can reconnect to by peer-id",
+			li.AdvertiseErr)
 	}
 
-	// The operator-facing line must not present a port that was never bound
-	// as an ordinary successful bind.
-	if !li.PortUnknown {
-		t.Error("PortUnknown is false on a ws bind whose port cannot be read back — " +
-			"BoundAddr then reads as though port 0 were bound")
+	// ⭐ The inverted assertions: the port is knowable, so it must be known.
+	if li.PortUnknown {
+		t.Error("PortUnknown is true on an ephemeral ws bind. The kernel reports the port it " +
+			"chose (Peer.WebSocketAddrs); reporting it as unknown is now a lie in the other " +
+			"direction, and the operator's line says 'cannot read back' about a port we can")
 	}
-	if s := li.Summary(); !strings.Contains(s, "cannot read back") {
-		t.Errorf("Summary() = %q — it reports port 0 as though it were bound, and an operator "+
-			"who takes it at face value hands out an address nothing can dial", s)
+	if _, port, perr := net.SplitHostPort(li.BoundAddr); perr != nil || port == "0" || port == "" {
+		t.Errorf("BoundAddr = %q on an ephemeral ws bind, want the port the kernel chose "+
+			"(SplitHostPort err=%v)", li.BoundAddr, perr)
+	}
+	if s := li.Summary(); strings.Contains(s, "cannot read back") {
+		t.Errorf("Summary() = %q — it still tells the operator the port is unreadable", s)
+	}
+
+	// ⚠ **And mDNS, which is the consumer that reported "peer not listening"
+	// about a peer that was listening.** It resolves its port through the same
+	// accessor, so it is fixed by the same adoption — and it is asserted here
+	// because nothing else in the suite would notice it regressing. An
+	// environment with no multicast is a skip, not a failure.
+	if li.AnnounceErr != nil && strings.Contains(li.AnnounceErr.Error(), "not listening") {
+		t.Errorf("Announce reported %v about a ws peer bound on %s — the mDNS resolver is not "+
+			"reading the ws port back", li.AnnounceErr, li.BoundAddr)
 	}
 }
 

@@ -8,6 +8,30 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
 
 ---
 
+- ⛔⭐ **A watermark is a DATE and a packet is a FILE, and the gap between those two sentences has
+  now cost three near-misses in two days — so it is a script, not a rule.** `AGENTS-STANDARD`
+  states it (*"`on or after`, and enumerate that day's files one by one"*), and it was missed anyway
+  by three consecutive sessions that each believed they had scanned. 2026-11-27: arch's outbox held
+  **seven** more than our line recorded. 2026-11-28: `entity-browser-rust` held **four** for our
+  **one** — two of them addressed to us, **and one of those withdrew the run spec the other had
+  sent us**, so trusting the date would have spent a session building a chain its author had
+  retracted; the same pass found arch **five** behind and `entity-core-go` **two**. ⇒
+  **`tools/outbox-scan.py`, run at session start.** It reads each tracker's watermark, globs **both**
+  outbox homes in the counterpart's tree, lists every packet dated **on or after** it and flags the
+  ones naming us. It exits non-zero only for the states that *read as clean and are not*: an
+  unparseable watermark, an unreachable tree, a counterpart with neither outbox home. ⭐ **It paid on
+  its first run**, surfacing a packet that had landed mid-session reporting two defects at our seat
+  — one we would not have looked for again. ⚠ **It cannot say what you have READ**, only what
+  exists; reconciling against the tracker is still the session's job. *The reason a prose rule kept
+  failing is that it asks you to remember to be suspicious at exactly the moment everything looks
+  finished.*
+- ⚠ **An ask id keyed to `<date>-<letter>` collides across repos the same way a packet id does, and
+  the rule does not currently say so.** On 2026-11-28 `entity-browser-rust` minted `W-28b-1`/`-2`/
+  `-3` as asks **to us** while we minted `W-28b-1` as an ask **to arch** — both repos produced a
+  `-28-b` in the same hours. Neither is wrong and **neither is renumbered** (ids are stable). ⇒
+  **Cite an ask by the tracker it lives in, or by the full packet stem.** The packet-id rule
+  (*"`<date>-<letter>` is unique to one repository on one day, which is not unique"*) generalizes to
+  ask ids, and the only cheap fix is the citation habit, not a numbering scheme.
 - **The outbox scan answers *what have they sent me?*, which is NOT *what are they building?* — and
   for a counterpart you share a gate with, the second question is the one that matters.** The
   watermark protocol (`AGENTS-STANDARD`) is keyed to `docs/outbox/`, and it works: on 2026-11-27
@@ -291,3 +315,29 @@ one — name the recurring cycle first, then let each step own one lever of it.
   docs, not from our status docs or packets. So a package doc that says *"declared, NOT
   implemented"* is doing cross-repo work, and a stale one misinforms a seat that has no other
   way to check. **When a gap closes, the package doc that declared it is part of the fix.**
+
+- ⭐ **A counterpart's OUTBOX answers what they have told you; their TIP answers what they have
+  done — and on a joint increment the second question is the urgent one.** 2026-11-28: the item at
+  the top of our own recommended order was *watch for browser-rust's re-run of
+  `crossimpl-wb-folder-dial-in`, because our fix is a hypothesis about their run until they run it.*
+  Their outbox held nothing new addressed to us. **Their tip held the answer**: a commit that
+  afternoon makes the gate require both spellings — the short alias and the full peer-id — and
+  records it green at the tip which carried our fix, along with three more things that touch us
+  (the manual versions step removed from the
+  chain gate and replaced by an assertion that *our* verb turned them on; A12-1/A12-2 gated; a soak
+  phase added). **No packet announced any of it**, and none was owed: a seat mid-increment commits
+  far more often than it routes.
+  ⇒ **When something of yours is pending a counterpart's measurement, read their tip for that
+  subject by name — do not wait for a packet.** `git log --oneline --since` plus a grep for your own
+  gate's name costs one command, and it is the difference between *our fix works* and *our fix is
+  believed to work*. ⚠ It does **not** replace the outbox scan: the scan answers *what am I owed*,
+  which their commits never state.
+
+- **A finding you held out of a counterpart's release window can be fixed before you send it, and
+  *withdrawn* must not be allowed to read as *forgotten*.** Our `findRootMapping` prefix-form
+  finding was deliberately held (their freeze; it did not block us; they were `cc` on the arch
+  packet that carried it). The operator then lifted the hold at arch's side and core-go fixed it the
+  same day — **so the right act was to close the row as landed, not to send the ask.** The tracker
+  says *it landed, not that we changed our minds*, because the two are indistinguishable from the
+  other side a month later. ⇒ **And there is one thing to send instead of the ask**: the fix
+  **measured at our seat**, which their own gate cannot claim.

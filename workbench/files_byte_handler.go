@@ -184,18 +184,69 @@ func FilesGetRequest(ctx context.Context, req *handler.Request) (*handler.Respon
 			"no "+filesplane.FileType+" is bound at "+path)
 	}
 
-	var getReq types.ContentGetRequestData
-	if len(req.Params.Data) > 0 {
-		if err := ecf.Decode(req.Params.Data, &getReq); err != nil {
-			return handler.NewErrorResponse(400, "invalid_params",
-				"could not decode "+FilesGetRequestOp+" params")
-		}
+	// ⭐ **FILES A12-1 (2026-11-28), and it is the sentence this host was
+	// waiting for.** The input type was unspecified: §4.2 gives the fields and
+	// no name, both hosts had to guess, and [filesplane.GetRequestType]'s own
+	// comment ended *"do not add a tag check here without a spec sentence to
+	// cite."* Arch has now decided it — the type is `app/files/get-request`,
+	// `blob_hash` is **required**, and *"a handler refuses an input of any
+	// other type, or one without `blob_hash`, with 400 invalid_params"* — with
+	// the argument we routed: `system/content/get-request` is already a type
+	// with the schema `{hashes}` (CONTENT §6.2), and a type is one schema, so
+	// that name cannot also carry `blob_hash`.
+	//
+	// ⚠ **This is a refusal we could not have added a day earlier and must not
+	// have added looser.** Until 2026-11-28 *we* sent the system type with no
+	// `blob_hash`, so this check would have refused our own byte leg; the fix
+	// that made us send A5-1's shape is what makes the check safe. It is
+	// ordered after the §6.8 and `not_found` steps so a caller who may not read
+	// the path still learns only `403` — a params refusal is about the caller's
+	// own request, and answering it first would let a malformed request
+	// distinguish *bound* from *not bound* at a path they cannot read.
+	if req.Params.Type != filesplane.GetRequestType {
+		return handler.NewErrorResponse(400, "invalid_params",
+			"expected "+filesplane.GetRequestType+", got "+req.Params.Type)
+	}
+	getReq, declaredBlob, err := filesplane.GetRequestDataFromParams(req.Params.Data)
+	if err != nil {
+		return handler.NewErrorResponse(400, "invalid_params",
+			"could not decode "+FilesGetRequestOp+" params")
+	}
+	if !declaredBlob {
+		return handler.NewErrorResponse(400, "invalid_params",
+			"blob_hash is required (FILES A12-1): it is the hash the caller believes this "+
+				"file's record binds, and a request without it cannot be cross-checked "+
+				"against the record")
 	}
 	if len(getReq.Hashes) == 0 {
 		return handler.NewErrorResponse(400, "invalid_params", "hashes list is required")
 	}
 
 	admissible, closureOrder := admissibleForRecord(hctx, rec)
+
+	// ⭐ **A5-1 step 2's FIRST clause, which we used to meet only by
+	// accident:** *"The record's `content` is not `blob_hash` … that hash is
+	// inadmissible, and it is answered exactly as a hash not held."*
+	//
+	// `admissibleForRecord` already derives blob and chunks from the bound
+	// record, so a caller naming someone else's blob never widened what we
+	// serve — the admission set has always been right. What was missing is
+	// the *answer to the caller*: a reader asking about a version of the file
+	// we have moved past got the same `missing` as one asking for nonsense,
+	// with no way to tell those apart. Emptying the admissible set when the
+	// declared blob is not this record's makes the whole request answer as
+	// not-held, which is what the step says, and keeps `missing` from
+	// becoming an oracle (core `-L` L2: never a `409`, never a `400`).
+	//
+	// ⚠ **This used to run only when a `blob_hash` was supplied**, because we
+	// ourselves omitted it until 2026-11-28. A12-1 makes the field required and
+	// the step above refuses its absence, so `declaredBlob` is true here by
+	// construction; it is still read rather than dropped, because the
+	// cross-check being conditional on the field's presence is the shape A5-1
+	// states and the pair should fail together if either moves.
+	if declaredBlob && getReq.BlobHash != rec.Content {
+		admissible, closureOrder = nil, nil
+	}
 
 	// Non-nil so ECF encodes empty arrays rather than null — the V7 §3.3
 	// array-shape contract, and the same choice the kernel's content handler

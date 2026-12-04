@@ -71,6 +71,13 @@ a `dev` SHA in a published file **resolves to nothing for the reader it is addre
 every citation we have is in that state, across `docs/architecture/` and `docs/agents/memory/`,
 both of which are declared `publishes = true`.
 
+⚠ **Re-measured 2026-11-28: it is now 221 of 225, and `docs/STATUS.md` alone carries 137** (133
+unreachable, 4 resolving in no repo searched). The entry's number was right when written; the
+direction of travel is the point — the corpus grows every session that records a finding against a
+`dev` tip, which is every session. ⇒ **Nothing here is a new finding, and this line exists so the
+next reader does not spend a measurement establishing that the count moved.** The disposition below
+is still the operator's and is still unmade.
+
 **What this is and is not.** It is not a gate failure: `pins` exits 0 in reader mode and nothing
 runs it with `--gate`. It is not new, either — the two newest additions to
 `docs/agents/memory/SDK-AND-STORE.md` are 1 of the 189, and the pattern predates them by months.

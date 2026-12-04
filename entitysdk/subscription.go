@@ -527,17 +527,51 @@ func (s *Subscription) Close() error {
 	// hctx.AuthorHash, which matches because the SDK dispatches as
 	// the local peer identity. For cross-peer subscriptions the
 	// unsubscribe targets the remote subscription handler.
+	// ⛔⭐ **The unsubscribe's error is CAPTURED and returned, and it used to
+	// be discarded — which disarmed the only instrument that could see a
+	// refused cancel.**
+	//
+	// This function has always declared `error` and always returned `nil`.
+	// Both results of the dispatch below were `_`, so *the granter refused
+	// us* and *the subscription is gone* were the same answer to every
+	// caller — including `workbench.FolderFollow.Stop`, whose error
+	// `shellcmd.cmdFolderUnfollow` renders as *"the subscription could not be
+	// cancelled at <alias>"*. **That note could never fire**, so it read as a
+	// safety net and was dead code for the authorization case.
+	//
+	// What it hid, found 2026-11-28 by `entity-browser-rust` reading our
+	// grant's text against the subscription manifest: `FolderFollowerGrants`
+	// named the operations `subscribe, cancel`, where the kernel dispatches
+	// `subscribe` and **`unsubscribe`** (`cancel` is the input TYPE's name).
+	// So every follower's cancel was refused `403`, at both seats, for as
+	// long as the grant existed, and left a subscription running at the
+	// granter. **Fixing the grant without this change would have left the
+	// tripwire disarmed for the next one.**
+	//
+	// ⚠ **The teardown below is unconditional and stays that way.** The error
+	// is held and returned at the very end, after the handler registration,
+	// the restoration sidecar and the channels are all torn down — a remote
+	// that refuses, or one that is simply switched off, must never leave
+	// local state half-closed. ⇒ **A non-nil return from `Close` means *the
+	// remote still thinks it is subscribed*, never *this handle is still
+	// live*.** Callers that ignore it are not wrong; they are choosing the
+	// local half, which is what every shutdown path wants.
+	var cancelErr error
 	if s.subID != "" {
 		cancelReq := types.SubscriptionCancelData{SubscriptionID: s.subID}
 		cancelEntity, err := cancelReq.ToEntity()
-		if err == nil {
+		if err != nil {
+			cancelErr = fmt.Errorf("encode unsubscribe for %s: %w", s.subID, err)
+		} else {
 			subURI := "system/subscription"
 			if s.remotePeer != "" && s.remotePeer != s.ap.PeerID() {
 				subURI = extPeerURI(s.ap.PeerID(), s.remotePeer, "system/subscription")
 			}
-			_, _ = s.ap.executor.ExecuteWithParams(
+			if _, err := s.ap.executor.ExecuteWithParams(
 				subURI, "unsubscribe", cancelEntity,
-			)
+			); err != nil {
+				cancelErr = fmt.Errorf("unsubscribe %s at %s: %w", s.subID, subURI, err)
+			}
 		}
 	}
 
@@ -556,7 +590,7 @@ func (s *Subscription) Close() error {
 	}
 
 	close(s.events)
-	return nil
+	return cancelErr
 }
 
 // Watch is the SDK-OPERATIONS §6.1 simple form: subscribe to all

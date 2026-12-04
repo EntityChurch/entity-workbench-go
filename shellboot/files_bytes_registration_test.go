@@ -74,7 +74,17 @@ func TestAppFilesHandlerIsDispatchable(t *testing.T) {
 		t.Fatalf("FilePath: %v", perr)
 	}
 
-	params, pperr := types.ContentGetRequestData{Hashes: []hash.Hash{blob}}.ToEntity()
+	// ✏️ **A12-1 (2026-11-28): the params are `app/files/get-request` with the
+	// record's `blob_hash`, and this test used to send
+	// `types.ContentGetRequestData{Hashes}`** — the kernel's system type, with
+	// no `blob_hash`. The handler was tolerant of both while §4.2's input type
+	// was unspecified; it now refuses anything else with `400 invalid_params`,
+	// so the old shape made this gate fail **at the handler it was proving the
+	// existence of** — a registration probe reporting a params rule.
+	// ⚠ Worth keeping in mind for any other probe: *reaching* a handler and
+	// *satisfying* it are different claims, and a dispatchability gate that
+	// asserts 200 is making the second one.
+	params, pperr := filesplane.GetRequestData{BlobHash: blob, Hashes: []hash.Hash{blob}}.ToEntity()
 	if pperr != nil {
 		t.Fatalf("build params: %v", pperr)
 	}

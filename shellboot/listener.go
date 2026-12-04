@@ -184,7 +184,10 @@ func BringUpListener(ctx context.Context, ap *entitysdk.AppPeer, cfg Config) (*L
 	// ⚠ ListenAddrForDiscovery, not Addr(): a ws listener is invisible to
 	// `Peer.Addr()` (core-go keeps its own socket), so this read-back silently
 	// did not happen on the ws road — which is the road a browser peer, and
-	// therefore FILES increment 1, has to use.
+	// therefore FILES increment 1, has to use. ✅ It happens now for an
+	// ephemeral ws bind too, since the accessor prefers the kernel's
+	// `Peer.WebSocketAddrs` (`W-27f-1`); `PortUnknown` is consequently reached
+	// only while a bind is still in flight.
 	li.BoundAddr = bindAddr
 	if addr := ap.ListenAddrForDiscovery(); addr != "" {
 		li.BoundAddr = addr

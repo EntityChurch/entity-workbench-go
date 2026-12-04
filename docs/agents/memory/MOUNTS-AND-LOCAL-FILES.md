@@ -8,6 +8,37 @@ The two layers of a mount, what persists where, watcher liveness, history record
 
 ---
 
+- ⭐⭐ **THE FOLDER → DISK DIRECTION IS BUILT AND MEASURED — 2026-11-28 — AND THE ROOT MAPPING'S
+  PREFIX FORM DECIDES WHETHER IT WORKS AT ALL.** Increment 3's second half (*"a folder's own verbs
+  reaching the disk"*, named end to end and not built since 11-25) is `workbench.MirrorFolderToDisk`
+  + verb `folder mirror <id>`: for every `app/files/file` under the folder's prefix whose closure is
+  held, **one dispatched `local/files:write` on the file's own tree path**, blob and chunks supplied
+  in `included`. `measured` in `workbench/files_folder_disk_test.go`: the bytes reach the host file,
+  a second run does not move the record (**no echo** — `L-2` holding), and **the same mount still
+  carries disk → folder**, so one root mapping is both edges.
+  ⛔ **The condition, and it is the finding: a root mapping is reachable from one dispatch road and
+  not the other, and nothing in the record says which form it is in.** `findRootMapping`
+  (`../entity-core-go/ext/localfiles/config.go`) is `strings.HasPrefix(treePath, root.Prefix)`
+  against the prefix **as `AddRoot` stored it, verbatim**, while a **handler sub-dispatch**
+  (`hctx.Execute`, the delivery road) passes the resource through untouched — relative target,
+  relative prefix — and a **top-level dispatch** (`Executor.Execute*`, this road) has its target
+  canonicalized by the dispatcher, so only a **peer-qualified** prefix matches. `Prefix:
+  files/{id}/` answers **`404 no_root_mapping` naming a path plainly under it**; `Prefix:
+  /{peer}/files/{id}/` lands. ⚠ **Our own `mount` verb registers RELATIVE prefixes**
+  (`local/files/{root}/`, `shellcmd/mount_op.go`) — correct for the ingest and delivery roads it was
+  built for, unreachable from this one. That is why the mirror is a verb and **not yet a step in
+  `folder follow`**: the standing trigger would 404 on every run for every mount the verb created.
+  Routed to arch (cc core-go) as *canonicalize both sides*; **held** rather than asked of core-go,
+  under their pre-release window. AP58's family in a new shape.
+  ⭐ **And the part that is not about us:** core-go measured that a pulled folder does **not** reach
+  disk at go, through the kernel's **reverse write** — writer is the follow capability (no
+  `system/content`), and the follower holds no blob at merge time. **Neither applies on our road**,
+  because nothing here starts the reverse-write loop: we write as **ourselves**, *after* the byte
+  leg. ⇒ **The trigger is the completion of the byte leg, not a tree event.** core-go found nothing
+  that re-fires a reverse write when bytes alone arrive later; at the application tier that re-fire
+  is not owed by the kernel, because the arrival of bytes is an event the host owns. Routed as the
+  generalizable half.
+
 - **⭐⭐ THE RECORD TYPE SPLIT IN TWO, AND A MOUNTED FOLDER NOW READS AS A FOLDER — 2026-11-25,
   core-go `508eb345`.** `DOMAIN-LOCAL-FILES` v1.6 DRAFT 4 §11a **L-1**: every path under a mapped
   prefix **binds `app/files/file`**, and **`local/files/file` is now the shape of a read or write

@@ -183,6 +183,17 @@ func FolderPullSenderGrants(folderIDs []string) []types.GrantEntry {
 // follower's subscribe is refused, and the refusal names a hash rather than a
 // folder, so it reads as a substrate fault.
 //
+// ⭐ **FILES A12-2 (2026-11-28) rules this shape, and it is the one built
+// here.** *"The versions grant is `system/revision` `fetch` and
+// `fetch-entities` on the folder's prefix, and `system/subscription`
+// `subscribe` / `unsubscribe` on `system/revision/{H}/head`, `{H}` the prefix
+// hash of the granter's absolute folder prefix. It names that one path and
+// never `system/revision/*`."* The reasoning below was ours before the ruling
+// existed (routed as the §5 ambiguity); it is now citable, and `--pull-only`
+// is A12-2's other half — **a share without the versions grant does not get
+// the head watch**, which is why the entry is here and not in
+// [FolderPullSenderGrants].
+//
 // ⛔ **Scoped to the head PATHS and not to `system/revision/*`.** The whole
 // `system/revision/` subtree on this peer is every prefix's history — other
 // folders, the feed, anything else under version control — and a subscription
@@ -207,8 +218,26 @@ func FolderFollowerGrants(ourPeerID string, folderIDs []string) []types.GrantEnt
 		headRes = append(headRes, entitysdk.RevisionHeadPath(ourPeerID, filesplane.ContentPrefix(id)))
 	}
 	return append(base, types.GrantEntry{
-		Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
-		Operations: types.CapabilityScope{Include: []string{"subscribe", "cancel"}},
+		Handlers: types.CapabilityScope{Include: []string{"system/subscription"}},
+		// ⛔ **`unsubscribe`, not `cancel` — and this was wrong for as long
+		// as the grant has existed.** The subscription extension's
+		// operations are `subscribe` and **`unsubscribe`**
+		// (`../entity-core-go/ext/subscription/subscription_handler.go`);
+		// `cancel` is the name of `unsubscribe`'s INPUT TYPE
+		// (`types.TypeSubscriptionCancel`), which is where the mistake came
+		// from. F-12 lists the watch as `subscribe`, `unsubscribe`.
+		//
+		// ⚠ **It failed silently in the worst place.** A grant naming an
+		// operation the kernel never dispatches refuses the one it does, so
+		// a follower's `folder unfollow` could never cancel its
+		// subscription at the granter — and `cmdFolderUnfollow` reports a
+		// failed remote cancel as a *note* rather than an error, deliberately
+		// and for good reasons, so the surface said what it always says. **No
+		// go↔go gate could see it either**, because both ends read the same
+		// wrong constant. Found by `entity-browser-rust` from our grant's
+		// text against the subscription manifest, in the first
+		// cross-implementation folder run (`W-28b-2`).
+		Operations: types.CapabilityScope{Include: []string{"subscribe", "unsubscribe"}},
 		Resources:  types.CapabilityScope{Include: headRes},
 	})
 }

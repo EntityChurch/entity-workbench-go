@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/workbench"
@@ -48,7 +49,9 @@ import (
 func cmdFolder(sh *Shell, args []string) (Result, error) {
 	if len(args) == 0 {
 		return Result{}, fmt.Errorf("usage: folder new <label> | folder ls | folder show <id> | " +
-			"folder write <id> <name> <text…> | folder rm <id> <name> | folder versions <id> [on] | " +
+			"folder write <id> <name> <text…> | folder rm <id> <name> [--expect <hash>] | " +
+			"folder versions <id> [on] | " +
+			"folder mirror <id> | " +
 			"folder pull <id> <remote-alias> [remote-id] [--records-only] | " +
 			"folder fetch <id> <remote-alias> [remote-id] | " +
 			"folder follow <id> <remote-alias> [remote-id] | " +
@@ -69,6 +72,8 @@ func cmdFolder(sh *Shell, args []string) (Result, error) {
 		return cmdFolderRm(sh, args[1:])
 	case "versions":
 		return cmdFolderVersions(sh, args[1:])
+	case "mirror":
+		return cmdFolderMirror(sh, args[1:])
 	case "pull":
 		return cmdFolderPull(sh, args[1:])
 	case "fetch":
@@ -87,7 +92,7 @@ func cmdFolder(sh *Shell, args []string) (Result, error) {
 		return cmdFolderShares(sh, args[1:])
 	default:
 		return Result{}, fmt.Errorf(
-			"folder: unknown sub-verb %q (new | ls | show | write | rm | versions | pull | "+
+			"folder: unknown sub-verb %q (new | ls | show | write | rm | versions | mirror | pull | "+
 				"fetch | follow | unfollow | follows | share | unshare | shares)", args[0])
 	}
 }
@@ -286,12 +291,52 @@ func cmdFolderWrite(sh *Shell, args []string) (Result, error) {
 // marker too (REVISION §6.1 Am. 2), so the delete travels on that road
 // as well. See [workbench.FilesDeleteRoad] for how that correction was
 // found.
+// ⭐ **`--expect <content-hash>` is FILES A12-4's compare-and-remove, and it
+// exists because the model had no surface.** A12-4 (arch, 2026-11-28) rules
+// that a remove is a `system/tree` `put` with `entity` absent and
+// `expected_hash` **the record the remover read**, refusing `409
+// hash_mismatch` rather than removing something it never saw.
+// `workbench.DeleteFilesFileExpecting` has implemented that since 11-27 and
+// **nothing a person could run reached it** — `make reachability` was red for a
+// day saying exactly that, which is D23's whole job and the fourth time this
+// repo has shipped a model with no surface.
+//
+// ⚠ **A bare `folder rm` passes a ZERO expectation deliberately, and that is
+// A12-4-conformant**: a path typed at a prompt was read from nothing, so there
+// is no hash to compare against and arch's §4 says so in as many words. The
+// flag is for a caller that LISTED first — a GUI row, a script that read
+// `folder show` — and for that caller A12-4's SHOULD is a MUST.
 func cmdFolderRm(sh *Shell, args []string) (Result, error) {
-	if len(args) != 2 {
-		return Result{}, fmt.Errorf("usage: folder rm <id> <name>")
+	var expect hash.Hash
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--expect" {
+			if i+1 >= len(args) {
+				return Result{}, fmt.Errorf("folder rm: --expect needs the content hash the " +
+					"listing showed (A12-4: a remove names the record it read)")
+			}
+			// `parseHashHex` and not `hash.ParseHex`: a person copies the
+			// hash out of a listing, where it is rendered `ecf-sha256:<hex>`
+			// with no format byte, and `hash.ParseHex` correctly rejects that
+			// form. The shell-friendly parser already in this package accepts
+			// all three spellings a surface here emits.
+			parsed, err := parseHashHex(args[i+1])
+			if err != nil {
+				return Result{}, fmt.Errorf("folder rm: --expect %q is not a content hash: %w",
+					args[i+1], err)
+			}
+			expect = parsed
+			i++
+			continue
+		}
+		rest = append(rest, args[i])
 	}
+	if len(rest) != 2 {
+		return Result{}, fmt.Errorf("usage: folder rm <id> <name> [--expect <content-hash>]")
+	}
+	args = rest
 	id := args[0]
-	del, err := workbench.DeleteFilesFile(sh.Local.Peer.Store(), id, args[1])
+	del, err := workbench.DeleteFilesFileExpecting(sh.Local.Peer.Store(), id, args[1], expect)
 	if err != nil {
 		return Result{}, fmt.Errorf("folder rm: %w", err)
 	}
@@ -312,6 +357,54 @@ func cmdFolderRm(sh *Shell, args []string) (Result, error) {
 		// is about to vanish.
 		lines = append(lines, "", "  ⚠ this delete has not left this device yet.", "  "+del.Note,
 			fmt.Sprintf("  turn versions on with `folder versions %s on`", id))
+	}
+	return LinesResult(lines), nil
+}
+
+// cmdFolderMirror writes what the folder holds out to the host directory it is
+// mounted on — **the folder → disk direction, as a rough prototype.**
+//
+// ⚠ **Why this is a verb and not a step inside `folder follow`**, which is
+// where it belongs and where it is going. ✅ **The prefix-form blocker is
+// gone** — it required a peer-qualified root prefix while our `mount` verb
+// registers relative ones, and core-go fixed both sides at `4853b2c3`
+// (gated here by `TestARelativeRootPrefixIsReachableFromADispatchedWrite`).
+// What the standing wiring now waits on is this road's own two gaps, not the
+// kernel's: **the delete, and one conflict authority rather than two**
+// (`workbench/files_folder_disk.go` lists them, and arch's LOCAL-FILES rework
+// answers the conflict question first). The verb stays until then, because a
+// person being able to run the road and read exactly what it says is how both
+// gaps got named.
+func cmdFolderMirror(sh *Shell, args []string) (Result, error) {
+	if len(args) != 1 {
+		return Result{}, fmt.Errorf("usage: folder mirror <id>")
+	}
+	res, err := workbench.MirrorFolderToDisk(context.Background(), sh.Local.Peer, args[0])
+	if err != nil {
+		return Result{}, fmt.Errorf("folder mirror: %w", err)
+	}
+	lines := []string{res.Summary(), ""}
+	for _, f := range res.Files {
+		switch f.Status {
+		case workbench.FolderDiskWritten:
+			lines = append(lines, fmt.Sprintf("    · %s — written", f.Rel))
+		default:
+			lines = append(lines, fmt.Sprintf("    ! %s — %s: %s", f.Rel, f.Status, f.Reason))
+		}
+	}
+	// ⛔ **The not-mounted case is answered once, and it is answered with the
+	// verb that fixes it.** It used to print one 404 per file and leave the
+	// person to infer the cause from a kernel code; the cause is one fact
+	// about the folder, so it reads as one sentence.
+	if res.NotMounted {
+		lines = append(lines, "",
+			"  Nothing is mounted at this folder's prefix on this device, so there is no host",
+			"  directory to write to. Mount one with `mount`, then run this again.")
+	} else if res.Refused > 0 {
+		lines = append(lines, "",
+			"  A refusal above is the finding: each names the admission rule that stopped it.",
+			"  This road is a prototype — workbench/files_folder_disk.go lists what it does",
+			"  not do yet (no delete, no conflict handling).")
 	}
 	return LinesResult(lines), nil
 }
@@ -410,10 +503,11 @@ func cmdFolderPull(sh *Shell, args []string) (Result, error) {
 		opts.RemoteFolderID = args[2]
 	}
 
-	pc, ok := sh.Conns[alias]
-	if !ok {
-		return Result{}, fmt.Errorf("not connected: %s (use 'connect <alias> <addr>' first)", alias)
+	pc, err := sh.connForPeerRef(alias)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder pull: %w", err)
 	}
+	alias = pc.Alias
 
 	res, err := workbench.PullFilesFolder(context.Background(), sh.Local.Peer, id, pc.PeerID, opts)
 	if err != nil {
@@ -502,10 +596,11 @@ func cmdFolderFetch(sh *Shell, args []string) (Result, error) {
 	if len(args) == 3 {
 		opts.RemoteFolderID = args[2]
 	}
-	pc, ok := sh.Conns[alias]
-	if !ok {
-		return Result{}, fmt.Errorf("not connected: %s (use 'connect <alias> <addr>' first)", alias)
+	pc, err := sh.connForPeerRef(alias)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder fetch: %w", err)
 	}
+	alias = pc.Alias
 	res, err := workbench.FetchFolderBytes(context.Background(), sh.Local.Peer, id, pc.PeerID, opts)
 	if err != nil {
 		return Result{}, fmt.Errorf("folder fetch: %w", err)
@@ -567,9 +662,39 @@ func cmdFolderFollow(sh *Shell, args []string) (Result, error) {
 	if len(args) == 3 {
 		opts.RemoteFolderID = args[2]
 	}
-	pc, ok := sh.Conns[alias]
-	if !ok {
-		return Result{}, fmt.Errorf("not connected: %s (use 'connect <alias> <addr>' first)", alias)
+	pc, err := sh.connForPeerRef(alias)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder follow: %w", err)
+	}
+	alias = pc.Alias
+
+	// ⛔ **A follow that joins turns versions ON, and this used to be left to
+	// the person.** `BW-28e-1`, found by `entity-browser-rust` running the
+	// A — B — C chain with this shell at C: the follow joined, C's `folder
+	// write` printed a content hash, B's doorbell rang, **and B's pull of C
+	// answered `already_in_sync` with C's head unmoved.** `folder versions
+	// <id>` at C read *off*. After their person ran `folder versions <id> on`,
+	// the same edit crossed in 1.0–2.0 s on every run.
+	//
+	// ⚠ **It is the worst failure shape available**: green at both ends,
+	// nothing moved, no error to chase — the same class `folder share` already
+	// warns about, seen from the follower's side. Under A6-1 a follower is a
+	// **member** of one folder, not a reader of a copy, so its own edits must
+	// travel; a member whose writes mint no version is a member in name only.
+	//
+	// Before the follow, not after: joining is becoming a member, so the
+	// merge the first pull performs is versioned too and our head exists from
+	// the join rather than from our first local write. **Not unwound if the
+	// follow then fails** — the config is idempotent, and a person who had
+	// turned versions on themselves would have them turned off by the unwind,
+	// which is worse than a config over a prefix nothing is bound at.
+	versionsWereOn := false
+	if _, on := workbench.FilesFolderVersionsEnabled(sh.Local.Peer.Store(), id); on {
+		versionsWereOn = true
+	} else if _, err := workbench.EnableFilesFolderVersions(context.Background(), sh.Local.Peer, id); err != nil {
+		return Result{}, fmt.Errorf("folder follow: versions could not be turned on for %s, "+
+			"so the follow is not started rather than started as a member whose own edits "+
+			"would never travel: %w", id, err)
 	}
 
 	follow, err := workbench.StartFolderFollow(context.Background(), sh.Local.Peer, id, pc.PeerID, opts)
@@ -600,6 +725,10 @@ func cmdFolderFollow(sh *Shell, args []string) (Result, error) {
 		fmt.Sprintf("  watching: %s", follow.HeadPath()),
 		fmt.Sprintf("  on %s's commit, this device pulls the folder and fetches the bytes", alias),
 	}
+	if !versionsWereOn {
+		lines = append(lines,
+			fmt.Sprintf("  versions: turned ON for %s, so this device's own edits travel back", id))
+	}
 	if run, ok := follow.Last(); ok {
 		lines = append(lines, "", "  "+folderFollowRunLine(run))
 	}
@@ -612,10 +741,11 @@ func cmdFolderUnfollow(sh *Shell, args []string) (Result, error) {
 		return Result{}, fmt.Errorf("usage: folder unfollow <id> <remote-alias>")
 	}
 	id, alias := args[0], args[1]
-	pc, ok := sh.Conns[alias]
-	if !ok {
-		return Result{}, fmt.Errorf("not connected: %s", alias)
+	pc, err := sh.connForPeerRef(alias)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder unfollow: %w", err)
 	}
+	alias = pc.Alias
 
 	var lines []string
 	if follow := sh.takeFolderFollow(pc.PeerID, id); follow != nil {
@@ -877,14 +1007,14 @@ func cmdFolderShare(sh *Shell, args []string) (Result, error) {
 		return Result{}, fmt.Errorf("folder share: no folder %s on this device "+
 			"(`folder ls` lists them)", id)
 	}
-	pc, ok := sh.Conns[alias]
-	if !ok {
-		// The peer-id is what the grant is keyed on and an alias is this
-		// shell's local name for a connection, so there is nothing to key on
-		// until they have been connected once.
-		return Result{}, fmt.Errorf("folder share: not connected: %s "+
-			"(use 'connect <alias> <addr>' first — the grant is keyed on their peer-id)", alias)
+	// ⛔ **This used to be `sh.Conns[alias]` alone**, which meant a peer that
+	// *dialed us* had no name this verb would accept — see `peer_ref.go`. A
+	// browser cannot listen, so that was increment 1 blocked at this line.
+	pc, err := sh.connForPeerRef(alias)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder share: %w", err)
 	}
+	alias = pc.Alias
 
 	if err := workbench.SaveFilesShare(sh.Local.Peer.Store(), workbench.FilesShareData{
 		PeerID:          pc.PeerID,
@@ -965,15 +1095,46 @@ func folderShareGrantsFor(sh *Shell, folderID string, pullOnly bool) []types.Gra
 }
 
 // cmdFolderUnshare withdraws one files-plane share.
+//
+// ⛔ **This verb used to withdraw a declaration and nothing else, and that is
+// the defect, not a gap.** It called `ApplyDeclaredPolicy`, which is the SHARE
+// path's helper and **deliberately does not remove a row** — *"withdrawing
+// access is an operator's decision to make (`unshare`, via
+// WithdrawDeclaredPolicy), and a verb that half-failed must not take it as a
+// side effect."* So on the files plane:
+//
+//   - **the policy row survived the unshare with every folder grant in it**,
+//     whenever the unshared folder was the only thing declared for that peer —
+//     `declaredGrantsFor` then returns the empty set, and the empty set is the
+//     one input `ApplyDeclaredPolicy` treats as *change nothing*;
+//   - **no token was ever revoked**, so capabilities already minted from the
+//     withdrawn grant stayed live until they expired.
+//
+// Both halves of APP-CONVENTION-SHARE §3.1 Am. 1's two-step MUST were missing,
+// on the newer of the two roads, while the older one (`Unshare`, the LOCAL-FILES
+// mirror) has done it correctly since the rule landed. **Measured, not read**:
+// `cmd_folder_revoked_watch_test.go` set out to answer somebody else's question
+// about subscriptions, could not get the revoke to land, and the diagnostic
+// printed the full grant set still sitting in the row after the verb reported
+// success. Nothing was lying — every sentence the verb printed was about the
+// declaration, which really had gone.
+//
+// ⚠ **The shape to carry away: a helper whose doc comment names the OTHER
+// caller's verb is a helper you are probably using wrongly.**
+// `ApplyDeclaredPolicy`'s comment said *"`unshare`, via
+// WithdrawDeclaredPolicy"* — the right answer was in the function this verb
+// was calling, in the sentence explaining why it would not do what the verb
+// needed.
 func cmdFolderUnshare(sh *Shell, args []string) (Result, error) {
 	if len(args) != 2 {
 		return Result{}, fmt.Errorf("usage: folder unshare <id> <peer-alias>")
 	}
 	id, alias := args[0], args[1]
-	pc, ok := sh.Conns[alias]
-	if !ok {
-		return Result{}, fmt.Errorf("folder unshare: not connected: %s", alias)
+	pc, err := sh.connForPeerRef(alias)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder unshare: %w", err)
 	}
+	alias = pc.Alias
 	removed, err := workbench.RemoveFilesShare(sh.Local.Peer.Store(), pc.PeerID, id)
 	if err != nil {
 		return Result{}, fmt.Errorf("folder unshare: %w", err)
@@ -982,11 +1143,50 @@ func cmdFolderUnshare(sh *Shell, args []string) (Result, error) {
 	if !removed {
 		lines = append(lines, "  note: no share of that folder with that peer was declared")
 	}
-	if _, err := sh.ApplyDeclaredPolicy(pc.PeerID, "folder unshare: "+id); err != nil {
-		// Reported, not returned: the declaration is gone either way, and the
-		// row being stale is exactly what the next reconcile pass fixes.
-		lines = append(lines, "  ! their policy row could not be re-derived now: "+err.Error(),
-			"    the next reconcile pass will do it")
+	// Step 1: re-derive the row from what is still declared, and REMOVE it when
+	// nothing is. Reads and records the removed set before the write, because
+	// `configure` overwrites and a host that computes the set afterwards
+	// revokes nothing and fails open.
+	note := "folder unshare: " + id
+	step1, err := sh.WithdrawDeclaredPolicy(pc.PeerID, note)
+	if err != nil {
+		// Returned, not reported. The old code reported a re-derive failure as
+		// a note on the grounds that *"the declaration is gone either way"* —
+		// but the declaration being gone is precisely what makes a surviving
+		// policy row unrecoverable by the next reconcile pass, which derives
+		// from declarations. A withdrawal that could not write the row has
+		// left authority in place and must say so as an error.
+		return Result{}, fmt.Errorf("folder unshare: the declaration is withdrawn and the "+
+			"policy row could NOT be re-derived, so %s may still hold this folder's "+
+			"grant: %w", alias, err)
+	}
+	if step1.RowRemoved {
+		lines = append(lines, "  their policy row is removed — nothing declared authorizes them now")
+	} else if step1.PolicyWritten {
+		lines = append(lines, "  their policy row is re-derived, narrowed to what is still declared")
+	}
+
+	// Step 2, and it runs AFTER the write by rule: a revoke that ran first
+	// could be undone by a `renew` minting from the old policy.
+	res, rerr := workbench.RevokeWithdrawnRoots(sh.Local.Peer, pc.PeerID, step1.Plan.Removed, note)
+	if rerr != nil {
+		lines = append(lines, "  ! the tokens minted from this grant could not be enumerated, "+
+			"so some may still be live: "+rerr.Error())
+	}
+	if n := len(res.Revoked); n > 0 {
+		lines = append(lines, fmt.Sprintf("  %d capability token(s) revoked", n))
+	}
+	// ⛔ **A refused revoke names a token that is still live**, so its reason
+	// is the most load-bearing string here — counting them is the swallow the
+	// mirror road had to learn out of.
+	for _, r := range res.Refused {
+		if r.Error == nil {
+			continue
+		}
+		lines = append(lines, "  ! revoke "+r.Root.String()+" refused: "+r.Error.Error())
+	}
+	if claim := res.Notice().UserFacingClaim(); claim != "" {
+		lines = append(lines, "  "+claim)
 	}
 	// ⛔ **The honest sentence about revocation**, which `unshare` on the
 	// mirror road had to learn: a connected peer keeps what its handshake gave

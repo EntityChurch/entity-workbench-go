@@ -8,6 +8,95 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
 
 ---
 
+- ⛔⭐ **`folder unshare` REVOKED NOTHING, AND EVERY SENTENCE IT PRINTED WAS TRUE — 2026-11-28
+  (AP148).** It removed the files-plane share declaration and called **`ApplyDeclaredPolicy`**, the
+  *share* path's helper, which deliberately does not remove a policy row. With the unshared folder
+  the last thing declared for that peer, `declaredGrantsFor` returns the empty set — the one input
+  that helper treats as *change nothing* — so **the row survived with every folder grant in it and
+  no token was ever revoked.** Both halves of `APP-CONVENTION-SHARE` §3.1 Am. 1's two-step MUST were
+  missing on the folder road while the LOCAL-FILES mirror (`ShellWorkspace.Unshare`) had done them
+  correctly since the rule landed. ⇒ **The fix is `WithdrawDeclaredPolicy` (step 1, which reads and
+  records the removed set BEFORE the write) + `RevokeWithdrawnRoots` (step 2, which runs AFTER the
+  write, because a revoke that ran first could be undone by a `renew` minting from the old
+  policy)**, and a re-derive failure is now **returned as an error**: a withdrawn declaration is
+  exactly what makes a surviving row unrecoverable by the next reconcile pass, which derives from
+  declarations. ⚠ **Found by a fixture that would not cooperate** — a gate for browser-rust's
+  `BW-28d-1` could not get a revoke to land, and printing the policy row named it. ⭐ *A helper whose
+  doc comment names the other caller's verb is a helper you are probably calling wrongly.*
+- ⛔⭐ **A PEER THAT ONLY DIALS IN HAD NO NAME ANY FOLDER VERB WOULD ACCEPT, AND EVERY GREEN
+  CROSS-IMPL RUN HAD BOTH SIDES DIALLING — 2026-11-28 (AP149, `BW-28d-2`).** All six folder verbs
+  resolved through `sh.Conns[alias]`, which only `connect` writes. **A browser cannot listen**, so
+  increment 1 was blocked at step one: `peer ls` listed nothing and both the short alias and the
+  full peer-id answered *not connected*. ⇒ **`shellcmd/peer_ref.go`'s `connForPeerRef`** accepts an
+  alias, a full peer-id, or the id-derived short alias of any peer holding a live connection **in
+  either direction**, and binds it on first reference so the name is stable; `peer ls` grew a
+  section for peers that dialed us. ⛔ **With `Address: ""` — never the observed one**: an inbound
+  connection's remote address is the dialer's ephemeral port, so recording it would make the next
+  share tear down a working connection and fail to replace it. The grant therefore applies at the
+  handshake **they** make next, which is why a browser re-dials after a share. ⚠ **Do not confuse
+  `Shell.connForPeerRef` with `ShellWorkspace.resolvePeerRef`** (the mirror road's): the latter
+  passes an unknown string through *as* a peer-id, which is why `share <root>` was never blocked
+  this way — and also why a typo there writes a well-formed policy row for a peer that does not
+  exist.
+- **A follow that JOINS turns versions ON, since 2026-11-28 (`BW-28e-1`).** `folder follow`
+  previously joined with versions off at the follower, so the follower's own writes minted no
+  version, its head never moved, and the holder's pull answered `already_in_sync` — **green at both
+  ends, nothing moved, no error**, which is the same class `folder share` already warns about seen
+  from the other side. Under A6-1 a follower is a **member**, and a member whose writes mint no
+  version is a member in name only. Enabled **before** the follow starts (joining is becoming a
+  member, so the first merge is versioned too) and **not unwound** if the follow then fails, because
+  a person who had turned versions on themselves would have them turned off by the unwind.
+  ⚠ **`folder new` still leaves versions OFF** — deliberately unchanged in a commit fixing a
+  blocker, and the `folder share` warning is the surface that covers it.
+- ⭐ **A REVOKED SHARE STOPS BEING DELIVERED AT CORE-GO, AND THE RULE IS AT DELIVERY RATHER THAN AT
+  REVOCATION — 2026-11-28, measured** (`shellcmd/cmd_folder_revoked_watch_test.go`, answering
+  browser-rust's `BW-28d-1`). After a withdrawal that really revokes: the subscription entity
+  **survives the revoke itself**, the next edit **does not wake the follower**, and the kernel
+  **terminates** the subscription at that event — `liveAtDelivery`
+  (`../entity-core-go/ext/subscription/engine.go`) re-checks the stored `subscriber_capability` for
+  liveness before every `Deliver`, binds §4.7's `lost` marker and calls `terminateSubscription`.
+  **core-rust keeps delivering** in the same shape, so the two kernels differ and browser-rust's
+  `SPEC-AMBIGUITIES` §7 is not a two-witness gap; routed to arch as *is liveness-at-delivery
+  normative?* ⚠ **The precondition is the trap: this can only fire if the granter actually revokes
+  the token.** Ours did not until the entry above was fixed, and a host in that state would watch
+  core-go keep delivering and attribute it to the kernel.
+
+- ⭐ **The FILES folder model is MEMBERS, and the copy model is gone — anything in this file about
+  `copy_of`, follow-backs or *"which side holds the folder"* is about a shape neither app seat now
+  builds.** `APP-CONVENTION-FILES` A6-1 / A7-1 / A7-2 / A7-3, read at arch `6a8e7df`: one folder is
+  `files/{id}/` with **the same id at every member**, no origin; **membership is `pull` rung 1 under
+  the CALLER's grant** and nothing records it on the folder; a star is a legal choice (A6-2), not a
+  fallback. **Our `folder follow <id> <alias>` is already the member shape** —
+  `StartFolderFollow` sets `remoteID := folderID` unless an optional third argument names another,
+  so the id is kept by default and A7-1's other half is reachable by typing it.
+- ⭐ **A7-2 is a `[MUST]` and we satisfy it structurally, which is worth knowing before anyone adds
+  a convenience that breaks it.** *The local `prefix` is never taken from the remote* — a value the
+  remote supplies reaches only `remote` and `remote_prefix`, including a share record, an offer, a
+  notification or a folder record arriving in a fetch. The convention names it as the
+  confused-deputy shape and says the capability check is **structurally blind** to it: the
+  receiving host is the caller and holds the capability on its own prefix, so every
+  `check_caller_path` passes. Four facts make us green: **`copy_of` appears nowhere** in the
+  implementation (its one match is a pin test recording that we deliberately did not build F-12's
+  follow-back condition); there is **no share-discovery or follow-back pass**; `LoadFilesShares`
+  reads **only our own store** at both callers; and a follow's prefix comes from the **typed
+  declaration** restored out of our own store. ⚠ **A7-2 is violated by ADDING something pleasant** —
+  an incoming share that offers to set itself up — which is why
+  `workbench/files_prefix_is_the_callers_test.go` exists and waits **10 s** (the sibling
+  implementation's red arm bound a sender's file 6.5 s after the dial).
+- ⛔ **`folder share` cannot put a grant in force against a counterpart that cannot listen, and the
+  browser is exactly that counterpart.** A policy row becomes authority **at the handshake**, so
+  `folder share` re-dials the named peer to refresh it — and prints `! a grant takes effect at the
+  next handshake` when it cannot. ⇒ **After we share a folder with a browser peer, the browser must
+  re-dial us before it can pull.** Invisible in any rig where both sides dial, which is every rig
+  we and the sibling seat have built so far.
+- ⭐ **Both directions of one folder on one peer is a different thing from either direction alone,
+  and `folder-sync-ws` phase 8 is the only place it runs.** Every gate before it ran our binary in
+  **one role per peer** — peer-a holds, peer-b follows. The joint run has our shell create a folder,
+  serve a counterpart's join, **and** follow their copy back, all on one id. Measured 2026-11-28:
+  both directions travel, both members hold every file, and the two loops **settle**
+  (`already_in_sync` / `fast_forward`) with **no `oscillation_detected` and no conflict entity** —
+  so no echo between two loops and no auto-versioner racing the merge it caused. ⚠ Two members,
+  not three; **a ring is measured by nobody.**
 - **⛔ A STANDING MIRROR CHAIN DOES NOT CATCH UP: A MISSED DELTA IS NOT SELF-HEALING, AND IT IS
   PARTIAL SO NOTHING LOOKS WRONG.** 2026-11-25, found while diagnosing `G-25b-2`. **Open — routed as
   `W-25f-1`, pinned by `entitysdk.TestMirrorChain_MissedDeltaIsNotSelfHealing`.**
