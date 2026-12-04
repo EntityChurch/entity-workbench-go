@@ -7,7 +7,18 @@
 # bin/ is where `make build` puts every shipped binary (see the root
 # Makefile's build target) — ~95MB of build output, never tracked.
 bin/
-entity-shell
+# ⛔ `entity-shell` was BARE here until 2026-11-27, and a bare pattern matches
+# a PATH COMPONENT — so it matched the source directory
+# `shell/cmd/entity-shell/` and **any new file added there was silently
+# ignored.** `main.go` was tracked from before the pattern existed, so nothing
+# ever surfaced it; a second file in our primary binary's own package would
+# simply never have been committed, with `git status` reporting clean. Third
+# instance this week of a control reading clean while switched off (see AP142).
+# ⇒ Name the stray's PATH, never its bare name. A `go build` with no `-o`
+# drops the binary in the module dir it is run from, which is the only place
+# the stray can appear.
+/entity-shell
+shell/cmd/entity-shell/entity-shell
 console/entity-console
 console/console
 canvas/entity-canvas

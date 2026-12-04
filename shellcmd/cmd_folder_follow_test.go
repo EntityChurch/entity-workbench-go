@@ -267,3 +267,97 @@ func TestCmdFolderFollow_ConnectResumesWhatIsDeclared(t *testing.T) {
 	}
 	bobSh.StopAllFolderFollows()
 }
+
+// TestResumeDeclaredFolderFollowsWithNothingConnected — `A-26f-1`'s second
+// half, and A10-1's `[MUST]` that *what a device keeps, and which peers it
+// keeps the folder in step with, survive a restart.*
+//
+// ⛔ **THE GAP THIS CLOSES WAS INVISIBLE FROM EVERY SURFACE.**
+// `RestoreFolderFollows` runs on the `connect` VERB, and no frontend types it
+// — the REPL, the console and the GUI all reconnect through the reconciler. So
+// a person who restarted entity-shell had their peers back, saw their folders
+// in `folder follows`, and nothing had converged since the process started.
+// `folder follows` reported the declaration, which was intact; the goroutine
+// was what was missing, and no gate could see that.
+//
+// Tier: integration, ONE peer and deliberately nothing connected — the
+// condition at a cold boot, which is the condition the old code could not
+// handle. A declared follow must come back as *running on its timer*, not as
+// an error and not as *declared, not running*.
+func TestResumeDeclaredFolderFollowsWithNothingConnected(t *testing.T) {
+	bob, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
+		Handlers: []entitysdk.HandlerRegistration{{
+			Pattern: workbench.FilesHandlerPattern,
+			Handler: workbench.NewFilesHandler(),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreatePeer: %v", err)
+	}
+	t.Cleanup(func() { _ = bob.Close() })
+	sh := NewShell(bob, "bob", "bob")
+
+	// A folder of ours, and a declaration that we follow it from a peer that
+	// is not here. A plausible peer-id rather than a placeholder: the head
+	// path is a hash of the qualified prefix, so a malformed id would fail
+	// for the wrong reason.
+	const absentPeer = "AbsentPeer34567890abcdefghijklmnopqrstuvwxy9"
+	folder, err := workbench.CreateFilesFolder(bob.Store(), "resumed")
+	if err != nil {
+		t.Fatalf("CreateFilesFolder: %v", err)
+	}
+	if err := workbench.SaveFolderFollow(bob.Store(), workbench.FolderFollowBindingData{
+		RemotePeerID: absentPeer,
+		FolderID:     folder.ID,
+		HeadPath:     "irrelevant-for-this-arm",
+	}); err != nil {
+		t.Fatalf("SaveFolderFollow: %v", err)
+	}
+
+	resumed, problems := sh.ResumeDeclaredFolderFollows()
+	if len(problems) != 0 {
+		t.Errorf("resuming a follow whose counterpart is absent reported problems %v — "+
+			"at a cold boot NOTHING is connected, so treating that as a problem reports "+
+			"every declared follow as broken on every start", problems)
+	}
+	if resumed != 1 {
+		t.Fatalf("resumed %d follow(s), want 1 — a durable declaration that no process "+
+			"acts on does not survive anything", resumed)
+	}
+
+	follow, running := sh.RunningFolderFollow(absentPeer, folder.ID)
+	if !running {
+		t.Fatal("the declaration was counted as resumed and no follower is registered")
+	}
+	t.Cleanup(func() { _ = follow.Stop() })
+
+	// It is running WITHOUT a head subscription, which is the state A10-1
+	// requires to be survivable: the timer is the trigger that does not
+	// depend on the far side's head moving.
+	if follow.Subscribed() {
+		t.Error("a follower resumed with no connection cannot hold a head subscription; " +
+			"if it does, this test is not measuring the cold-boot path")
+	}
+	// And it SAYS why, rather than looking healthy.
+	run, ok := follow.Last()
+	if !ok {
+		t.Fatal("a resumed follower with an unreachable counterpart must record a run " +
+			"saying so — a follower that has never run is indistinguishable from one " +
+			"that is working")
+	}
+	if run.Err == "" {
+		t.Error("the recorded run claims success against a peer that is not there")
+	}
+
+	// Idempotent: a second resume, and then `connect`'s restore, must not
+	// stack a second follower on the same pair.
+	again, _ := sh.ResumeDeclaredFolderFollows()
+	if again != 0 {
+		t.Errorf("a second resume started %d more follower(s) for the same pair", again)
+	}
+	restored, _ := RestoreFolderFollows(sh, absentPeer)
+	if restored != 0 {
+		t.Errorf("connect's restore started %d more follower(s) for an already-running pair",
+			restored)
+	}
+}

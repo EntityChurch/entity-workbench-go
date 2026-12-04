@@ -389,3 +389,62 @@ func TestDeleteSaysWhetherItTravels(t *testing.T) {
 		t.Error("the second delete claims to have removed something")
 	}
 }
+
+// TestDeleteNamesTheVersionItRead is `entity-browser-rust`'s `BR-26b-1`, from
+// their `B-198` — a data loss they had and routed as a rule they suggest.
+//
+// ⛔ **The failure it forbids.** A host plans a delete from one view of a path
+// and then unbinds **the path**, so what it actually unbinds is whatever is
+// bound there at that instant. With a folder converging from another device
+// that is routinely a version the person never saw, and the newer version is
+// then unbound by an act that was about the older one. Under file sync *a
+// remote edit landing mid-act is the normal case, not a rare one.*
+//
+// They named `DeleteFilesFile` as the same class, for information rather than
+// as a defect claim, and they were right: it ended in an unconditional
+// `st.Remove`.
+func TestDeleteNamesTheVersionItRead(t *testing.T) {
+	ap := peerStore(t)
+	st := ap.Store()
+	f := aFolder(t, st, "Notes")
+	first, err := workbench.WriteFilesFile(ap, f.ID, "a.txt", []byte("first"),
+		workbench.FilesFileWriteOptions{})
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	stale, bound := st.Get(first.Path)
+	if !bound {
+		t.Fatal("the fixture never bound the record")
+	}
+
+	// What sync does: a newer version of the same file lands at the path.
+	if _, err := workbench.WriteFilesFile(ap, f.ID, "a.txt", []byte("second, from another device"),
+		workbench.FilesFileWriteOptions{}); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+	current, _ := st.Get(first.Path)
+	if current.ContentHash == stale.ContentHash {
+		t.Fatal("the fixture is not testing anything — the second write did not rebind")
+	}
+
+	// The act read the FIRST record, so the delete must not take the second.
+	if _, err := workbench.DeleteFilesFileExpecting(st, f.ID, "a.txt", stale.ContentHash); err == nil {
+		t.Error("a delete naming the version it read unbound a NEWER version instead — this is " +
+			"the B-198 data loss, and the newer version is gone with no record of it")
+	}
+	if _, stillBound := st.Get(first.Path); !stillBound {
+		t.Fatalf("%s was unbound by a delete that named a different version", first.Path)
+	}
+
+	// Naming the version that IS there deletes it.
+	del, err := workbench.DeleteFilesFileExpecting(st, f.ID, "a.txt", current.ContentHash)
+	if err != nil {
+		t.Fatalf("DeleteFilesFileExpecting with the current version: %v", err)
+	}
+	if !del.Removed {
+		t.Error("removed nothing while naming the bound version")
+	}
+	if _, stillBound := st.Get(first.Path); stillBound {
+		t.Errorf("%s is still bound after a matching delete", first.Path)
+	}
+}

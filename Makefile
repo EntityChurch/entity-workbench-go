@@ -79,7 +79,7 @@ export GOTOOLCHAIN ?= $(GO_PIN)
 # includes the same file and uses the caps on every podman build/run.
 include caps.mk
 
-.PHONY: loadtest crossimpl-go twopeer-sync threepeer-sync conflict-semantics gui-drive twopeer-gui consume-live workbench-test console-build console-run test test-each test-each-native test-native test-sdk test-shell test-shellboot test-shellcmd test-shellpanel test-workbench test-programs test-inspect test-publish test-fetch test-bridge perfreview build build-native shell shell-test shell-help shell-once shell-build publish-build publish-serve vcs-build fetch-build go clean clean-strays ensure-bindir image help lint fmt check lint-native lint-perfreview fmt-native
+.PHONY: loadtest crossimpl-go twopeer-sync folder-sync-ws threepeer-sync conflict-semantics gui-drive twopeer-gui consume-live workbench-test console-build console-run test test-each test-each-native test-native test-sdk test-shell test-shellboot test-shellcmd test-shellpanel test-workbench test-programs test-inspect test-publish test-fetch test-bridge perfreview build build-native shell shell-test shell-help shell-once shell-build publish-build publish-serve vcs-build fetch-build go clean clean-strays ensure-bindir image help lint fmt check lint-native lint-perfreview fmt-native
 
 # ============================================================
 # make + podman — bare-box entry points
@@ -149,6 +149,7 @@ help:
 	@echo "    make crossimpl-go  LIVE cross-impl: consume entity-core-go's signed root (podman)"
 	@echo "    make consume-live  LIVE public federation: walk a registry, resolve, follow (network)"
 	@echo "    make twopeer-sync  the SHARE flow, two containers, real TCP + grants (entity-shell)"
+	@echo "    make folder-sync-ws  the FILES FOLDER road over a WebSocket, through the binary"
 	@echo "    make threepeer-sync  fan-out + chain across THREE peers (the topologies 2 cannot express)"
 	@echo "    make gui-drive     press buttons in the REAL Avalonia app and read the window back"
 	@echo "    make twopeer-gui   the SHARE flow, two REAL GUI apps, two containers, real grants"
@@ -249,6 +250,19 @@ doctor:
 		Linux) echo "ok  Linux — the only tested host";; \
 		*) echo "warn  $$(uname -s) — untested; Linux is what CI and the GUI are exercised on";; \
 	esac; \
+	printf '  %-22s ' "competing mounts"; \
+	others=$$(podman ps --filter ancestor=docker.io/library/$(TOOLCHAIN_IMAGE) --format '{{.ID}} {{.CreatedAt}}' 2>/dev/null); \
+	if [ -z "$$others" ]; then echo "ok  no other container holds a :Z mount on this tree"; \
+	else \
+		echo "warn  $$(echo "$$others" | wc -l) container(s) already mounting this tree:"; \
+		echo "$$others" | sed 's/^/  '"$$(printf '%22s' '')"'     /'; \
+		echo "  $(shell printf '%22s' '')     a SECOND :Z bind mount revokes the first container's access"; \
+		echo "  $(shell printf '%22s' '')     mid-run, so a sweep goes red for reasons outside the tree."; \
+		echo "  $(shell printf '%22s' '')     the tell: a suite that 'failed' in 0s, or a missing"; \
+		echo "  $(shell printf '%22s' '')     .test-logs/<suite>.log. Two WEDGED ones sat here for six"; \
+		echo "  $(shell printf '%22s' '')     days (2026-11-27) and no instrument named them."; \
+		echo "  $(shell printf '%22s' '')     fix:  podman stop <id>   (check it is not a live sweep)"; \
+	fi; \
 	echo; \
 	if [ $$fail -ne 0 ]; then echo "  -> blocking problems above. Fix those first."; exit 1; fi; \
 	echo "  -> ready. Try 'make run' (CLI), 'make gui' (desktop), or 'make demo'."
@@ -786,6 +800,45 @@ crossimpl-go:
 # It found two shipped defects on its first run.
 twopeer-sync:
 	bash scripts/twopeer-sync.sh
+
+# folder-sync-ws — the FILES FOLDER road, over a WebSocket, through the
+# shipped binary. THE INTEGRATION GATE FOR FILE SYNC, and it is NOT a
+# variant of twopeer-sync.
+#
+# twopeer-sync above drives the MOUNT / SHARE road. This drives the
+# `folder` verbs — `folder new / versions / write / share / follow /
+# follows` — which is the records `pull` plus the `app/files` byte leg
+# that APP-CONVENTION-FILES Amendment 10 specifies. Before this existed,
+# NO harness in this repo had ever driven those verbs: every gate for the
+# road FILES increment 1 turns on was an in-process Go test in
+# `workbench/`, two peers in one heap on loopback.
+#
+# Two reasons that mattered, both measured rather than argued:
+#
+#   1. In-process gates cannot reach `shellboot.BringUpListener`. The ws
+#      `Addr()` defect fixed 2026-11-27 lived exactly there — a ws peer
+#      advertised and announced nothing — while every `workbench` ws test
+#      passed, because those call `ListenWebSocketReady` directly. Same
+#      shape as the `-listen` flag that accepted an address and bound no
+#      socket: wired everywhere except in the binary an operator runs.
+#   2. The transport. FILES increment 1 is one folder held between a
+#      browser peer and us; a browser cannot listen, it dials, over ws.
+#      Every end-to-end folder run we had ever made used TCP.
+#
+# It found two defects on its FIRST run, both in how the product reports
+# a folder with versions off: `folder follows` rendered `remote_empty, 0
+# file(s) fetched` as "every file is on this device", and `folder share`
+# promised the counterpart could "keep it current by watching its head"
+# for a folder that has no head. Both ends green, nothing transferred —
+# the worst failure available in a cross-implementation run.
+#
+# Outside `test-native` for twopeer-sync's reason: podman, minutes, and a
+# sweep that can go red for the container runtime teaches people to
+# ignore the sweep.
+#
+#   KEEP_UP=1 bash scripts/folder-sync-ws.sh   # leave both peers up
+folder-sync-ws:
+	bash scripts/folder-sync-ws.sh
 
 # threepeer-sync — the topologies two peers cannot express.
 #

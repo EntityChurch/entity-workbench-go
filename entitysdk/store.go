@@ -1,6 +1,7 @@
 package entitysdk
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -281,6 +282,45 @@ func (s *Store) PutCAS(path, typeName string, data interface{}, expected hash.Ha
 		}
 	}
 	return s.Put(path, typeName, data)
+}
+
+// CompareAndRemove unbinds path only while `expected` is the binding
+// there, and is the delete-side counterpart of [Store.PutCAS].
+//
+// ⭐ **Unlike `PutCAS` it is genuinely atomic**, because
+// `store.LocationIndex` declares it (not an optional interface) and the
+// implementation provides the atomicity — *"callers can rely on no torn
+// read-modify-write window across goroutines."* The notifying index emits
+// the same `deleted` change event an ordinary unbind does, so a watcher
+// or a sync loop sees it; an unbind nobody is told about is the failure
+// this method must not have.
+//
+// It exists for `APP-CONVENTION-FILES` F-11's remove under file sync, which
+// `entity-browser-rust` lost data to in the blind form (`B-198`): a host
+// that decides to remove a path from one view of it, and then removes the
+// path, removes whatever is bound there NOW — and with a folder converging
+// from another device, that is routinely a version the person never saw.
+//
+// Returns a 409 conflict Error when the binding does not match, including
+// when nothing is bound. The caller gets the two cases apart from
+// [Store.Has], deliberately: the conflict is one answer here because *the
+// thing I meant to delete is not what is there* covers both.
+func (s *Store) CompareAndRemove(path string, expected hash.Hash) error {
+	if err := s.locationIndex.CompareAndRemove(path, expected); err != nil {
+		var cas *store.CasError
+		if errors.As(err, &cas) {
+			if cas.NotFound {
+				return WrapError(409, "conflict", "no binding at path: "+path, err)
+			}
+			return WrapError(409, "conflict",
+				"current binding at "+path+" does not match expected hash", err)
+		}
+		return WrapError(500, "storage_error", "store.compare-and-remove "+path, err)
+	}
+	if s.log != nil {
+		s.log.Verbosef("store.compare-and-remove %s (expected %s)", path, expected)
+	}
+	return nil
 }
 
 // List returns all entries under prefix, sorted by path. An empty

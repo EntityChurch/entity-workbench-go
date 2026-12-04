@@ -60,6 +60,51 @@ const FilesGetRequestOp = "get-request"
 // FilesGetRequest.
 const filesTreeFrame = "system/tree"
 
+// files_byte_handler.go's response type is the KERNEL's.
+//
+// ⛔ **It was ours for two days and is not any more, and the reason is worth
+// keeping.** `deferred` and `too_large` (D-1 and D-5) were in no kernel on
+// 2026-11-26, so this file carried `FilesGetResponseData` — a deliberate
+// mirror of `types.ContentGetResponseData` with the two fields added under the
+// proposal's own cbor keys, emitted under the kernel's type tag, documented as
+// *"deleted the day core-go lands the fields"* and guarded by a tripwire that
+// was supposed to fail on that day.
+//
+// core-go landed them (K1 step 2) and the mirror is deleted. **The tripwire
+// did not fire**, and that is the finding: it compared the two types' encodings
+// with only `found` and `missing` set, and both fields are `omitempty` — so the
+// kernel growing them changed nothing it was looking at. The kernel's own doc
+// says so in as many words (*"an empty one encodes byte-identically"*), which
+// is the property that made the mirror safe and the tripwire useless at the
+// same time. ⇒ **A tripwire has to be driven by the state it is waiting for**,
+// not by the state it is waiting to leave. Its replacement,
+// `TestKernelResponseCarriesTheTwoBudgetFields`, encodes with both fields SET.
+
+// filesGetRequestFrameLimit is the response budget, in the shape core-go's
+// `ext/localfiles` and `ext/content` both use — the connection's configured
+// budget less a margin for the envelope, read through a STRUCTURAL interface
+// so this package does not import `core/protocol`.
+//
+// ⚠ **The margin is not decoration.** The budget bounds the whole frame and
+// this function bounds only the entities inlined in it, so a response that
+// filled the budget exactly would be refused on the way out by the envelope
+// that carries it — which is the failure A10-3 describes from the other side.
+func filesGetRequestFrameLimit(hctx *handler.HandlerContext) uint64 {
+	const defaultBudget, margin uint64 = 16 * 1024 * 1024, 64 * 1024
+	budget := defaultBudget
+	if hctx != nil && hctx.ConnectionState != nil {
+		if c, ok := hctx.ConnectionState.(interface{ EffectiveFrameBudget() uint64 }); ok {
+			budget = c.EffectiveFrameBudget()
+		}
+	}
+	if budget <= margin {
+		// A budget at or under the margin cannot carry anything; 1 makes
+		// every entity `too_large` rather than making the arithmetic wrap.
+		return 1
+	}
+	return budget - margin
+}
+
 // FilesGetRequest serves `app/files` `get-request`: the blob a file record
 // names, and the chunks that blob lists, for a caller who may read the
 // file's own path.
@@ -150,14 +195,29 @@ func FilesGetRequest(ctx context.Context, req *handler.Request) (*handler.Respon
 		return handler.NewErrorResponse(400, "invalid_params", "hashes list is required")
 	}
 
-	admissible, blobClosure := admissibleForRecord(hctx, rec)
+	admissible, closureOrder := admissibleForRecord(hctx, rec)
 
 	// Non-nil so ECF encodes empty arrays rather than null — the V7 §3.3
 	// array-shape contract, and the same choice the kernel's content handler
-	// makes for the same reason.
+	// makes for the same reason. `deferred` and `too_large` are `omitempty`
+	// and stay nil, so a response that defers nothing is unchanged on the wire.
 	found := make([]hash.Hash, 0, len(getReq.Hashes))
 	missing := make([]hash.Hash, 0)
+	var deferredHashes, tooLarge []hash.Hash
 	included := make(map[hash.Hash]entity.Entity, len(getReq.Hashes))
+
+	// A10-3's budget. ⛔ **Before this, the loop below inlined whatever the
+	// record admitted** — the blob plus its whole chunk closure — so a file
+	// larger than the frame built a response the connection is required to
+	// refuse on the way out, and the file was unfetchable with every layer
+	// reporting success. `FILES-OVER-ONE-FRAME` is the falsifier.
+	limit := filesGetRequestFrameLimit(hctx)
+	var running uint64
+	// Once a requested entity has not fitted, every later admissible one is
+	// deferred without being measured: D-1 allows including a later smaller
+	// entity, and not doing so is the simpler contract to reason about — a
+	// caller's second request is the same list minus what arrived, in order.
+	budgetReached := false
 
 	for _, want := range getReq.Hashes {
 		ent, held := admissible[want]
@@ -166,24 +226,86 @@ func FilesGetRequest(ctx context.Context, req *handler.Request) (*handler.Respon
 			missing = append(missing, want)
 			continue
 		}
-		included[want] = ent
-		// §4.3 inline-include: a blob is served with the chunks it lists, or
-		// a reader receives a blob it cannot resolve and has to come back for
-		// each chunk by name. The group is all-or-nothing for the blob.
-		if want == rec.Content {
-			for h, ce := range blobClosure {
-				included[h] = ce
+		if budgetReached {
+			deferredHashes = append(deferredHashes, want)
+			continue
+		}
+		size, err := encodedEntitySize(ent)
+		if err != nil {
+			return nil, fmt.Errorf("size %s for %s: %w", want, FilesGetRequestOp, err)
+		}
+		switch {
+		case size > limit:
+			// D-5: terminal on THIS connection and nowhere else. It goes in
+			// `missing` as well as `too_large`, because `too_large` is defined
+			// as a subset of `missing` — a caller that does not know the field
+			// still sees a terminal answer rather than waiting forever.
+			missing = append(missing, want)
+			tooLarge = append(tooLarge, want)
+		case running+size > limit:
+			deferredHashes = append(deferredHashes, want)
+			budgetReached = true
+		default:
+			running += size
+			included[want] = ent
+			found = append(found, want)
+			// §4.3 inline-include: a blob is served with the chunks it lists,
+			// or a reader receives a blob it cannot resolve and has to come
+			// back for each chunk by name.
+			//
+			// ⚠ **The group is no longer all-or-nothing, and it cannot be.**
+			// A blob whose closure exceeds the budget is exactly the case A10-3
+			// exists for. The chunks are inlined in the blob's own order while
+			// they fit; the rest are simply not included, and are NOT listed in
+			// `deferred` — D-1 defines that field as *requested* hashes, and
+			// these were not requested. A caller comes back for them by name,
+			// which is what both hosts' byte legs already do (they re-ask by
+			// what their own store still lacks).
+			if want == rec.Content {
+				for _, ch := range closureOrder {
+					ce, ok := admissible[ch]
+					if !ok {
+						continue
+					}
+					csize, err := encodedEntitySize(ce)
+					if err != nil {
+						return nil, fmt.Errorf("size %s for %s: %w", ch, FilesGetRequestOp, err)
+					}
+					if running+csize > limit {
+						break
+					}
+					running += csize
+					included[ch] = ce
+				}
 			}
 		}
-		found = append(found, want)
 	}
 
-	respData := types.ContentGetResponseData{Found: found, Missing: missing}
+	respData := types.ContentGetResponseData{
+		Found: found, Missing: missing,
+		Deferred: deferredHashes, TooLarge: tooLarge,
+	}
 	resultEntity, err := respData.ToEntity()
 	if err != nil {
 		return nil, fmt.Errorf("encode %s response: %w", FilesGetRequestOp, err)
 	}
 	return &handler.Response{Status: 200, Result: resultEntity, Included: included}, nil
+}
+
+// encodedEntitySize is what one entity costs in the response, measured the
+// way it will be encoded.
+//
+// ⚠ **Not `len(ent.Data)`.** The envelope, the type tag and the hash are part
+// of what the frame carries, and a budget checked against the payload alone
+// under-counts every entity — which is the same correction arch put to
+// `entity-browser-rust` as A-26f-4 (*count the encoded size, not
+// `e.data.len()`*).
+func encodedEntitySize(ent entity.Entity) (uint64, error) {
+	raw, err := ecf.Encode(ent)
+	if err != nil {
+		return 0, err
+	}
+	return uint64(len(raw)), nil
 }
 
 // filesFileRecordAt reads the `app/files/file` bound at path, if one is.
@@ -222,23 +344,32 @@ func filesFileRecordAt(hctx *handler.HandlerContext, path string) (filesplane.Fi
 // admissibleForRecord is the set one file record admits: its blob, and the
 // chunks that blob lists. Nothing else, at any depth.
 //
-// It returns the chunk closure separately so the caller can serve it
-// alongside the blob (§4.3) without re-deriving it, and so that a chunk
-// requested BY NAME is still served on its own — a reader that already holds
-// the blob asks for chunks individually, which is the ordinary resume case.
+// It returns the chunk closure as an **ORDERED list of hashes** beside the
+// map, so the caller can serve it alongside the blob (§4.3) without
+// re-deriving it, and so that a chunk requested BY NAME is still served on its
+// own — a reader that already holds the blob asks for chunks individually,
+// which is the ordinary resume case.
+//
+// ⚠ **Ordered, where it used to be a second map, and the order is the blob's
+// own.** A frame-budgeted inline closure (A10-3) includes a prefix of the
+// chunks and stops; from a map that prefix is whichever ones Go's iteration
+// happened to reach, so two identical requests would return different chunk
+// sets and a resuming caller would re-ask for a different gap each round. The
+// blob's order makes the truncation deterministic, which is what makes the
+// resume converge.
 //
 // ⚠ **A hash absent from the store is absent from the map**, so the one
 // `missing` branch covers *inadmissible* and *not held* without the caller
 // having to tell them apart — which is the point (A5-1, core `-L` L2).
 func admissibleForRecord(hctx *handler.HandlerContext, rec filesplane.FileData) (
-	map[hash.Hash]entity.Entity, map[hash.Hash]entity.Entity,
+	map[hash.Hash]entity.Entity, []hash.Hash,
 ) {
 	admissible := make(map[hash.Hash]entity.Entity, 8)
-	closure := make(map[hash.Hash]entity.Entity, 8)
+	var closureOrder []hash.Hash
 
 	blobEnt, ok := hctx.Store.Get(rec.Content)
 	if !ok {
-		return admissible, closure
+		return admissible, closureOrder
 	}
 	admissible[rec.Content] = blobEnt
 
@@ -248,7 +379,7 @@ func admissibleForRecord(hctx *handler.HandlerContext, rec filesplane.FileData) 
 		// itself stays admissible: the caller may legitimately want the
 		// record's own content hash, and refusing it here would answer a
 		// decode failure of ours as a hash they may not read.
-		return admissible, closure
+		return admissible, closureOrder
 	}
 	for _, ch := range blob.Chunks {
 		ce, ok := hctx.Store.Get(ch)
@@ -256,9 +387,9 @@ func admissibleForRecord(hctx *handler.HandlerContext, rec filesplane.FileData) 
 			continue
 		}
 		admissible[ch] = ce
-		closure[ch] = ce
+		closureOrder = append(closureOrder, ch)
 	}
-	return admissible, closure
+	return admissible, closureOrder
 }
 
 // FilesHandlerSpec is the declaration the SDK registers `app/files` with.

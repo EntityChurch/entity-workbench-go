@@ -139,6 +139,20 @@ const (
 	catchUpIdleDutyDivisor = 100
 )
 
+// catchUpBand is this loop's band. ⭐ **The RULE moved to
+// `workbench.AdaptiveIntervalBand` and this is now the band it is applied
+// with**, because `workbench.FolderFollow` needs the same rule for FILES
+// A10-1's timer and a second implementation of it would rot. The numbers,
+// their justification and the measurement behind them are unchanged and stay
+// documented here, where they were earned; what left is the arithmetic.
+var catchUpBand = workbench.AdaptiveIntervalBand{
+	Base:            DefaultCatchUpInterval,
+	Min:             MinCatchUpInterval,
+	Max:             MaxCatchUpInterval,
+	BackoffFactor:   catchUpBackoffFactor,
+	IdleDutyDivisor: catchUpIdleDutyDivisor,
+}
+
 // settledCeiling is how far this loop is allowed to back off for a folder
 // whose passes cost `passDuration` — DERIVED, where it used to be the flat
 // MaxCatchUpInterval constant.
@@ -176,14 +190,7 @@ const (
 // The floor is DefaultCatchUpInterval and not something smaller because
 // below that the loop stops being a safety net and starts being a poller.
 func settledCeiling(passDuration time.Duration) time.Duration {
-	ceiling := passDuration * catchUpIdleDutyDivisor
-	if ceiling < DefaultCatchUpInterval {
-		ceiling = DefaultCatchUpInterval
-	}
-	if ceiling > MaxCatchUpInterval {
-		ceiling = MaxCatchUpInterval
-	}
-	return ceiling
+	return catchUpBand.SettledCeiling(passDuration)
 }
 
 // nextCatchUpInterval is the adaptive rule, as a pure function so it can
@@ -221,26 +228,11 @@ func settledCeiling(passDuration time.Duration) time.Duration {
 // failure — it burns the peer, and it re-reads a moving target instead
 // of letting the burst settle.
 func nextCatchUpInterval(current, passDuration time.Duration, recovered, incomplete int) time.Duration {
-	var next time.Duration
-	if recovered > 0 || incomplete > 0 {
-		next = MinCatchUpInterval
-	} else {
-		next = current * catchUpBackoffFactor
-		if next < MinCatchUpInterval {
-			next = MinCatchUpInterval
-		}
-		// The ceiling is DERIVED from what a pass costs, not a flat ten
-		// minutes — see settledCeiling. A cheap folder rests at the base
-		// rate instead of climbing to a ten-minute blind spot.
-		if ceiling := settledCeiling(passDuration); next > ceiling {
-			next = ceiling
-		}
-	}
-	// Never spend more than half the wall clock catching up.
-	if next < passDuration {
-		next = passDuration
-	}
-	return next
+	// The `busy` signal for THIS loop is `recovered > 0 || incomplete > 0`,
+	// and the two arms are not a refinement of each other — see Incomplete's
+	// own comment on CatchUpResult. The arithmetic is
+	// workbench.AdaptiveIntervalBand.Next.
+	return catchUpBand.Next(current, passDuration, recovered > 0 || incomplete > 0)
 }
 
 // CatchUpResult is what one pass over every sync binding did.

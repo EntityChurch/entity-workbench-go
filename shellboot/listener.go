@@ -72,6 +72,18 @@ type ListenerInfo struct {
 	// port was used instead. Only possible with Config.ListenFallback.
 	FellBack bool
 
+	// PortUnknown reports that the listener bound successfully and this
+	// process cannot find out on which port. It is reachable by exactly
+	// one route today: a `ws` bind on port 0, where core-go chooses the
+	// port inside its own listener and exposes it nowhere.
+	//
+	// ⚠ **It is rendered, because the alternative is BoundAddr reading as
+	// though port 0 were bound** — and an operator who takes that at face
+	// value hands out an address nothing can dial. Advertisement and mDNS
+	// both refuse in this state, which is correct; the summary line has to
+	// say why rather than looking like an ordinary bind.
+	PortUnknown bool
+
 	// AdvertisedURL is the dial URL published as this peer's transport
 	// profile, or "" when advertisement failed.
 	AdvertisedURL string
@@ -96,6 +108,11 @@ func (li *ListenerInfo) Summary() string {
 		return "not listening (outbound only)"
 	}
 	s := "listening on " + li.BoundAddr
+	if li.PortUnknown {
+		s = "listening on " + li.BoundAddr +
+			" (bound, but on a port this process cannot read back — a ws listener does not report one;" +
+			" bind a concrete port to be dialable)"
+	}
 	if li.FellBack {
 		s += " (requested " + li.Requested + " — in use, took an ephemeral port)"
 	}
@@ -164,9 +181,15 @@ func BringUpListener(ctx context.Context, ap *entitysdk.AppPeer, cfg Config) (*L
 	// ask for directly — the requested address names no port at all, and
 	// every downstream consumer (advertise, mDNS, the panel, the operator)
 	// needs the real one.
+	// ⚠ ListenAddrForDiscovery, not Addr(): a ws listener is invisible to
+	// `Peer.Addr()` (core-go keeps its own socket), so this read-back silently
+	// did not happen on the ws road — which is the road a browser peer, and
+	// therefore FILES increment 1, has to use.
 	li.BoundAddr = bindAddr
-	if addr := ap.Addr(); addr != nil {
-		li.BoundAddr = addr.String()
+	if addr := ap.ListenAddrForDiscovery(); addr != "" {
+		li.BoundAddr = addr
+	} else if _, port, perr := net.SplitHostPort(bindAddr); perr == nil && port == "0" {
+		li.PortUnknown = true
 	}
 
 	li.AdvertisedURL, li.AdvertiseErr = advertiseListener(ap, cfg.AdvertiseURL, scheme, li.BoundAddr, wsPath)

@@ -8,6 +8,41 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
 
 ---
 
+- ⛔⭐ **`W-25c-4` WAS OURS, AND THE FOUR ENTRIES BELOW ARE SUPERSEDED — SOLVED 2026-11-27 BY THE
+  CAPTURE THEY ASKED FOR.** Read this one; the rest are kept because the way they were wrong is the
+  lesson.
+  **`entitysdk/app.go` built core-go's `ext/discovery/mdns` backend into a LOCAL VARIABLE,
+  registered it, and dropped the reference — so nothing ever called its `Close`.** The watcher
+  starts at **registration** (`SetObserveCallback` starts it when the observe hook is non-nil), so
+  **every peer with a `ListenAddr` leaked one**, and it is not a passive leak: each browse cycle runs
+  `discovery.Handler.observe` → `writeLocked` → `PeerBinder.Bind` → `NamespacedIndex.Set` →
+  `NotifyingLocationIndex.Set` → **`SqliteLocationIndex.Set`** → `database/sql` Exec. ⇒ **A closed
+  peer's watcher keeps opening and closing connections against its own database file**, and the next
+  `Bootstrap` of that path reads `PRAGMA user_version` into a teardown and gets `SQLITE_BUSY`.
+  **The capture, in the 2026-11-27 sweep:** **62 live `runWatcher` goroutines out of 85**, six
+  descriptors on `store.db`/`-wal`/`-shm` held by **our own** process, and one goroutine inside
+  sqlite's `_unixShmUnmap` / `_robust_close` reached from `SqliteLocationIndex.Set` — the defect
+  caught mid-write rather than inferred.
+  **Fixed:** the backend is retained on `AppPeer` and closed at the top of `AppPeer.Close()`, before
+  `peer.Close()`, with the rendezvous backend. **Gated:** `entitysdk/mdns_watcher_lifecycle_test.go`,
+  witnessed. Routed as `-27-c`.
+  ⚠ **Three lessons, and the first two are about how long we looked in the wrong place.**
+  **(a) We filed it against the KERNEL for two sessions and core-go built a fix for it** (*shutdown
+  waits for every store writer before the store closes*). Neither their fix nor ours could work,
+  because **the writer belonged to a backend the SDK constructs and the peer never sees** — it is
+  invisible to any wait the peer performs. *Before filing a lifecycle defect upstream, enumerate the
+  goroutines YOUR OWN layer starts and never stops.*
+  **(b) ⛔ The 2026-11-25 capture was read as ruling out the goroutine hypothesis, and it was silent
+  about it.** It found nothing holding the file and the `-wal`/`-shm` already gone; the entry below
+  carries the correct caveat — *"nothing holds it now does not establish what held it then"* — and we
+  read past our own sentence. **A negative capture of ONE firing is not a negative about the
+  defect.**
+  **(c) The instrument was right and the patience was the cost.** The capture harness was built on
+  11-25 because *"an instruction to capture something at the moment of failure is worth nothing
+  unless the harness captures it"*. It fired twice: once uninformatively, once conclusively. ⇒ A
+  capture that comes back empty is not a failed instrument, and deleting it after the first empty
+  result would have cost the answer.
+
 - **⭐⛔ `W-25c-4` IS A CLOSE-ORDERING RACE, NOT A GOROUTINE HOLDING THE FILE — MEASURED 2026-11-25
   BY THE CAPTURE, ON ITS FIRST REAL FIRING.** At the refusal, within milliseconds:
   **`lsof` reports no process holding the `db`, and the `/proc/self/fd` scan reports none of ours
@@ -576,3 +611,91 @@ this arm vacuous?*
 which are kernel trace, so a 6-minute run produces no usable information and has to be repeated.
 `make test-each` writes `.test-logs/<suite>.log` for exactly this reason — **prefer it**, or
 `grep -E '^--- FAIL|^ok|^FAIL'` rather than `tail`.
+
+## ⛔ A gate's witness must be the state it is waiting FOR — AP142, 2026-11-27
+
+**`TestFilesGetResponseMirrorsKernelShape` was green on the day it existed to fail.** It guarded
+`FilesGetResponseData`, a deliberate two-day mirror of the kernel's content-response carrying D-1's
+`deferred` and D-5's `too_large` while no kernel had them, and its header said so: *"fails the day
+the kernel grows the fields, which is the signal to delete this."* core-go landed them (K1 step 2)
+and nothing rang. It compared our encoding with the kernel's using **only `found` and `missing`**,
+and both new fields are `omitempty`.
+
+**The expensive part is where the blind spot came from.** It is the *same fact* that made the mirror
+safe to ship — the kernel's own doc says *"an empty one encodes byte-identically"* — so the safety
+argument and the alarm's failure were one property, written a paragraph apart in the same file, by
+the same session. Nobody was careless; the witness was chosen from the pre-condition.
+
+⇒ **Write the witness in the post-condition's terms.** `TestKernelResponseCarriesTheTwoBudgetFields`
+encodes with both fields **set**, asserts the keys are on the wire, and round-trips them through the
+kernel's own decoder — so it fails if a kernel ever *drops* them too, which is the same silence in
+the other direction.
+
+⚠ **This is the second control of ours to report clean while switched off**; the first was
+`CANONICAL-DOCS.toml`'s `kind` vocabulary silently ignoring an unknown value. **Two shapes, one
+class: a check whose green is compatible with the thing it watches for.** A third instance makes it
+a discipline. The question to ask of any new gate, beside D30's: *what would this print if the thing
+it watches for had already happened?*
+
+## ⛔ The FILES folder road had no harness at all until 2026-11-27 — and `twopeer-sync` is not it
+
+**`make folder-sync-ws` is the integration gate for file sync. `make twopeer-sync` is not, and the
+two are easy to confuse because both say *sync*.** twopeer-sync drives the **mount / share** road.
+The `folder` verbs — `folder new / versions / write / share / follow / follows`, the records `pull`
+plus the `app/files` byte leg that `APP-CONVENTION-FILES` Amendment 10 specifies — **had never been
+driven by any harness.** Every gate for them was an in-process Go test in `workbench/`: two peers in
+one heap on loopback.
+
+Two things that costs, both measured the day the harness existed:
+
+- **An in-process gate cannot reach `shellboot.BringUpListener`.** The ws `Addr()` defect — a
+  ws-bound peer advertising and announcing nothing — lived exactly there, while every `workbench`
+  ws test passed, because those call `ListenWebSocketReady` directly. **Same shape as the `-listen`
+  flag that accepted an address and bound no socket:** wired everywhere except in the binary an
+  operator runs. That is now three instances of that shape in this repo (`-listen`,
+  `BlobResolveHandler`, `Engine.Load`) plus this one.
+- **Transport coverage was a single point.** `twopeer-sync.sh` and `threepeer-sync.sh` both pass a
+  bare `0.0.0.0:$PORT`, which `parseListenAddr` classifies as **tcp**, and every `ws://` test in the
+  tree was unit-level — address parsing, profile shape, scheme routing. **No folder, no pull and no
+  byte leg had ever crossed a WebSocket**, which is the only transport a browser peer can offer and
+  therefore the only one FILES increment 1 can use.
+
+⚠ **Before quoting either harness, check which road it drives.** A green `twopeer-sync` is not
+evidence about `folder follow`, and neither is evidence about another implementation: both run two
+`entity-workbench-go` peers.
+
+## ⛔ Assert on what the subject HOLDS, not on how it describes its last run — AP145, 2026-11-27
+
+**The folder harness passed a phase while the peer under test held nothing.** It waited for
+`folder follows` to print *"every file is on this device"* — deliberately, because
+`folderFollowRunLine`'s own header says it *"never reports a run as simply fine"*, which made the
+sentence look like a safe witness. It printed, and `folder show` on that same peer seconds later
+answered *"nothing is bound at `files/…/.folder` and its prefix is empty."*
+
+The cause was a `remote_empty` run falling through to the default arm. **But the transferable part is
+the witness, not the bug:** a rendered sentence is a *description*, and a description is produced by
+the same code whose behaviour is under test. When the harness trusts it, **the surface's wording
+becomes the gate's correctness condition** — so a future reword silently changes what the gate
+asserts, in either direction.
+
+⇒ **Poll for the artifact.** `wait_for_show` asks `folder show` for the filename; the fetch **count**
+is in the run-line pattern so the arm cannot be satisfied by a run that fetched nothing. The
+precedent was already in the tree — `twopeer-sync`'s header argues for comparing **bytes on disk**
+rather than counting tree entries, *"a count passes while the operator's folder is empty"* — and the
+folder harness, written months later, did not inherit it because the folder road has no disk.
+
+⚠ **Third member of AP142's class** (*a check whose green is compatible with the thing it watches
+for*), and the first outside unit tests. Filed as a shape of **D30** rather than a new discipline,
+because D30 already says to name the property that would make an arm vacuous.
+
+## Start a sweep after the last edit, not before the last third of the work
+
+`make test-each` runs in podman over a **bind mount of the live tree**, so a suite that begins before
+an edit compiles different code from one that begins after it. A sweep started to "use the time"
+while work continues produces a table that is not about any one tree state, and the honest handling
+is to re-run — which costs more than waiting would have. 2026-11-27: one full ~12-minute sweep
+discarded unquoted for exactly this reason.
+
+**This is the same coupling that bit us from a NEIGHBOUR's tree on 11-25** (`AP138`'s second half:
+22 of 23 reds met core-go's uncommitted branch). Self-inflicted is the easier version — it has one
+owner.

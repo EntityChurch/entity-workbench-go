@@ -282,6 +282,25 @@ func (d FilesFileDelete) Travelled() bool { return d.Road == FilesDeleteAutoVers
 // would be wrong is letting them believe it reached their other devices
 // when it has not — or, now, telling them it never will when it will.
 func DeleteFilesFile(st *Store, folderID, rel string) (FilesFileDelete, error) {
+	return DeleteFilesFileExpecting(st, folderID, rel, hash.Hash{})
+}
+
+// DeleteFilesFileExpecting is [DeleteFilesFile] for a caller that knows
+// which version of the file it is deleting.
+//
+// ⭐ **This is the form `entity-browser-rust`'s `BR-26b-1` asks for**: *a
+// host that removes a file record by a person's act MUST remove it only
+// while it is the record that act read.* A zero `expected` means *whatever
+// is bound at the moment of the call*, which closes the read-to-unbind
+// window and nothing more; passing the hash a surface actually showed
+// somebody closes the window that matters — the one between a person seeing
+// a file and deciding to delete it, which under file sync is long enough
+// for another device's edit to land.
+//
+// A surface with a listing in front of a person SHOULD pass what it listed.
+// The CLI verb does not, yet, because a path typed at a prompt was read from
+// nothing; that is honest rather than a gap.
+func DeleteFilesFileExpecting(st *Store, folderID, rel string, expected hash.Hash) (FilesFileDelete, error) {
 	if st == nil {
 		return FilesFileDelete{}, fmt.Errorf("DeleteFilesFile: nil store")
 	}
@@ -313,12 +332,50 @@ func DeleteFilesFile(st *Store, folderID, rel string) (FilesFileDelete, error) {
 	// that did not happen, for a file still bound at its path and still
 	// listed in the folder. Refuse instead — the error reaches the same
 	// surface the note would have.
-	removed, err := st.Remove(path)
-	if err != nil {
-		return FilesFileDelete{}, fmt.Errorf(
-			"delete %s: the file is still bound at its path: %w", path, err)
+	// ⭐ **The unbind is CONDITIONAL on the record this call read** — a
+	// compare-and-remove, `entity-browser-rust`'s `B-198` class.
+	//
+	// They lost data to the blind form and routed it as `BR-26b-1`: a host
+	// that plans a remove from one view of a path and then unbinds the path
+	// **blind** unbinds whatever is there now, and under file sync *a remote
+	// edit landing mid-act is the normal case, not a rare one.* They named
+	// this function as the same class, for information rather than as a defect
+	// claim, and they were right: it ended in an unconditional `st.Remove`.
+	//
+	// ⚠ **This closes the window between the read and the unbind, which is
+	// the half that needs no ruling.** The other half — *the version the
+	// person's ACT read*, which for a long-lived surface is older than
+	// anything this call can see — needs an expectation passed in from the
+	// caller, and its shape is `BR-26b-1`, owed by arch before I1's run. When
+	// it lands, it is a parameter here and this read becomes the fallback.
+	want := expected
+	if want.IsZero() {
+		ent, bound := st.Get(path)
+		if !bound {
+			// Nothing at the path, and the caller named no version. Keep the
+			// unconditional form so *already gone* stays `Removed: false` and
+			// not an error — a person deleting a file twice has not done
+			// anything wrong. A caller that DID name a version gets the
+			// conflict instead, because *the thing I meant to delete is not
+			// there* is exactly what it asked to be told.
+			removed, err := st.Remove(path)
+			if err != nil {
+				return FilesFileDelete{}, fmt.Errorf(
+					"delete %s: the file is still bound at its path: %w", path, err)
+			}
+			out.Removed = removed
+			return out, nil
+		}
+		want = ent.ContentHash
 	}
-	out.Removed = removed
+	if err := st.CompareAndRemove(path, want); err != nil {
+		return FilesFileDelete{}, fmt.Errorf(
+			"delete %s: the file changed while this delete was being made, so nothing was "+
+				"unbound — read it again and delete the version you meant (F-11; the newer "+
+				"binding is almost always a change that arrived from another device): %w",
+			path, err)
+	}
+	out.Removed = true
 	return out, nil
 }
 

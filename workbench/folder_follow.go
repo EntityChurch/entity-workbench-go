@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 
@@ -192,7 +193,50 @@ const (
 	FolderFollowTriggerStart = "start"
 	// FolderFollowTriggerHead is the counterpart's head moving.
 	FolderFollowTriggerHead = "head-change"
+	// FolderFollowTriggerTimer is the periodic run, and it is the one FILES
+	// A10-1 makes a `[MUST]`.
+	//
+	// ⛔ **Why a head subscription is not enough, which is the whole of
+	// A10-1's second bullet.** Every other trigger here depends on the far
+	// side *writing*. So a file the holder once failed to serve — refused,
+	// dropped, over the frame budget, unreachable for a minute — waits until
+	// somebody edits the folder, and *that person is not coming*. The records
+	// are converged, the head is equal at both ends, nothing retries, and
+	// nothing reports a problem. `FILES-SWEEP-RETRIES` is the falsifier and
+	// this constant is the fix.
+	//
+	// It is also what makes a declared follow resume after a restart with no
+	// `connect` typed: a run that cannot reach the counterpart is a cheap
+	// failed run, and the next tick tries again. **It does not dial** — see
+	// [FolderFollow.ensureSubscribed].
+	FolderFollowTriggerTimer = "timer"
 )
+
+// DefaultFolderFollowInterval is where a settled follower rests.
+//
+// A minute, which is `shellcmd`'s catch-up base and Syncthing's default
+// rescan interval — not a coincidence, it is the rate this class of tool has
+// converged on. A10-1 leaves the interval to the host (*"The interval is the
+// host's"*), and `folderFollowBand` makes the resting rate a function of what
+// a pass actually costs rather than this constant alone.
+const DefaultFolderFollowInterval = 60 * time.Second
+
+// folderFollowBand is this loop's adaptive band — the rule is
+// [AdaptiveIntervalBand] and the numbers are `shellcmd/catchup.go`'s, because
+// both loops exist for the same reason at the same cost.
+//
+// ⚠ **`busy` here is *this run left bytes pending or a path conflicted*, and
+// deliberately NOT *this run failed*.** An unreachable holder backs off: A10-1's
+// SHOULD is that an unreachable holder ends the byte leg toward it for the run,
+// and a 5-second retry against a peer that is switched off is the opposite of
+// that.
+var folderFollowBand = AdaptiveIntervalBand{
+	Base:            DefaultFolderFollowInterval,
+	Min:             5 * time.Second,
+	Max:             10 * time.Minute,
+	BackoffFactor:   2,
+	IdleDutyDivisor: 100,
+}
 
 // FolderFollowRun is what one convergence attempt did. **Every field exists
 // because a surface has to be able to say which part worked**: a run that
@@ -215,10 +259,43 @@ type FolderFollowRun struct {
 	RuleAgreed bool
 	// Fetched and Pending are the byte leg's accounting.
 	Fetched, Pending int
+	// Retryable is the subset of Pending another run on this connection could
+	// still bring — [FolderBytes.Retryable].
+	//
+	// ⚠ **It is the loop's `busy` signal and Pending is not.** A folder whose
+	// only gap is a file too large for this connection (D-5) is pending
+	// forever and is **settled**: keying the cadence on Pending would hold
+	// that follower at the 5-second floor permanently, re-asking for a file
+	// the connection cannot carry, which is the exact loop D-5 exists to end.
+	Retryable int
 	// Err is why this run did not complete, and it is a REASON and never a
 	// flag. Empty means the run completed; it does not mean every byte
 	// arrived — that is Pending.
 	Err string
+	// Duration is what this run cost. It is the input to the next interval
+	// ([AdaptiveIntervalBand.SettledCeiling]), so a big folder backs away
+	// from its own cost instead of occupying the peer — which is the reason
+	// the field exists rather than being observability.
+	Duration time.Duration
+}
+
+// busy reports whether this run leaves work another run on this connection
+// could make progress on — the cadence's only signal (see [folderFollowBand]).
+//
+// ⛔ **Three things are deliberately NOT busy, and each one was a way to build
+// a loop that never rests or never retries:**
+//
+//   - **`Err != ""`.** An unreachable counterpart backs off; A10-1's SHOULD is
+//     that an unreachable holder ends the byte leg toward it for the run, and a
+//     five-second retry against a switched-off peer is the opposite.
+//   - **`Pending` without `Retryable`.** That is D-5's state: a file too large
+//     for this connection is pending forever and asking again cannot change
+//     it. Keying on Pending holds the follower at the floor permanently,
+//     re-asking for a file the connection cannot carry — the exact loop D-5
+//     exists to end.
+//   - **A clean run.** Nothing to do is the whole point of backing off.
+func (r FolderFollowRun) busy() bool {
+	return r.Retryable > 0 || len(r.Conflicts) > 0
 }
 
 // Converged reports whether this run left the folder fully here: the records
@@ -243,6 +320,23 @@ type FolderFollowOptions struct {
 	// HistoryLimit bounds the retained run history. Zero means
 	// [DefaultFolderFollowHistory].
 	HistoryLimit int
+	// Interval is where this follower's timer rests. Zero means
+	// [DefaultFolderFollowInterval]. The loop adapts within the band from
+	// here, so this is the starting rate and not a fixed period.
+	Interval time.Duration
+	// ResumeUnreachable makes a counterpart that cannot be reached a
+	// RECORDED RUN rather than a failed start.
+	//
+	// ⭐ **This is the difference between the two callers, and it is a real
+	// distinction rather than a knob.** A person typing `folder follow` is
+	// making an assertion about a peer they expect to be there, and a typo
+	// should fail in their face. A **restore at boot** is replaying a
+	// declaration the person already made, at a moment when nothing has
+	// dialled anything yet — and failing there would report every declared
+	// follow as broken on every cold start. With this set, the follower is
+	// established, says why it has not converged, and converges on the first
+	// tick after a route to the counterpart exists.
+	ResumeUnreachable bool
 }
 
 // DefaultFolderFollowHistory is how many runs a follower remembers.
@@ -262,14 +356,31 @@ type FolderFollow struct {
 	headPath       string
 	limit          int
 	onRun          func(FolderFollowRun)
+	events         []string
+	base           time.Duration
 
-	sub  *entitysdk.Subscription
 	stop chan struct{}
 	done chan struct{}
 
 	mu   sync.Mutex
+	sub  *entitysdk.Subscription
 	runs []FolderFollowRun
 	seq  int
+}
+
+// subscription reads the current subscription under the lock. ⚠ `sub` moved
+// under `mu` when the timer gained the ability to RE-subscribe: before that it
+// was written once before the loop started, and a plain field was safe.
+func (f *FolderFollow) subscription() *entitysdk.Subscription {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sub
+}
+
+func (f *FolderFollow) setSubscription(sub *entitysdk.Subscription) {
+	f.mu.Lock()
+	f.sub = sub
+	f.mu.Unlock()
 }
 
 // FolderID, RemotePeer and HeadPath report what this follower is following.
@@ -277,13 +388,23 @@ func (f *FolderFollow) FolderID() string   { return f.folderID }
 func (f *FolderFollow) RemotePeer() string { return f.remotePeer }
 func (f *FolderFollow) HeadPath() string   { return f.headPath }
 
-// SubscriptionID is the kernel subscription behind this follower.
+// SubscriptionID is the kernel subscription behind this follower, and is
+// empty when there is none — which is a real state now that a follower
+// outlives its subscription (see [FolderFollowOptions.ResumeUnreachable]).
 func (f *FolderFollow) SubscriptionID() string {
-	if f.sub == nil {
+	sub := f.subscription()
+	if sub == nil {
 		return ""
 	}
-	return f.sub.ID()
+	return sub.ID()
 }
+
+// Subscribed reports whether this follower currently holds a head
+// subscription. **Distinct from running**: a follower with no subscription is
+// still converging on its timer, which is what A10-1 requires of it, and a
+// surface that reported it as stopped would send a person to re-issue a follow
+// that is working.
+func (f *FolderFollow) Subscribed() bool { return f.subscription() != nil }
 
 // Runs is the retained run history, oldest first.
 func (f *FolderFollow) Runs() []FolderFollowRun {
@@ -342,6 +463,10 @@ func StartFolderFollow(
 	if limit <= 0 {
 		limit = DefaultFolderFollowHistory
 	}
+	base := opts.Interval
+	if base <= 0 {
+		base = DefaultFolderFollowInterval
+	}
 
 	// The counterpart's head for THEIR copy of the folder. The derivation is
 	// the kernel's (`entitysdk.RevisionHeadPath` → `revision.PrefixHash`) and
@@ -352,27 +477,55 @@ func StartFolderFollow(
 
 	f := &FolderFollow{
 		ap: ap, folderID: folderID, remotePeer: remotePeer, remoteFolderID: remoteID,
-		headPath: headPath, limit: limit, onRun: opts.OnRun,
-		stop: make(chan struct{}), done: make(chan struct{}),
-	}
-
-	sub, err := ap.SubscribeAt(remotePeer, headPath, entitysdk.SubscribeOpts{
+		headPath: headPath, limit: limit, onRun: opts.OnRun, base: base,
 		// `created` as well as `updated`: the counterpart may have no history
 		// for this folder yet, in which case their head does not exist and the
 		// first commit CREATES it. Watching only `updated` follows a folder
 		// that is already being written and silently never starts for a folder
 		// that is not.
-		Events: []string{"created", "updated"},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("subscribe to %s's head for folder %s at %s: %w",
-			remotePeer, remoteID, headPath, err)
+		events: []string{"created", "updated"},
+		stop:   make(chan struct{}), done: make(chan struct{}),
 	}
-	f.sub = sub
+
+	if err := f.ensureSubscribed(); err != nil {
+		if !opts.ResumeUnreachable {
+			return nil, err
+		}
+		// Established, not converging, and SAYING SO. The timer retries both
+		// the subscription and the run.
+		f.record(FolderFollowRun{Trigger: FolderFollowTriggerStart, Err: err.Error()})
+		go f.loop(ctx)
+		return f, nil
+	}
 
 	f.runOnce(ctx, FolderFollowTriggerStart)
 	go f.loop(ctx)
 	return f, nil
+}
+
+// ensureSubscribed establishes the head subscription if this follower has
+// none. Idempotent, and cheap when already subscribed.
+//
+// ⚠ **It does not dial, and that is load-bearing.** `SubscribeAt` requires a
+// connection to the counterpart to already exist; with none it fails, cheaply,
+// and this follower stays on its timer. That is the same rule
+// `shellcmd/catchup.go` keeps and for the same reason: a loop that dials is a
+// loop that must never be left running in a GUI. ⇒ A declared follow resumes
+// on the first tick after *something else* has a route to the counterpart —
+// the person connecting, or the reconciler — and never by opening one itself.
+func (f *FolderFollow) ensureSubscribed() error {
+	if f.subscription() != nil {
+		return nil
+	}
+	sub, err := f.ap.SubscribeAt(f.remotePeer, f.headPath, entitysdk.SubscribeOpts{
+		Events: f.events,
+	})
+	if err != nil {
+		return fmt.Errorf("subscribe to %s's head for folder %s at %s: %w",
+			f.remotePeer, f.remoteFolderID, f.headPath, err)
+	}
+	f.setSubscription(sub)
+	return nil
 }
 
 // loop converges on every head change until Stop, the subscription's delivery
@@ -383,9 +536,30 @@ func StartFolderFollow(
 // working, from the outside — no error, no delivery, a folder quietly drifting.
 // Each exit records a final run carrying its reason, so the last thing
 // [FolderFollow.Last] reports is *why it is no longer following*.
+// ⭐ **And the fourth way it does NOT end is the timer**, which is why none of
+// the three exits above may be reached by a subscription simply going away.
+// A10-1 `[MUST]`s a trigger that does not depend on the counterpart's head
+// moving, so a lost subscription demotes this follower to its timer and the
+// timer re-establishes it — where the first version of this loop returned, and
+// a five-second network blip therefore stopped a folder converging until the
+// process restarted.
 func (f *FolderFollow) loop(ctx context.Context) {
 	defer close(f.done)
+
+	interval := f.base
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+
 	for {
+		// Re-read each iteration: the timer arm can replace it, and a nil
+		// subscription yields nil channels, which block forever — exactly the
+		// right behaviour, because then the timer is the only live arm.
+		var subDone <-chan struct{}
+		var subEvents <-chan entitysdk.ChangeEvent
+		if sub := f.subscription(); sub != nil {
+			subDone, subEvents = sub.Done(), sub.Events()
+		}
+
 		select {
 		case <-f.stop:
 			return
@@ -393,23 +567,78 @@ func (f *FolderFollow) loop(ctx context.Context) {
 			f.record(FolderFollowRun{Trigger: FolderFollowTriggerHead,
 				Err: "stopped: " + ctx.Err().Error()})
 			return
-		case <-f.sub.Done():
+		case <-subDone:
 			// Closed or expired, and the two are different: ask rather than
-			// reading *closed* as *expired*.
-			if f.sub.Expired() {
-				f.record(FolderFollowRun{Trigger: FolderFollowTriggerHead,
-					Err: fmt.Sprintf("the subscription's delivery authorization expired at %s "+
-						"— this folder is no longer following %s",
-						f.sub.DeliveryExpiresAt().Format("2006-01-02 15:04:05"), f.remotePeer)})
+			// reading *closed* as *expired*. Either way this follower keeps
+			// going on its timer — it records WHY the head arm is gone, and
+			// the next tick tries to re-establish it. A fresh subscription
+			// mints a fresh delivery token, so re-subscribing is also the
+			// remedy for the expiry.
+			sub := f.subscription()
+			reason := "the head subscription closed"
+			if sub != nil && sub.Expired() {
+				reason = fmt.Sprintf("the subscription's delivery authorization expired at %s",
+					sub.DeliveryExpiresAt().Format("2006-01-02 15:04:05"))
 			}
-			return
-		case _, ok := <-f.sub.Events():
+			f.setSubscription(nil)
+			f.record(FolderFollowRun{Trigger: FolderFollowTriggerHead,
+				Err: reason + " — this folder now converges on its timer, " +
+					"and the next run tries to re-establish the subscription"})
+		case _, ok := <-subEvents:
 			if !ok {
-				return
+				// The channel is gone; same demotion as Done, without a
+				// second sentence about it.
+				f.setSubscription(nil)
+				continue
 			}
-			f.runOnce(ctx, FolderFollowTriggerHead)
+			run := f.runOnce(ctx, FolderFollowTriggerHead)
+			interval = f.reschedule(timer, interval, run)
+		case <-timer.C:
+			// The subscription first: a follower that lost it, or never had
+			// one, gets it back here and not from a person re-typing the verb.
+			// A failure is recorded by the run below rather than separately —
+			// an unreachable counterpart is ONE fact, and reporting it twice
+			// per tick is how a run history becomes unreadable.
+			subErr := f.ensureSubscribed()
+			run := f.runOnce(ctx, FolderFollowTriggerTimer)
+			if run.Err == "" && subErr != nil {
+				run.Err = subErr.Error()
+				f.amendLast(run)
+			}
+			interval = f.reschedule(timer, interval, run)
 		}
 	}
+}
+
+// reschedule sets the next tick from what the run just cost and whether there
+// is still work to do. See [folderFollowBand] for what `busy` means here.
+func (f *FolderFollow) reschedule(timer *time.Timer, current time.Duration, run FolderFollowRun) time.Duration {
+	next := folderFollowBand.Next(current, run.Duration, run.busy())
+	// Drain-free reset: this timer has already fired on every path that
+	// reaches here except the head arm, where a pending tick is simply
+	// brought forward — which is harmless, because a run is idempotent.
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(next)
+	return next
+}
+
+// amendLast replaces the most recent recorded run. Used only to attach a
+// subscription failure to the run it accompanied, so the history holds one
+// entry per tick.
+func (f *FolderFollow) amendLast(run FolderFollowRun) {
+	f.mu.Lock()
+	if len(f.runs) == 0 {
+		f.mu.Unlock()
+		return
+	}
+	run.Seq = f.runs[len(f.runs)-1].Seq
+	f.runs[len(f.runs)-1] = run
+	f.mu.Unlock()
 }
 
 // runOnce is one convergence: the pull, then the bytes.
@@ -419,15 +648,17 @@ func (f *FolderFollow) loop(ctx context.Context) {
 // arrived — the counterpart may have been unreachable last time — so skipping
 // the leg on a quiet pull is how a folder stays permanently half-here while
 // every run reports success.
-func (f *FolderFollow) runOnce(ctx context.Context, trigger string) {
+func (f *FolderFollow) runOnce(ctx context.Context, trigger string) FolderFollowRun {
 	run := FolderFollowRun{Trigger: trigger}
+	started := time.Now()
 
 	pull, err := PullFilesFolder(ctx, f.ap, f.folderID, f.remotePeer,
 		FilesFolderPullOptions{RemoteFolderID: f.remoteFolderID})
 	if err != nil {
 		run.Err = "pull: " + err.Error()
+		run.Duration = time.Since(started)
 		f.record(run)
-		return
+		return run
 	}
 	run.MergeStatus = pull.Merge.Status
 	run.Conflicts = pull.Merge.Conflicts
@@ -438,12 +669,16 @@ func (f *FolderFollow) runOnce(ctx context.Context, trigger string) {
 	if err != nil {
 		// The records converged; say so, and say the bytes did not run.
 		run.Err = "bytes: " + err.Error()
+		run.Duration = time.Since(started)
 		f.record(run)
-		return
+		return run
 	}
 	run.Fetched = bytes.Fetched
 	run.Pending = bytes.Pending()
+	run.Retryable = bytes.Retryable()
+	run.Duration = time.Since(started)
 	f.record(run)
+	return run
 }
 
 func (f *FolderFollow) record(run FolderFollowRun) {
@@ -476,8 +711,8 @@ func (f *FolderFollow) Stop() error {
 		close(f.stop)
 	}
 	var err error
-	if f.sub != nil {
-		err = f.sub.Close()
+	if sub := f.subscription(); sub != nil {
+		err = sub.Close()
 	}
 	<-f.done
 	return err

@@ -1,8 +1,204 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-25 (fourth session) · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-27 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §86 first — it is the newest.**
+> **STARTING WORK? Read §90 first — it is the newest.**
+>
+> **§90 (2026-11-27, third session) — increment 1 is de-risked at this seat: the renew ladder is
+> not ours, the folder road crosses a WebSocket through the shipped binary, and the harness that
+> proved it found two defects that report success at both ends.**
+> ⭐ **The headless lift scoped in §89 is NOT being built, and the increment structure is why.**
+> `[operator, 2026-11-27]` headless is not a requirement for this seat. Arch's own increments agree:
+> **increment 1 — two hosts, one folder, which is what folds FILES — does not need it**, and the
+> release-note owe already carries *a desktop keeps folders only while its window is open, until
+> I2*. Headless is **I2**, behind a specification question that is still DRAFT 0. ⇒ The next real
+> piece of work was never the lift; it was the run nobody had made.
+> ⭐ **Where a windowless folder host belongs, if it is ever wanted: core-go's existing daemon.** It
+> runs headless today and runs no FILES, and FILES A10-2 licenses it in the same sentence that
+> licenses browser-rust's native peer — *"an application process, or a package a peer installs for
+> itself, keeps the folder by the same rules. Nothing on the wire tells them apart."*
+> ⭐ **Measured: the renew ladder is not ours.** A counterpart measured a ~9 s `Unreachable` ladder
+> in front of every first sync after a boot, over a connection they had **accepted**, removed by
+> renewing first. We had never measured the equivalent and `connect:renew` is a kernel surface we
+> call nowhere. Over an accepted connection with nothing renewed: **559 µs authorized** (`200`,
+> right record), **442 µs unauthorized** (`403 capability_denied`, with a reason). The kernel's
+> reentry path reuses the inbound connection, so the accepting side dispatches **with no dial**.
+> ⇒ Their finding rules out the shared design; it does not diagnose their bug, and we said so in
+> those words. It also **narrows** our held dispatch-distinction ask to transport-versus-call
+> failure only — a capability refusal is already attributable.
+> ⛔ **The folder road had no harness at all, and `twopeer-sync` is not one.** twopeer-sync drives
+> the **mount / share** road. The `folder` verbs — the records pull plus the `app/files` byte leg
+> the specification names — had never been driven by any harness; every gate was two peers in one
+> heap on loopback. **And every end-to-end folder run we had ever made used TCP**, while a browser
+> cannot listen and increment 1 is therefore over WebSocket. New gate: **two containers, two `ws://`
+> listeners brought up by the product's own path, a share, a standing follow, a catch-up run that
+> fetched the bytes, a commit picked up with nobody asking, and the follower restarted on the same
+> store converging again — 21 checks, 0 failed.**
+> ⛔ **An in-process gate cannot reach the binary's own listener bring-up, and that is where the
+> first defect was:** a ws-bound peer advertised and announced nothing, because the kernel reports
+> no address for a WebSocket listener — so mDNS said *"peer not listening"* about a peer that was
+> listening, on a concrete healthy bind, not just an ephemeral one. Fixed here where it is ours;
+> the port-0 half is the kernel's and is routed as explicitly non-blocking. **The advertisement
+> guard was already right** — we expected a silently-published bad profile and there was none.
+> ⛔⭐ **AND THE HARNESS'S FIRST RUN FOUND THE WORST FAILURE AVAILABLE IN A CROSS-IMPLEMENTATION
+> RUN: both ends report success and nothing transfers.** A folder whose holder has not enabled
+> versions has nothing to pull. The holder's share promised the counterpart could *keep it current
+> by watching its head* — for a folder with no head; the follower's run line said *every file is on
+> this device*; `folder show` on that same peer answered *its prefix is empty*. Both fixed, both
+> gated. **The share verb already refused the sibling case** — a share over a folder that is not
+> here — with the reason written out, so the rule was held and one of its two instances was
+> uncovered. Routed to the counterpart as the thing to check at their seat before any joint run.
+> ⛔ **The harness's own bug is the lesson that generalizes (AP145).** It asserted on the product's
+> own sentence and passed while the peer held nothing. **Ask an integration subject what it HOLDS,
+> not how it describes its last run** — a description is produced by the code under test, so the
+> surface's wording becomes the gate's correctness condition. The precedent was already in the
+> tree: the older harness argues for comparing bytes on disk because *a count passes while the
+> operator's folder is empty.*
+> ⚠ **Still true and unchanged: two independent hosts holding one folder between them has never
+> run.** Both peers in the new gate are ours. Our half of increment 1 is ready and measured; the
+> ask back is which side holds the folder, with **no date implied by us.**
+>
+> **§89 and earlier are below.**
+>
+> **§89 (2026-11-27, second session) — the design we share a gate with moved under us inside one
+> day, our folder loop is conformant and cannot run without a terminal, and the lift is scoped in
+> four slices.**
+> ⛔ **An audit, not a build.** The trigger was one question: are we up to date with the design
+> `entity-browser-rust` is working on? **We were not.** Our picture of them came from their
+> checkpoint; in the same day they landed a design document and seven slices, and **their headless
+> native peer now keeps a folder across a `SIGKILL`, with the window closed.** A row on our tracker
+> said their three loop defects were unbuilt — they had been fixed the day before — and that row was
+> our stated reason for not raising the joint run.
+> ⛔ **The scan that failed is the one that worked.** The counterpart watermark is keyed to
+> `docs/outbox/` and answers *what have they sent me?*; their outbox held one packet all day and we
+> read it twice. The work landed in `docs/plans/` and `docs/status/`, **which nothing of ours
+> scans** — and no seat routes a packet per slice. ⇒ *For a counterpart you share a gate with, scan
+> their design tree too.* The tell is structural: **you are both named in the same gate.**
+> ⭐ **What the audit found at our own seat, in both directions.** Our loop **is** A10-1-shaped where
+> it runs — the timer treated as the MUST (band 5 s–10 min), a head subscription, a durable
+> declaration that resumes at boot, and it never dials. **And it runs only inside a process a person
+> started:** the follow registry is per-process and `entity-shell`'s listener goes down with the
+> REPL. There is no `serve` verb and no daemon. ⇒ **With their peer headless, we are the only app
+> seat whose folder stops converging when its window closes**, and the joint gate moved from I1
+> (browser ↔ us) to **`FILES-THREE-PEERS`** with their peer in the middle.
+> ⚠ **The lift is deliberately NOT scoped inside release week.** Four slices, gates first, in
+> `HANDOFF-2026-11-27-b`: the renew measurement first (cheap, independent, answers a routed ask),
+> then a process that survives a closed stdin, then the registry's ownership, then the existing
+> two-peer harness re-pointed at it. **The 11-30 cut goes in as we are, with one honest sentence in
+> the release notes** — asked of arch in `-27-e`, because `RELEASE-FILE-SYNC-SCOPE` §6 is where
+> release notes come from, and it currently carries a claim its own author retracted.
+> ⚠ **Nothing was routed on the wrong basis.** The damage was to our planning only. Full detail:
+> `docs/status/AUDIT-2026-11-27-b-…`.
+>
+> **§88 and earlier are below.**
+>
+> **§88 (2026-11-27) — both of A10-1's bounds are built; the two situations A10-1 asks hosts to
+> tell apart are ONE ERROR at a conformant dispatch boundary; and a tripwire that could not fire
+> was hiding a deletion we had already decided on.**
+> ⭐ **Increment 1 is complete at this seat.** The byte leg now has a **per-file bound** (2 minutes
+> by default, and a host may set it) and **ends the leg toward a holder that is not answering**, so
+> `FILES-ONE-FILE-HANGS` and A10-1's unreachable-holder SHOULD both have an implementation and a
+> gate. `entity-browser-rust`'s three self-reported loop defects were **all three ours too**; all
+> three are fixed here.
+> ⛔ **The finding, and it is a spec one: A10-1's two rules point opposite ways on an error nobody
+> can attribute.** *A holder found unreachable ends the leg* and *the holder never answers one file,
+> and every other kept file arrives on the same run* are different behaviours, and the two
+> situations arrive at a caller **identically** — go's `remoteExecute` returns a bare `fmt.Errorf`
+> both when it cannot reach the peer and when the call fails, and the SDK maps both to
+> `500 dispatch_failed`. Recorded liveness misleads in both directions: the two cases that matter
+> both demote to `suspect` (including when the deadline was **ours**), while the one case liveness
+> could flag demotes nothing. **Either literal reading breaks the other requirement, and ours broke
+> the check first** — a `404` at one path ended the whole leg, caught by an arm written months ago
+> for an unrelated rule. ⇒ Built as **two consecutive no-answers**, written into the code as a
+> heuristic rather than a diagnosis, and routed as `W-27b-1`.
+> ⛔ **A bound we could not have had however the loop was written.** `entitysdk`'s executor started
+> **every** dispatch from `context.Background()`, so A10-1's *"a bound the host sets"* was unsettable
+> by any caller and a per-file deadline was only observable *between rounds*. Measured by reverting
+> one call: **10.004 s** for one silent file against a stated 1.5 s bound. `ExecuteOnResourceContext`
+> is additive and the no-context form is unchanged.
+> ⛔ **AP142: a tripwire must be driven by the state it is waiting FOR.**
+> `TestFilesGetResponseMirrorsKernelShape` existed to fail the day core-go landed `deferred` and
+> `too_large`. They landed; it stayed green, because it compared encodings with only the shared
+> fields set and the new ones are `omitempty` — **the same property that made our mirror safe to
+> ship was the property that blinded the alarm**, written a paragraph apart in one file. The mirror
+> is deleted (no wire change) and the replacement encodes with both fields set. **Second control of
+> ours to read clean while switched off.**
+> ⭐ **`BR-26b-1` taken without waiting for the ruling:** `DeleteFilesFile` compare-and-removes, and
+> `DeleteFilesFileExpecting` names the version the act read — browser-rust lost data to the blind
+> form (`B-198`) and ours was the same class. Witnessed: with the blind form restored, a delete that
+> named the first version unbinds a newer one that arrived in between.
+> ⛔⭐ **AND THE SWEEP'S ONE RED FOUND A DEFECT WE HAD FILED AGAINST THE KERNEL FOR TWO SESSIONS.**
+> `shellboot`'s grant-migration test failed at the second `Bootstrap` of one path with
+> `database is locked (SQLITE_BUSY)` — the standing intermittent `W-25c-4`, which core-go **had
+> already built a fix for on our mechanism**. The capture harness fired with content this time and
+> the cause is **ours**: the SDK built core-go's mDNS discovery backend into a local variable,
+> registered it and dropped the reference, so the `Close` that cancels and joins its browse watcher
+> was unreachable. The watcher starts at **registration** — so every listening peer leaked one — and
+> **it writes to the store on every cycle**, which means a closed peer kept opening connections
+> against its own database. 62 live watcher goroutines of 85 in the dump, six descriptors ours, one
+> inside sqlite's `_robust_close`. Fixed, gated, and retracted to core-go. ⇒ **Second ask we have
+> closed against that seat with *it was ours*: a red that appears when a kernel moves is evidence
+> about timing, not about ownership.**
+> ⛔ **The cut is aimed at 2026-11-30** (`[operator, 2026-11-27]`, arch `-27-d` §2): `-37-A` is
+> folded at `0.8.3.39`, the core peers are pinned where they were measured, and **the app seats work
+> file sync to a stopping point before the cut. We are at one** — both A10-1 bounds built and gated,
+> the share verb shipped, the `B-198` class closed, and the two remaining asks are arch's at phase
+> B's start. ⚠ **A defect either app seat finds at a kernel comes back through core-go's round and
+> may move a pinned column**, so anything found in the next three days is time-critical to route.
+> ⚠ **What a checkpoint release cannot claim: interop.** The joint run with browser-rust has
+> **never happened** — their file-sync track is deliberately queued behind their durability work,
+> which is their call and a reasonable one. Increment 1 is honest *as built at this seat*; *two
+> hosts keep a folder between them* is not yet a sentence anybody can say.
+>
+> **§87 and earlier are below.**
+>
+> **§87 (2026-11-26, second session) — the design was withdrawn twice in one day and landed on
+> the loop we had already built; A-26f-1 to 3 are built; and a counterpart's review of THEIR code
+> found a defect in ours.**
+> ⛔ **The sentence to read even if nothing else: file sync is no longer a new road to build.**
+> `APP-CONVENTION-FILES` **Amendment 10** writes the loop both application hosts already run into
+> the specification — a records `pull`, then a sweep over every kept file by `app/files`
+> `get-request` — and the retry trigger is a **MUST**. The DATA-EXCHANGE follow we reviewed in the
+> morning (`-25-u`/`-25-v`) was replaced by a `system/replica` extension (`-26-c`) which was then
+> withdrawn too (`-26-d`/`-26-f`). **The replica proposal is already in arch's
+> `proposals/superseded/`.** Our own `-26-a` review is part of what collapsed the first placement,
+> and **what survived the move is what we said was right about it**: the bytes stay off the content
+> handler, `keep` is a per-call parameter and never stored state, the follow is not file-specific.
+> ⇒ **Do not build against `-25-v` or `-26-c`.** Build against FILES Am. 10 and the `deferred`
+> proposal's DRAFT 2.
+> ⭐ **Our three I1 items are built and the sweep is all-11-green** (`c467b51`): the follow runs on
+> a timer and resumes at bootstrap; `app/files` respects the frame budget with `deferred` and
+> `too_large`; and the files plane finally has a granting verb — `folder share` / `unshare` /
+> `shares`.
+> ⛔ **A-26f-3 was NOT a grant-function swap, and doing it literally is worse than not doing it.**
+> Two measured reasons: `FolderData`'s id is the **mirror road's**, derived from a disk root, so
+> swapping `SyncSenderGrants` → `FolderFollowerGrants` in our derivation emits
+> `files/{mirror-road-id}/*` — a well-formed grant over a prefix nothing is bound at. And a policy
+> row in this tree is **DERIVED, never authored**: writing the follower grants at the verb has them
+> erased on the next reconcile pass, which is **AP68**, already paid for once on the mirror road.
+> ⇒ The files-plane share is a **declaration plus an arm in the derivation**, and
+> `TestFilesShareAndMirrorShareCoexistInOneRow` is the guard.
+> ⛔ **THE LESSON, AND IT HAS A NEW DIRECTION.** `entity-browser-rust` routed **five defects in
+> their own loop** rather than accepting arch writing it into the spec (*"two hosts running one
+> shape is a convention, not proof"*). We wrote *not ours* into our tracker against their ③ —
+> *every run re-reads every held byte* — on the strength of **our own comment**, which said
+> *presence* directly above code calling `cs.Get(c)` per chunk. `Get` returns the entity. `Has`
+> exists. Invisible on the memory store our tests use; the entire cost of a pass on a disk-backed
+> one; and exactly what A10-1's presence SHOULD forbids. ⇒ **We already had the rule *when a
+> counterpart tells you what is in your tree, measure it.* The direction we had not written down is
+> that a seat's adversarial review of its OWN code is a question about ours — and that a comment of
+> ours is not evidence about our code.** Their ① (no per-file byte-fetch timeout) is **also still
+> ours** and is the next fix.
+> ⭐ **One finding routed that applies to both hosts:** a truncated inline closure must be
+> **deterministic**. §4.3's inlined chunks are not *requested* hashes, so D-1 says nothing about
+> which ones were sent — and a map-ordered closure returns a different set per identical request,
+> so a resuming caller re-asks for a different gap every round. A Rust `HashMap` randomises
+> iteration per process, and nothing in A-26f-4 tells browser-rust to order the remainder.
+> **The I1 gate (A-26f-5) is accepted jointly and waits on browser-rust's B-200 ①–③.** The fixture
+> they needed from us is now a typed verb. ⚠ **`W-26b-5` is the one ask we need ruled**: does
+> A-26f-3 mean the mount share *retires* onto the files plane, or that the two coexist?
+>
+> **§86 and earlier are below.**
 >
 > **§86 (2026-11-25, fourth session) — the mirror chain was never broken; our test never
 > bootstrapped it. And the thing that was hiding it is now the thing that found it.** ⛔ **The

@@ -449,7 +449,14 @@ func (ws *ShellWorkspace) Reconcile(ctx context.Context) (ReconcileOutcome, erro
 
 	// 2. Policy. Computed as a union across every folder, per peer, and
 	// written only when it differs from what is stored.
-	desired := desiredGrantsByPeer(local.PeerID(), folders, ws.publicSiteGrants())
+	filesShares, badShares := workbench.LoadFilesShares(local.Store())
+	for _, b := range badShares {
+		// Named, never skipped silently: a share declaration that does not
+		// decode is a folder a person believes they shared and nobody is
+		// authorized for.
+		out.Problems = append(out.Problems, "files share declaration unreadable: "+b)
+	}
+	desired := desiredGrantsByPeer(local.PeerID(), folders, filesShares, ws.publicSiteGrants())
 	changedPolicy := ws.reconcilePolicies(desired, &out)
 
 	// 3. Connections. maintain-peer is idempotent per peer (the handler
@@ -545,7 +552,7 @@ func (ws *ShellWorkspace) refreshDeviceAddresses(devices []workbench.DeviceData,
 // would be widening somebody else's grant on their behalf. Only OUR
 // public site grant is propagated, because "this site is public" is a
 // statement about everyone and we know it is, having written it.
-func desiredGrantsByPeer(selfPeerID string, folders []workbench.FolderData, publicSite []types.GrantEntry) map[string][]types.GrantEntry {
+func desiredGrantsByPeer(selfPeerID string, folders []workbench.FolderData, filesShares []workbench.FilesShareData, publicSite []types.GrantEntry) map[string][]types.GrantEntry {
 	// Peer -> the roots we publish TO them. A set of roots and not a bool,
 	// because the sender grant is now scoped to exactly those folders
 	// (workbench.SyncSenderGrants): a peer we share two folders with must
@@ -625,6 +632,29 @@ func desiredGrantsByPeer(selfPeerID string, folders []workbench.FolderData, publ
 	}
 	for peerID := range needReceiver {
 		out[peerID] = append(out[peerID], workbench.SyncReceiverGrants()...)
+	}
+
+	// The FILES plane's shares, unioned into the same rows.
+	//
+	// ⭐ **A SECOND ROAD IN THE SAME ROW, AND THAT IS THE POINT.** `files/`
+	// folders are not `FolderData` and their ids are a different space (see
+	// workbench/files_share.go), so the two arms compute different resources
+	// — but one peer gets ONE policy row, and the row is replaced whole. A
+	// files share derived into its own write would revoke the mirror road's
+	// grants for the same peer, and vice versa: AP68, which this function's
+	// header already records having paid for once.
+	//
+	// ⚠ **`FolderFollowerGrants` takes the GRANTER's peer-id**, because a
+	// head path is a hash of the qualified prefix. `selfPeerID` is right and
+	// the follower's id would be a well-formed grant over a path that exists
+	// nowhere — which refuses the subscribe with a hash in the message and
+	// reads as a substrate fault.
+	followShares, pullOnlyShares := workbench.FilesSharesByPeer(filesShares)
+	for peerID, folderIDs := range followShares {
+		out[peerID] = append(out[peerID], workbench.FolderFollowerGrants(selfPeerID, folderIDs)...)
+	}
+	for peerID, folderIDs := range pullOnlyShares {
+		out[peerID] = append(out[peerID], workbench.FolderPullSenderGrants(folderIDs)...)
 	}
 	// Appended last and to every row, so the set stays a pure function of
 	// its inputs — the row's content hash decides whether a re-handshake
@@ -842,7 +872,8 @@ func (ws *ShellWorkspace) declaredGrantsFor(peerID string) ([]types.GrantEntry, 
 	}
 	local := ws.Local.Peer
 	folders, _ := workbench.LoadFolders(local.Store())
-	return desiredGrantsByPeer(local.PeerID(), folders, ws.publicSiteGrants())[peerID], local.Store(), nil
+	filesShares, _ := workbench.LoadFilesShares(local.Store())
+	return desiredGrantsByPeer(local.PeerID(), folders, filesShares, ws.publicSiteGrants())[peerID], local.Store(), nil
 }
 
 // writePolicyIfChanged is the one place a policy row is written.

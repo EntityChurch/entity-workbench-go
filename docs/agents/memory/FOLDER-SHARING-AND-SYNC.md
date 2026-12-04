@@ -855,7 +855,24 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
   is not free, is `SYNC-LIMITS-AND-FAILURE-MODES.md` §7.
   `shellcmd/delivery_health.go` surfaces the kernel's own `DroppedDeliveries()` through
   `status`; it had zero readers in this repo before that, which is **D20 aimed at the kernel
-  for the fourth time.** The catch-up makes a drop a DELAY, not a loss — it is not
+  for the fourth time.**
+  ⚠ **THE 676 NOW CIRCULATES COHORT-WIDE AND IT COMES BACK RESHAPED — CHECK THE SHAPE, NOT THE
+  NUMBER** (2026-11-26). Arch's DATA-EXCHANGE §18.3 cites it for *"a notification is a trigger,
+  never a queue"*, i.e. as a **receiver-side** queueing lesson. It was a **sender-side** drop,
+  before the wire, so receiver coalescing cannot address the case at all — and the remedy it
+  actually points at (a reconcile that depends on no notification) is the one §18.3 omits.
+  **This is AP138 aimed at our own data by somebody else**: the number was right, the inference
+  did not follow from it, and the reshaping is invisible unless you re-read the measurement.
+  ⇒ **when another seat quotes one of our measurements back at us, re-read ours before agreeing
+  with theirs.** Mirror of `AGENTS.md`'s *measure it in your tree before repeating the number*,
+  pointed the other way.
+  ⛔ **And the reverse error is ours to avoid: `previous_hash` catches zero HERE and that does
+  not transfer.** Our zero was on the **per-path** live road, where a folder writes most paths
+  once, so a dropped notification has no successor to mismatch. A follow subscribed to the
+  folder's **head** — one URI rewritten every commit — *does* have successors, so the gap
+  comparison works there. **The residual is the tail: the last notification before the source
+  goes quiet, which no comparison can ever detect.** Keep the claim at the tail; the blanket
+  form is wrong and we nearly routed it. Routed as `-26-a` §2. The catch-up makes a drop a DELAY, not a loss — it is not
   backpressure, and real backpressure belongs in the kernel's queue.
   **The RATE ADAPTS, and the four properties are load-bearing** (`nextCatchUpInterval`, a pure
   function so it is gated without a clock). **The CEILING IS DERIVED FROM WHAT A PASS COSTS, not

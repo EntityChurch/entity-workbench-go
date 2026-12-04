@@ -640,6 +640,29 @@ func Bootstrap(ctx context.Context, cfg Config) (*entitysdk.AppPeer, *shellcmd.S
 		ws.EnableCatchUp(interval)
 	}
 
+	// The FILES road's equivalent, and it is UNCONDITIONAL where the
+	// supervisor above is flagged.
+	//
+	// ⭐ **Here for the same AP67 argument the comment above makes, and the
+	// stronger half of it.** A declared folder follow is a durable statement
+	// by the person — `APP-CONVENTION-FILES` A10-1 `[MUST]`s that it survives
+	// a restart — and it was being resumed only by the `connect` VERB, which
+	// no frontend types. So every frontend restarted with its folders listed
+	// as followed and none of them converging; the quietest possible failure,
+	// and one no gate could see because `folder follows` reported the
+	// declaration, which was intact.
+	//
+	// Not behind LongRunning/ReconcileOnStart: a short-lived invocation that
+	// resumes a follow costs one subscription attempt per declared folder and
+	// no dial, and a one-shot `entity-shell folder follows` that reports
+	// *running* is more honest than one that reports *declared, not running
+	// in this process* because of how it was launched.
+	if resumed, problems := ws.ResumeDeclaredFolderFollows(); resumed > 0 || len(problems) > 0 {
+		for _, p := range problems {
+			fmt.Fprintf(os.Stderr, "warning: followed folder not resumed — %s\n", p)
+		}
+	}
+
 	// The recording growth guard, for EVERY peer — see
 	// Config.HistoryPathBudget for why this one does not hang off
 	// ReconcileOnStart the way the supervisor above does.

@@ -82,7 +82,11 @@ func (a *AppPeer) MintCrossPeerChainCapability(remotePeerID string, grants []typ
 	// persists signatures + identity entities, and `CollectChainBundle`
 	// needs the cap entity reachable from the store too.
 	cs := a.peer.Store()
-	if _, ok := cs.Get(parent.ContentHash); !ok {
+	// `Has`, not `Get`: this decides presence and discarded the entity it read
+	// (AP139's class — one small cap entity here, so the cost is nil and the
+	// reason to fix it is that the class now has a check, not that this site
+	// was expensive).
+	if !cs.Has(parent.ContentHash) {
 		if _, err := cs.Put(parent); err != nil {
 			return entity.Entity{}, WrapError(500, "persist_parent_cap",
 				"persist connection-grant capability", err)

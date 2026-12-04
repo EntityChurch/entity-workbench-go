@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
+
+	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/workbench"
 	"entity-workbench-go/workbench/filesplane"
@@ -49,7 +52,9 @@ func cmdFolder(sh *Shell, args []string) (Result, error) {
 			"folder pull <id> <remote-alias> [remote-id] [--records-only] | " +
 			"folder fetch <id> <remote-alias> [remote-id] | " +
 			"folder follow <id> <remote-alias> [remote-id] | " +
-			"folder unfollow <id> <remote-alias> | folder follows")
+			"folder unfollow <id> <remote-alias> | folder follows | " +
+			"folder share <id> <peer-alias> [--pull-only] | " +
+			"folder unshare <id> <peer-alias> | folder shares")
 	}
 	switch args[0] {
 	case "new":
@@ -74,10 +79,16 @@ func cmdFolder(sh *Shell, args []string) (Result, error) {
 		return cmdFolderUnfollow(sh, args[1:])
 	case "follows":
 		return cmdFolderFollows(sh, args[1:])
+	case "share":
+		return cmdFolderShare(sh, args[1:])
+	case "unshare":
+		return cmdFolderUnshare(sh, args[1:])
+	case "shares":
+		return cmdFolderShares(sh, args[1:])
 	default:
 		return Result{}, fmt.Errorf(
 			"folder: unknown sub-verb %q (new | ls | show | write | rm | versions | pull | "+
-				"fetch | follow | unfollow | follows)", args[0])
+				"fetch | follow | unfollow | follows | share | unshare | shares)", args[0])
 	}
 }
 
@@ -653,7 +664,16 @@ func cmdFolderFollows(sh *Shell, args []string) (Result, error) {
 		follow, running := sh.RunningFolderFollow(d.RemotePeerID, d.FolderID)
 		state := "DECLARED, not running in this process"
 		if running {
+			// ⚠ **Three states, not two.** A follower with no head
+			// subscription is still converging on its timer (A10-1), so
+			// calling it *stopped* would send a person to re-issue a follow
+			// that is working — and calling it plain *running* would hide that
+			// a far-side commit no longer wakes it, which is the slower of the
+			// two convergence paths.
 			state = "running"
+			if !follow.Subscribed() {
+				state = "running on its timer, with no head subscription yet"
+			}
 		}
 		lines = append(lines, fmt.Sprintf("  %s from %s — %s", d.FolderID, alias, state))
 		if running {
@@ -680,12 +700,37 @@ func folderFollowRunLine(run workbench.FolderFollowRun) string {
 	switch {
 	case run.Err != "":
 		return fmt.Sprintf("run %d (%s) did not complete: %s", run.Seq, run.Trigger, run.Err)
+	// ⛔ **`remote_empty` is NOT convergence, and it used to print as it.**
+	// A folder whose holder never turned versions on has no versions to pull,
+	// so every run returns `remote_empty` with nothing fetched and fell into
+	// the default arm below — rendering *"every file is on this device"* to a
+	// person whose folder is empty and will stay empty. Found 2026-11-27 by
+	// `scripts/folder-sync-ws.sh` on its first run, where the harness itself
+	// had forgotten `folder versions on`: the follower reported that sentence
+	// while `folder show` on the same peer answered *nothing is bound … and
+	// its prefix is empty.*
+	//
+	// `workbench.FilesFolderPull.Summary()` has always said this correctly
+	// (*"has no versions of this folder yet — nothing to converge"*). The
+	// knowledge existed one layer down and this line threw it away, which is
+	// why the fix belongs here and not in the model.
+	case run.MergeStatus == "remote_empty":
+		return fmt.Sprintf("run %d (%s): the holder has no versions of this folder yet, so "+
+			"nothing has converged — `folder versions <id> on` is what makes a folder "+
+			"followable, and it is set by the peer that HOLDS it", run.Seq, run.Trigger)
 	case len(run.Conflicts) > 0:
 		return fmt.Sprintf("run %d (%s): %s, %d conflicted path(s) to resolve, %d file(s) fetched",
 			run.Seq, run.Trigger, run.MergeStatus, len(run.Conflicts), run.Fetched)
-	case run.Pending > 0:
+	case run.Retryable > 0:
 		return fmt.Sprintf("run %d (%s): %s, %d file(s) fetched, %d not available until the "+
-			"holder is reachable", run.Seq, run.Trigger, run.MergeStatus, run.Fetched, run.Pending)
+			"holder is reachable", run.Seq, run.Trigger, run.MergeStatus, run.Fetched, run.Retryable)
+	case run.Pending > 0:
+		// Pending with nothing retryable is D-5's state and only D-5's: the
+		// holder is reachable and serving, and this connection cannot carry
+		// the file. F-14's *not available until the holder is reachable* is
+		// the wrong sentence — the holder IS reachable.
+		return fmt.Sprintf("run %d (%s): %s, %d file(s) fetched, %d too large to fetch over "+
+			"this connection", run.Seq, run.Trigger, run.MergeStatus, run.Fetched, run.Pending)
 	default:
 		return fmt.Sprintf("run %d (%s): %s, %d file(s) fetched, every file is on this device",
 			run.Seq, run.Trigger, run.MergeStatus, run.Fetched)
@@ -702,9 +747,10 @@ func folderFollowRunLine(run workbench.FolderFollowRun) string {
 // silent in the worst way: `folder follows` lists the folder, the person
 // believes it is syncing, and it has not converged since the last restart.
 //
-// Called on connect rather than at boot, because a follow needs its
-// counterpart reachable: at boot there are no connections yet, and a restore
-// that ran then would fail every follow and declare them all broken.
+// Called on connect for the counterpart just connected. **The boot-time half
+// is [ShellWorkspace.ResumeDeclaredFolderFollows]** — this one stays because
+// `connect` is also how a person adds a peer mid-session, and resuming its
+// follows at that moment is a round earlier than the next tick.
 func RestoreFolderFollows(sh *Shell, remotePeerID string) (restored int, problems []string) {
 	declared, undecodable := workbench.LoadFolderFollows(sh.Local.Peer.Store())
 	problems = append(problems, undecodable...)
@@ -727,4 +773,264 @@ func RestoreFolderFollows(sh *Shell, remotePeerID string) (restored int, problem
 		restored++
 	}
 	return restored, problems
+}
+
+// ResumeDeclaredFolderFollows restarts the standing pull for EVERY folder this
+// peer declares as followed, from every counterpart, whether or not anything
+// is connected yet.
+//
+// ⛔ **The gap this closes, and it was invisible from every surface.**
+// `RestoreFolderFollows` runs on `connect` only. But the REPL, the console and
+// the GUI all reconnect their declared devices at boot through the reconciler
+// and **never call the `connect` verb** — so a person who restarted
+// entity-shell had their peers back, their folders listed by
+// `folder follows`, and nothing converging until they happened to type
+// `connect` for a peer that was already connected. FILES A10-1 makes this a
+// `[MUST]`: *what a device keeps, and which peers it keeps the folder in step
+// with, survive a restart.* A durable declaration that no process acts on does
+// not survive anything.
+//
+// ⚠ **Every follow is resumed with [workbench.FolderFollowOptions.ResumeUnreachable]**,
+// because at this point in a boot nothing has dialled. A follower whose
+// counterpart is unreachable is established, says so in its run history, and
+// converges on the first tick after a route exists — which is what makes this
+// safe to call before the reconciler rather than after it, and what makes it
+// correct for a peer that is simply switched off.
+//
+// It does not dial. See [workbench.FolderFollow.ensureSubscribed] — the same
+// rule the catch-up supervisor keeps, for the same reason.
+//
+// Idempotent: a pair already running is skipped, so calling this and then
+// `connect` costs nothing.
+func (ws *ShellWorkspace) ResumeDeclaredFolderFollows() (resumed int, problems []string) {
+	if ws == nil || ws.Local == nil || ws.Local.Peer == nil {
+		return 0, nil
+	}
+	declared, undecodable := workbench.LoadFolderFollows(ws.Local.Peer.Store())
+	problems = append(problems, undecodable...)
+	for _, d := range declared {
+		if _, already := ws.RunningFolderFollow(d.RemotePeerID, d.FolderID); already {
+			continue
+		}
+		follow, err := workbench.StartFolderFollow(context.Background(), ws.Local.Peer,
+			d.FolderID, d.RemotePeerID, workbench.FolderFollowOptions{
+				RemoteFolderID:    d.RemoteFolderID,
+				ResumeUnreachable: true,
+			})
+		if err != nil {
+			// With ResumeUnreachable set, only a malformed declaration can
+			// land here — a folder id that no longer validates, or a record
+			// naming no counterpart. Named, never swallowed: it is a folder
+			// that will not converge and the person is the only one who can
+			// act.
+			problems = append(problems, fmt.Sprintf("%s from %s: %v",
+				d.FolderID, d.RemotePeerID, err))
+			continue
+		}
+		ws.registerFolderFollow(d.RemotePeerID, d.FolderID, follow)
+		resumed++
+	}
+	return resumed, problems
+}
+
+// cmdFolderShare grants a peer the authority to read — and optionally to keep
+// current — one files-plane folder.
+//
+// ⭐ **`BW-25c-1`, and it is the verb that was missing from the granting
+// side.** `entity-browser-rust` found it by running their reader against this
+// host: `FolderFollowerGrants` and `FolderPullSenderGrants` had no caller
+// outside tests, so a person at this shell could follow a folder and not share
+// one, and their cross-impl rig had to drive our exported Go API from a program
+// in their tree to build the fixture.
+//
+// ⚠ **`share <root>` is NOT this.** That verb is the LOCAL-FILES mount share —
+// a disk root, the mirror road, and `FolderData`'s id space. This one names
+// F-1's folder id and grants the FILES-plane road. The two are different
+// objects with different ids, which is why this is a new verb and not a flag
+// on that one (see workbench/files_share.go).
+//
+// It records a declaration and then asks the reconciler to re-derive the
+// peer's policy row. **Not a direct policy write** — that would be erased on
+// the next pass, which is AP68.
+func cmdFolderShare(sh *Shell, args []string) (Result, error) {
+	pullOnly := false
+	var rest []string
+	for _, a := range args {
+		if a == "--pull-only" {
+			pullOnly = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) != 2 {
+		return Result{}, fmt.Errorf("usage: folder share <id> <peer-alias> [--pull-only]")
+	}
+	id, alias := rest[0], rest[1]
+	if err := filesplane.ValidateFolderID(id); err != nil {
+		return Result{}, fmt.Errorf("folder share: %w", err)
+	}
+	if _, ok, err := workbench.LoadFilesFolder(sh.Local.Peer.Store(), id); err != nil || !ok {
+		// Refused rather than allowed-and-useless. A grant over a folder that
+		// is not here is a well-formed authorization for a prefix nothing is
+		// bound at: the counterpart's pull answers empty, and nothing on
+		// either side reports a problem.
+		return Result{}, fmt.Errorf("folder share: no folder %s on this device "+
+			"(`folder ls` lists them)", id)
+	}
+	pc, ok := sh.Conns[alias]
+	if !ok {
+		// The peer-id is what the grant is keyed on and an alias is this
+		// shell's local name for a connection, so there is nothing to key on
+		// until they have been connected once.
+		return Result{}, fmt.Errorf("folder share: not connected: %s "+
+			"(use 'connect <alias> <addr>' first — the grant is keyed on their peer-id)", alias)
+	}
+
+	if err := workbench.SaveFilesShare(sh.Local.Peer.Store(), workbench.FilesShareData{
+		PeerID:          pc.PeerID,
+		FolderID:        id,
+		CreatedAtMillis: uint64(time.Now().UnixMilli()),
+		Follow:          !pullOnly,
+	}); err != nil {
+		return Result{}, fmt.Errorf("folder share: %w", err)
+	}
+
+	// DERIVED from the declaration, exactly as the mirror road's `share`
+	// does it — see share_op.go's note at the same call, and AP68.
+	changed, err := sh.ApplyDeclaredPolicy(pc.PeerID, "folder share: "+id)
+	if err != nil {
+		// Unwind the declaration: an intention recorded with no authority
+		// behind it reads from `folder shares` as a working share.
+		_, _ = workbench.RemoveFilesShare(sh.Local.Peer.Store(), pc.PeerID, id)
+		return Result{}, fmt.Errorf("folder share: declared and could not be authorized, "+
+			"so the declaration is withdrawn rather than left unbacked: %w", err)
+	}
+
+	road := "pull it on demand, and keep it current by watching its head"
+	if pullOnly {
+		road = "pull it on demand (no head subscription, so nothing of theirs wakes on a commit)"
+	}
+	lines := []string{
+		fmt.Sprintf("%s may now read folder %s", alias, id),
+		"",
+		"  they can: " + road,
+		"  the grant covers: " + workbench.SummarizeGrants(folderShareGrantsFor(sh, id, pullOnly)),
+	}
+
+	// ⛔ **The same class as the refusal above, and it was not covered.** That
+	// one refuses a share over a folder that is not here, because *"a grant
+	// over a folder that is not here is a well-formed authorization for a
+	// prefix nothing is bound at: the counterpart's pull answers empty, and
+	// nothing on either side reports a problem."* **A folder with versions OFF
+	// fails identically**: the grant is well-formed, the counterpart's pull
+	// answers `remote_empty`, both sides report success, and nothing ever
+	// converges. Said rather than refused, because enabling versions after
+	// sharing is a legitimate order and refusing would break it.
+	//
+	// Found 2026-11-27 by `scripts/folder-sync-ws.sh`, whose own first run
+	// made exactly this mistake and was told the share was fine. ⚠ It is the
+	// worst failure available in a cross-implementation run: both ends green,
+	// nothing transferred, and no error to chase.
+	if _, on := workbench.FilesFolderVersionsEnabled(sh.Local.Peer.Store(), id); !on {
+		lines = append(lines, "",
+			"  ⚠ versions are OFF for this folder, so there is nothing for them to follow.",
+			"    Their pull will answer \"no versions yet\" and converge nothing, and neither",
+			"    side will report an error. Run `folder versions "+id+" on` to fix it.")
+	}
+	if !changed {
+		lines = append(lines, "",
+			"  note: their policy row already carried this — nothing changed in the substrate")
+	}
+	// ⛔ **Said every time, because it is the part that surprises.** A policy
+	// row becomes authority at the HANDSHAKE, so a peer connected right now
+	// holds what it was given when it connected.
+	reconnected, note := sh.refreshGrantConnection(pc.PeerID)
+	if reconnected {
+		lines = append(lines, "", "  reconnected to "+alias+" so the new grant is in force now")
+	} else {
+		lines = append(lines, "",
+			"  ! a grant takes effect at the next handshake — "+note)
+	}
+	return LinesResult(lines), nil
+}
+
+// folderShareGrantsFor is the grant set this share authorizes, for the
+// summary line only. Derived the same way the reconciler derives it, so the
+// sentence a person reads cannot drift from what was written.
+func folderShareGrantsFor(sh *Shell, folderID string, pullOnly bool) []types.GrantEntry {
+	if pullOnly {
+		return workbench.FolderPullSenderGrants([]string{folderID})
+	}
+	return workbench.FolderFollowerGrants(sh.Local.Peer.PeerID(), []string{folderID})
+}
+
+// cmdFolderUnshare withdraws one files-plane share.
+func cmdFolderUnshare(sh *Shell, args []string) (Result, error) {
+	if len(args) != 2 {
+		return Result{}, fmt.Errorf("usage: folder unshare <id> <peer-alias>")
+	}
+	id, alias := args[0], args[1]
+	pc, ok := sh.Conns[alias]
+	if !ok {
+		return Result{}, fmt.Errorf("folder unshare: not connected: %s", alias)
+	}
+	removed, err := workbench.RemoveFilesShare(sh.Local.Peer.Store(), pc.PeerID, id)
+	if err != nil {
+		return Result{}, fmt.Errorf("folder unshare: %w", err)
+	}
+	lines := []string{fmt.Sprintf("%s no longer has folder %s declared", alias, id), ""}
+	if !removed {
+		lines = append(lines, "  note: no share of that folder with that peer was declared")
+	}
+	if _, err := sh.ApplyDeclaredPolicy(pc.PeerID, "folder unshare: "+id); err != nil {
+		// Reported, not returned: the declaration is gone either way, and the
+		// row being stale is exactly what the next reconcile pass fixes.
+		lines = append(lines, "  ! their policy row could not be re-derived now: "+err.Error(),
+			"    the next reconcile pass will do it")
+	}
+	// ⛔ **The honest sentence about revocation**, which `unshare` on the
+	// mirror road had to learn: a connected peer keeps what its handshake gave
+	// it. Re-handshaking is what ends access, and saying *access ended*
+	// without it reports an intention.
+	reconnected, note := sh.refreshGrantConnection(pc.PeerID)
+	if reconnected {
+		lines = append(lines, "", "  reconnected to "+alias+", so their access has ended now")
+	} else {
+		lines = append(lines, "",
+			"  ! their existing connection still carries the old grant until it is "+
+				"re-established — "+note)
+	}
+	return LinesResult(lines), nil
+}
+
+// cmdFolderShares lists what this device has shared on the files plane.
+func cmdFolderShares(sh *Shell, args []string) (Result, error) {
+	if len(args) != 0 {
+		return Result{}, fmt.Errorf("usage: folder shares")
+	}
+	shares, undecodable := workbench.LoadFilesShares(sh.Local.Peer.Store())
+	if len(shares) == 0 && len(undecodable) == 0 {
+		return LinesResult([]string{
+			"this device shares no folders",
+			"",
+			"  `folder share <id> <peer-alias>` lets that peer read one folder and keep it",
+			"  current; `--pull-only` withholds the head subscription",
+		}), nil
+	}
+	lines := []string{fmt.Sprintf("%d folder share(s) declared:", len(shares)), ""}
+	for _, s := range shares {
+		alias := sh.AliasFor(s.PeerID)
+		if alias == "" {
+			alias = s.PeerID
+		}
+		road := "may follow"
+		if !s.Follow {
+			road = "pull only"
+		}
+		lines = append(lines, fmt.Sprintf("  %s → %s (%s)", s.FolderID, alias, road))
+	}
+	for _, u := range undecodable {
+		lines = append(lines, "", "  ! "+u+" is at a share path and is not a share record")
+	}
+	return LinesResult(lines), nil
 }

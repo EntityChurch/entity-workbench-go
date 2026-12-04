@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/entitysdk"
@@ -48,6 +49,21 @@ import (
 // first, folder second, policy third, connection last.
 func pullRoadPeers(t *testing.T) (alice, bob *entitysdk.AppPeer, ctx context.Context, connect func()) {
 	t.Helper()
+	return pullRoadPeersWithHolder(t, nil)
+}
+
+// pullRoadPeersWithHolder is [pullRoadPeers] with the HOLDER's `app/files`
+// handler substituted — nil meaning the production one.
+//
+// It exists for the A10-1 bounds, which are about what a client does when the
+// holder behaves badly (never answers), and a holder that never answers is not
+// a state the real handler can be driven into from outside. The substitution
+// is on alice only: bob's client is the thing under test and runs unmodified.
+func pullRoadPeersWithHolder(t *testing.T, holder handler.Handler) (alice, bob *entitysdk.AppPeer, ctx context.Context, connect func()) {
+	t.Helper()
+	if holder == nil {
+		holder = workbench.NewFilesHandler()
+	}
 
 	// ⛔ **Both peers register `app/files`, because production does on every
 	// peer** (`shellboot/bootstrap.go`, `BR-22c-2`: any host that keeps the
@@ -59,7 +75,7 @@ func pullRoadPeers(t *testing.T) (alice, bob *entitysdk.AppPeer, ctx context.Con
 	// fixture measuring a different host.
 	filesHandlers := []entitysdk.HandlerRegistration{{
 		Pattern: workbench.FilesHandlerPattern,
-		Handler: workbench.NewFilesHandler(),
+		Handler: holder,
 	}}
 
 	alice, err := entitysdk.CreatePeer(entitysdk.PeerConfig{

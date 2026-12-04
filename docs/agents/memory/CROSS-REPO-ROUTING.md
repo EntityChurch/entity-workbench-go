@@ -8,6 +8,21 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
 
 ---
 
+- **The outbox scan answers *what have they sent me?*, which is NOT *what are they building?* — and
+  for a counterpart you share a gate with, the second question is the one that matters.** The
+  watermark protocol (`AGENTS-STANDARD`) is keyed to `docs/outbox/`, and it works: on 2026-11-27
+  `entity-browser-rust`'s outbox held one packet all day and we read it, correctly, twice. **In the
+  same day they landed a design document and seven build slices that moved the shape of the
+  increment we share with them** — their headless peer went from *not running the folder loop* to
+  *keeping a folder across a `SIGKILL`, with the window closed* — and **none of it was in a packet,
+  nor should it have been.** No seat routes a packet per slice. Our picture of them came from their
+  own checkpoint, written hours before the slices landed and superseded by them, and it put a false
+  row on our tracker (*"`B-200` ①–③ are not built"* — fixed the previous day) that was **our stated
+  reason for not raising the joint run.** ⇒ **For a counterpart you share a gate or an increment
+  with, scan their `docs/plans/` and `docs/status/` as well as their outbox, and record the tip you
+  scanned at.** The tell that you need this is structural, not behavioural: *the two of you are named
+  in the same gate.* **A checkpoint is a snapshot and ages like one** — prefer their backlog row or
+  their code, which is what we measured to find the error. `AUDIT-2026-11-27-b`.
 - **An artifact that exists only in your working tree does not exist.** Commit and push before the
   session that produced it ends, and cite the hash. We once had a specification revision folded
   upstream — and implemented elsewhere — on the strength of a document that was in no commit in any
@@ -113,6 +128,26 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
   ⇒ **Read every `cc:` packet whose SUBJECT is something you build, and never rank the reading list
   by the `To:` line.** A seat's `To:` tells you who must answer; it tells you nothing about who is
   affected.
+
+- ⛔⭐ **THE PACKET THAT CHANGED OUR ROADMAP NAMED US IN NO FIELD AT ALL — 2026-11-26, and it is
+  the third instance and the end of the `cc:` rule's usefulness as a reading filter.** The entry
+  above says *read every `cc:` packet whose subject is something you build*. That was already too
+  narrow. `entity-core-go`'s `ROUTING-2026-11-26-a-entity-system-architecture-file-sync-the-redraw-does-not-hold-justify-eight-points-or-take-go-s-counter-design`
+  is `To:` arch, `cc:` **nobody** — and it is the packet that withdrew the design we had reviewed
+  that morning and left **our own loop as the specification** (FILES Amendment 10). In the same
+  window arch published seven packets, three to us, **two of which it then withdrew itself**: the
+  follow moved DATA-EXCHANGE → `system/replica` → *the hosts' existing loop is the rule*, inside
+  one day. ⇒ **Rank the reading list by SUBJECT and nothing else.** For a live cross-seat design,
+  read every packet at every seat touching it, whatever the header says — the `To:` line tells you
+  who must answer and is silent about who is affected, and `cc:` is silent about both.
+  ⚠ **And the second half, which is about timing rather than addressing: a design under active
+  negotiation can be withdrawn twice between two of our sessions.** Had we built against `-25-v`
+  (the morning's ruling) or `-26-c` (the afternoon's), we would have implemented two superseded
+  designs in one day; the replica proposal was in arch's `proposals/superseded/` before we read
+  it. ⇒ **Before building to a packet's ruling, re-scan the ruling seat for anything newer that
+  cites it** — the session-start scan establishes what arrived, and this is a second, narrower
+  question: *is the thing I am about to build still the current answer?* Checking which
+  `proposals/` subdirectory a draft sits in answers it in one command.
 
 - ⛔ **A COUNTERPART'S UNMERGED WORK TURNING OUR SUITE RED IS A FACT ABOUT SCHEDULING, NEVER BY
   ITSELF A VERDICT ON WHOSE DEFECT IT IS — 2026-11-25.** We routed *"22 of the 23 `shellboot` reds
@@ -220,6 +255,36 @@ one — name the recurring cycle first, then let each step own one lever of it.
   adopted their reading of our own code. `AGENTS.md`'s rule *"when a tool or a teammate tells
   you what landed in your tree, measure it in your tree before repeating the number"* applies
   to **behaviour** and not only to counts.
+- ⛔⭐ **A SIBLING'S ADVERSARIAL REVIEW OF ITS OWN CODE IS A QUESTION ABOUT OURS, AND IT IS THE
+  CHEAPEST REVIEW WE GET — 2026-11-26 (AP139).** `entity-browser-rust` routed **five defects in
+  their own sync loop** rather than accept arch writing its shape into the specification
+  (*"two hosts running one shape is a convention, not proof"*). We read it as a status report on
+  their tree and answered **"not ours"** on their ③ — *every run re-reads every held byte* — on
+  the strength of **our own function's comment**, which claims it decides from the store's
+  *presence* of each hash directly above a loop calling `cs.Get(c)`. `Get` returns the entity;
+  `Has` exists; the defect was ours, identically, and only observable on a disk-backed store.
+  ⇒ **Two rules.** **(a)** When a sibling self-reports a defect, walk our own road for each item
+  and answer **from the code**, before replying — the reciprocal findings are worth more than the
+  acknowledgement. **(b)** The rule above (*when a counterpart tells you what landed in your
+  tree, measure it*) has this direction too, and here the misleading witness was **our own
+  prose**: a comment is documentation of intent, never evidence of behaviour, and a negative claim
+  about our tree is a search over code.
+
+- ⚠⭐ **A COUNTERPART'S RETRACTION IS AS TIME-CRITICAL AS THEIR FINDING, AND IT ARRIVES IN THE SHAPE
+  OF ROUTINE TRAFFIC — 2026-11-27.** `entity-browser-rust`'s `-26-c` is titled *a correction; nothing
+  to decide*, and what it retracts is a claim they had sent us **as measured**: *"today the desktop
+  keeps folders only while its window is open"*, which their `-26-a` §4 had rested on an explicit
+  *measured, not assumed*. It was read from code and never run. We had built nothing on it — luck,
+  not process, because our own tracker had recorded that day as holding two packets when it held
+  five, and the retraction was one of the three we had not read.
+  ⇒ **Two consequences.** **(a)** A packet whose own header says nothing is owed can still be the
+  most urgent thing in the scan, so **the subject ranking already in this file applies to
+  corrections too** — *nothing to decide* describes the sender's obligation, never the reader's
+  exposure. **(b)** ⭐ The useful half is what it says about them and therefore about us: they caught
+  their own *read from code, never run* **before anybody cited it back at them.** That is the same
+  error this file's AP139 entry records us making with a comment, and the cheap defence is the same
+  one — when you write *measured* in a packet, name the run.
+
 - **Our source is a published surface to every other seat, whether or not it is declared.**
   Counterparts read our `.go` files to derive what this implementation does — three of the four
   claims in architecture's 2026-11-11 read of this tree came from source comments and package

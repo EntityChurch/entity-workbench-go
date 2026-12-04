@@ -209,11 +209,55 @@ func (a *AppPeer) ListenReady(ctx context.Context, ready chan struct{}) error {
 // bound — mirrors ListenReady's contract.
 //
 // Returns when ctx is cancelled or the listener exits.
+// ⚠ **It records addr on the AppPeer before binding** — see
+// [AppPeer.ListenAddrForDiscovery]. core-go reports nothing about a ws
+// listener through `Peer.Addr()`, so this wrapper is the only place in the
+// process that ever knows the address, and a consumer that cannot find out is
+// a peer that cannot be announced or advertised.
 func (a *AppPeer) ListenWebSocketReady(ctx context.Context, addr, urlPath string, ready chan struct{}) error {
+	a.setWSListenAddr(addr)
 	if err := a.peer.ListenWebSocketReady(ctx, addr, urlPath, ready); err != nil {
+		a.setWSListenAddr("")
 		return WrapError(500, "listen_failed", "websocket listen "+addr, err)
 	}
 	return nil
+}
+
+func (a *AppPeer) setWSListenAddr(addr string) {
+	a.wsListenMu.Lock()
+	a.wsListenAddr = addr
+	a.wsListenMu.Unlock()
+}
+
+// ListenAddrForDiscovery reports the address this peer accepts connections on,
+// as a string, for the consumers that need a port: mDNS announcement, the
+// self-published transport profile, and the operator's summary line.
+//
+// It prefers the kernel's own read-back ([AppPeer.Addr]) and falls back to the
+// address a WebSocket bind was asked for, because core-go's `Peer.Addr()` does
+// not cover a ws listener at all.
+//
+// ⛔ **An empty return means "this peer cannot say where it is listening", and
+// callers MUST treat it as that rather than substituting a guess.** The one
+// case that reaches it is a ws bind on port 0: the kernel chose a port and
+// told nobody, so the honest answer is unknown. A caller that published the
+// requested address instead would publish `:0`, which is a bind instruction
+// and not a dial target.
+func (a *AppPeer) ListenAddrForDiscovery() string {
+	if addr := a.peer.Addr(); addr != nil {
+		return addr.String()
+	}
+	a.wsListenMu.Lock()
+	ws := a.wsListenAddr
+	a.wsListenMu.Unlock()
+	if ws == "" {
+		return ""
+	}
+	// Port 0 is not an address. Say unknown rather than something unusable.
+	if _, port, err := net.SplitHostPort(ws); err != nil || port == "0" {
+		return ""
+	}
+	return ws
 }
 
 // Addr returns the listener's bound address, or nil if this peer is

@@ -67,6 +67,19 @@ type AppPeer struct {
 	// / OnDiscoveredPeerChange route through this.
 	discoveryHandler *discovery.Handler
 
+	// mdnsBackend is the registered `mdns` DISCOVERY backend, held for
+	// exactly the reason [AppPeer.rendezvous] is: **its browse watcher
+	// writes to the store**, so it has to be stopped before the peer and
+	// its store go.
+	//
+	// ⛔ **It was a local variable in `assembleAppPeer` until 2026-11-27 and
+	// NOTHING EVER CLOSED IT.** `discovery.Backend` does not carry `Close`
+	// in the interface and `discovery.Handler` has no close at all, so the
+	// concrete `mdns.Backend.Close` — which cancels the watcher and joins
+	// it, correctly — was unreachable from here once the reference was
+	// dropped. See [AppPeer.Close] for what that cost.
+	mdnsBackend *discoverymdns.Backend
+
 	// resolverHandler is the meta-resolver (system/registry). Retained
 	// on the AppPeer — not just on builtOptions — because PinRegistry
 	// registers a backend AFTER construction: a registry is pinned by an
@@ -119,6 +132,25 @@ type AppPeer struct {
 	// PublishedRootSeqFloor for why it is not persisted here.
 	prSeqMu    sync.Mutex
 	prSeqFloor map[string]uint64
+
+	// wsListenAddr is the address handed to [AppPeer.ListenWebSocketReady],
+	// recorded because **nothing else in the process knows it.**
+	//
+	// ⛔ core-go's `Peer.ListenWebSocketReady` binds its own `net.Listener`
+	// and never assigns `p.listener`, so `Peer.Addr()` returns nil for a
+	// ws-bound peer. Every consumer that asks the peer where it is listening
+	// — mDNS's port resolver below, `shellboot`'s `BoundAddr` read-back, the
+	// operator's summary line — therefore got "not listening" about a peer
+	// that is listening, and a ws peer was never announced on the LAN.
+	//
+	// ⚠ **This is what we ASKED for, not what was bound, and the difference
+	// is the whole remaining gap:** with a concrete port the two are the same
+	// and this is the right answer; with port 0 it is not an answer at all,
+	// so [AppPeer.ListenAddrForDiscovery] reports unknown rather than
+	// pretending. Reporting a ws listener's real bound port is core-go's to
+	// add, and it is routed.
+	wsListenMu   sync.Mutex
+	wsListenAddr string
 
 	// rendezvous is the registered `rendezvous` DISCOVERY backend, when
 	// EnableRendezvousDiscovery has run. Held so Close can stop its
@@ -1049,14 +1081,19 @@ func assembleAppPeer(bo *builtOptions) (*AppPeer, error) {
 		// error if the listener hasn't bound yet keeps Announce honest
 		// instead of advertising a phantom port.
 		mdnsResolver := func(profileRef string) (int, []string, error) {
-			addr := p.Addr()
-			if addr == nil {
-				return 0, nil, fmt.Errorf("mdns: peer not listening (Addr() returned nil)")
+			// ⚠ Asks the AppPeer, not the kernel peer. `Peer.Addr()` is nil
+			// for a ws listener (core-go binds its own socket and keeps it),
+			// so reading the kernel directly announced NOTHING for every
+			// ws-bound peer and reported "peer not listening" about a peer
+			// that was listening.
+			listenAddr := ap.ListenAddrForDiscovery()
+			if listenAddr == "" {
+				return 0, nil, fmt.Errorf("mdns: peer not listening, or listening on a port it cannot read back (a ws bind on port 0)")
 			}
-			host, portStr, splitErr := splitHostPort(addr.String())
+			host, portStr, splitErr := splitHostPort(listenAddr)
 			_ = host
 			if splitErr != nil {
-				return 0, nil, fmt.Errorf("mdns: bad listen addr %q: %w", addr.String(), splitErr)
+				return 0, nil, fmt.Errorf("mdns: bad listen addr %q: %w", listenAddr, splitErr)
 			}
 			port, parseErr := atoiPort(portStr)
 			if parseErr != nil {
@@ -1071,6 +1108,9 @@ func assembleAppPeer(bo *builtOptions) (*AppPeer, error) {
 		}
 		mdnsBackend := discoverymdns.New(string(p.PeerID()), mdnsResolver)
 		bo.discoveryHandler.RegisterBackend(mdnsBackend)
+		// Retained so Close can stop it. See the field's comment: dropping
+		// this reference is what leaked 62 browse watchers in one suite run.
+		ap.mdnsBackend = mdnsBackend
 	}
 
 	// Finish registry substrate wiring. The local-name backend needs the
@@ -1274,6 +1314,45 @@ func (a *AppPeer) Close() error {
 	a.rdvMu.Unlock()
 	if rdv != nil {
 		rdv.Close()
+	}
+
+	// ⛔⭐ **Stop the mDNS browse watcher, and this is `W-25c-4`'s actual
+	// mechanism — measured 2026-11-27, and it is not what either seat was
+	// reasoning about.**
+	//
+	// The watcher was never stopped, because this backend was a local
+	// variable in `assembleAppPeer` and nothing retained it. It is not a
+	// passive leak: each browse cycle calls the discovery substrate's
+	// observe callback, which writes the peer binding —
+	// `mdns.browseCycle` → `discovery.Handler.observe` → `writeLocked` →
+	// `PeerBinder.Bind` → `NamespacedIndex.Set` → `NotifyingLocationIndex.Set`
+	// → **`SqliteLocationIndex.Set`** → `database/sql` Exec, which opens and
+	// closes connections against the store file. **So a closed peer's
+	// watcher keeps writing to its database.**
+	//
+	// The symptom was `TestHandlerGrantMigration_RestartMigratesTheInstalledGrant`
+	// failing intermittently with `503 storage_version_read_failed … database
+	// is locked (SQLITE_BUSY)` at the SECOND bootstrap of the same path. The
+	// capture (`shellboot/store_holders_capture_test.go`) caught it: **62
+	// live `runWatcher` goroutines out of 85 in the dump**, six descriptors
+	// on `store.db` held by our own process, and one goroutine inside
+	// sqlite's `_unixShmUnmap` / `_robust_close` — reached from
+	// `SqliteLocationIndex.Set` under a leaked watcher's browse cycle.
+	//
+	// ⚠ **Both seats had the mechanism wrong, which is why this sat open.**
+	// core-go built *shutdown waits for every store writer before the store
+	// closes* and we moved our sqlite close to `WithFinalCloseFunc`; neither
+	// could help, because **this writer was not one the peer knew about** —
+	// it belongs to a backend the SDK constructs and the kernel never sees.
+	// An earlier capture (2026-11-25) found nothing holding the file and was
+	// read as ruling the goroutine hypothesis out; it ruled out *that
+	// firing's* holder, and the entry said so.
+	//
+	// Stopped BEFORE `peer.Close()`, with the rendezvous backend, for the
+	// same reason: stop what writes through the peer, then the peer. D7.
+	if a.mdnsBackend != nil {
+		a.mdnsBackend.Close() // cancels the watcher ctx AND joins it
+		a.mdnsBackend = nil   // idempotent: Close may be called twice
 	}
 
 	// **Stop the subscription engine's notify loop.** This field has

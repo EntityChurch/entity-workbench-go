@@ -226,6 +226,24 @@ func suppliedSet(cs store.ContentStore, blobHash hash.Hash, blob types.ContentBl
 // are already in the local store. A blob present without its chunks is not
 // a closure: it is the half-fetched state a frame-budgeted drain leaves
 // behind, and treating it as complete is how a truncated file gets written.
+//
+// ⚠ **The chunk check is `Has` and NOT `Get`, and that is `APP-CONVENTION-FILES`
+// A10-1's SHOULD:** *what a run lacks is decided from the store's presence of
+// each hash, never by reading bytes it holds*, so a run's cost scales with
+// what is missing rather than with the folder.
+//
+// ⛔ **It was `Get` until 2026-11-26, which means every sweep read every held
+// byte of every kept file.** `entity-browser-rust` routed exactly this defect
+// against their own loop (their `-26-a` ③, *"`hold_into` reads a held file's
+// manifest and its chunks locally before it decides, so a run costs the whole
+// folder"*) and we had written *not ours* into our tracker on the strength of
+// this function's own comment — which said *presence* and called `Get`. ⇒ **A
+// counterpart's review of their code is a question about ours**, and the
+// difference between the two methods is invisible on a memory store and is the
+// whole cost on a disk-backed one.
+//
+// The blob entity itself is still read, necessarily: its chunk list is what
+// there is to check. That is one small entity per file, not the file.
 func localBlobClosure(cs store.ContentStore, blobHash hash.Hash) (types.ContentBlobData, bool) {
 	ent, ok := cs.Get(blobHash)
 	if !ok {
@@ -236,7 +254,7 @@ func localBlobClosure(cs store.ContentStore, blobHash hash.Hash) (types.ContentB
 		return types.ContentBlobData{}, false
 	}
 	for _, c := range blob.Chunks {
-		if _, ok := cs.Get(c); !ok {
+		if !cs.Has(c) {
 			return blob, false
 		}
 	}
@@ -431,7 +449,9 @@ func missingChunks(cs store.ContentStore, chunks []hash.Hash) []hash.Hash {
 			continue
 		}
 		seen[c] = true
-		if _, ok := cs.Get(c); !ok {
+		// `Has`, not `Get`: A10-1's presence SHOULD. See localBlobClosure for
+		// the measurement this cost us.
+		if !cs.Has(c) {
 			want = append(want, c)
 		}
 	}

@@ -165,6 +165,22 @@ func (ex *Executor) ExecuteOnResource(handlerPath, operation string, params enti
 	return ex.executeDispatch(handlerPath, operation, params, resource, nil, entity.Entity{})
 }
 
+// ExecuteOnResourceContext is [Executor.ExecuteOnResource] bounded by the
+// caller's context, additive and with the no-context form unchanged.
+//
+// Use it where a bound is the caller's to set rather than the executor's —
+// `APP-CONVENTION-FILES` A10-1's per-file bound on a folder's byte leg is the
+// case it was added for. The executor's own timeout remains a ceiling: a
+// context with a longer deadline does not extend it.
+//
+// ⚠ **A context cancelled mid-dispatch is a transport error at the kernel**,
+// which demotes that peer's recorded liveness to `suspect` exactly as a
+// genuine failure would. A caller using this to bound a slow-but-healthy peer
+// is choosing that side effect, so bound generously.
+func (ex *Executor) ExecuteOnResourceContext(ctx context.Context, handlerPath, operation string, params entity.Entity, resource *types.ResourceTarget) (*Response, error) {
+	return ex.executeDispatchCtx(ctx, handlerPath, operation, params, resource, nil, entity.Entity{})
+}
+
 // ExecuteWithIncluded dispatches an operation whose handler needs
 // additional entities (capability tokens, signatures, identity) in the
 // HandlerContext.Included map — the shape subscribe uses to present its
@@ -196,6 +212,23 @@ func (ex *Executor) executeAs(callerCap entity.Entity, handlerPath, operation st
 }
 
 func (ex *Executor) executeDispatch(path, operation string, params entity.Entity, resource *types.ResourceTarget, included map[hash.Hash]entity.Entity, callerCap entity.Entity) (*Response, error) {
+	return ex.executeDispatchCtx(context.Background(), path, operation, params, resource, included, callerCap)
+}
+
+// executeDispatchCtx is executeDispatch with the CALLER's context.
+//
+// ⛔ **Every Execute* entry point used to start from `context.Background()`,
+// so a caller could not bound one dispatch at all** — the executor's own
+// timeout was the only bound there was, and a caller needing a tighter or
+// looser one had nowhere to say so. `APP-CONVENTION-FILES` A10-1 is what
+// surfaced it: *a fetch that does not complete within a bound **the host
+// sets*** is a failure for that file, and the host could not set one.
+//
+// The executor's timeout stays a CEILING rather than becoming a default the
+// caller overrides upward: it is the one bound every existing caller is
+// already relying on, and a per-call context that could extend it would turn
+// a hung dispatch into an unbounded one.
+func (ex *Executor) executeDispatchCtx(parent context.Context, path, operation string, params entity.Entity, resource *types.ResourceTarget, included map[hash.Hash]entity.Entity, callerCap entity.Entity) (*Response, error) {
 	effectiveCap := ex.callerCap
 	if !callerCap.ContentHash.IsZero() {
 		effectiveCap = callerCap
@@ -204,8 +237,11 @@ func (ex *Executor) executeDispatch(path, operation string, params entity.Entity
 	if timeout == 0 {
 		timeout = 10 * time.Second
 	}
+	if parent == nil {
+		parent = context.Background()
+	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	if ex.log != nil {

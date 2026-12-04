@@ -112,6 +112,26 @@ func main() {
 			fmt.Fprintf(os.Stderr, "entity-shell: %v\n", err)
 			os.Exit(1)
 		}
+		// ⛔ **The listener goes down with the REPL, and before this line
+		// nothing said so.** `entity-browser-rust`'s `W-10`, filed
+		// 2026-10-02: with no trailing verb a `-listen` start runs the REPL
+		// on stdin, so a detached launch (`< /dev/null`) printed
+		// `listening on 0.0.0.0:9311` and was gone before the next command
+		// ran — the port unbound while the log still claimed a listener.
+		// **It cost them an hour** on a rig that was waiting for that line,
+		// and from outside it reads as a broken listener on our side.
+		//
+		// The daemon shape is not what changes here (`podman run -d -i`
+		// holds stdin open and is the neater answer): what changes is that
+		// the last thing the log says is true. A summary that outlives the
+		// thing it describes is the defect class this repo keeps finding
+		// elsewhere, and this was an instance of it in our own front door.
+		if li := app.Listener(); li != nil {
+			fmt.Fprintf(os.Stderr,
+				"entity-shell: input ended; the listener on %s is going down with the REPL "+
+					"(a detached listener needs stdin held open, e.g. `podman run -d -i`)\n",
+				li.BoundAddr)
+		}
 		return
 	}
 

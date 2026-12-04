@@ -165,3 +165,28 @@ Toolchain pins, the sibling-checkout requirement, what each entry-point target d
   extract`, then `make host-run`. The host has no .NET and never needs it; never `dnf
   install dotnet`. Bridge-only smoke check: `cd avalonia/bridge && CGO_ENABLED=1 go build
   -buildmode=c-shared -o /tmp/libbridge-test.so .`.
+
+## ⛔ The podman collider had TWO WEDGED CONTAINERS standing for six days, and no instrument named them — 2026-11-27
+
+`AGENTS.md` carries the rule *nothing else may run a podman target while a sweep is running*, and it
+is written as a rule about **what you do**. The instance that cost us is the one it does not cover:
+
+- `podman ps` on 2026-11-27 found **two abandoned `golang:1.25-bookworm` containers** running
+  `make test-each-native`, created **2026-11-21** and **2026-11-25**, both `Up` for days. Each held
+  the `:Z` bind mount on this tree.
+- Both were **wedged, not working**: `podman top` showed PID 1 (`make`) and **no `go test` child**
+  at all. One needed `SIGKILL` after refusing `SIGTERM`.
+- ⇒ **Every sweep between 11-21 and 11-27 ran with at least one competing `:Z` mount present**,
+  including the all-green tables those sessions published. A session that keeps its own hands off
+  podman still collides with a container nobody noticed is still up, and *"I started no second
+  container"* is not the same claim as *"no second container is mounted."*
+
+**The fix is an instrument, which is the point.** `make doctor` now has a **competing mounts** row:
+it lists any other container built from `$(TOOLCHAIN_IMAGE)`, states the mechanism and the tell (a
+suite that "failed" in **0s**, or a missing `.test-logs/<suite>.log`), and prints the `podman stop`
+to run. ⇒ **Run `make doctor` before a sweep you intend to quote**, not only on a strange machine.
+
+⚠ **Nothing of ours cleans these up on exit.** `podman run --rm` removes a container that *exits*;
+a `make` wedged on a dead child never does. If a sweep of yours is interrupted — a cancelled
+command, a closed session — **check `podman ps` afterwards**, because the leftover is silent and
+outlives the session that made it.
