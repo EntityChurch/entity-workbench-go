@@ -79,6 +79,49 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
   established*, and deliberately not folded in: this file's own row-21 entry is about that exact
   inference going wrong in the opposite direction. **Held, not routed** — it blocks nothing shipped
   and that tier is at a release cut.
+  ⭐ **2026-10-01: THE MECHANISM IS NOW LANDED NORMATIVE TEXT, SO THIS STOPPED BEING A QUESTION AND
+  BECAME AN IMPLEMENTATION DEFECT — and the "credential is not the limiting factor" measurement was
+  right for a reason nothing could name at the time.** Two sentences arrived: **`0.8.3.2`** — the
+  serve bound is the ceiling on a caller-serving access, is *the handler's own grant when no
+  `max_scope` is declared*, and **a handler whose caller-serving reach exceeds its own grant MUST
+  declare `max_scope`**; and **`EXTENSION-CONTINUATION` 1.26 §3.6b** — the advance's Level 2 is
+  `check_caller_path` with `dispatch_capability` as the principal capability **and the target
+  handler's serve bound as the ceiling**. ⇒ widening the credential could never have worked: the
+  credential is the principal half, and the half that denies is the **ceiling**, which is
+  `ext/continuation`'s own `Peers`-less default grant. Measured in their tree: `ext/continuation`
+  declares **neither `InternalScope` nor `MaxScope`** (grep both over `ext/continuation/` — zero
+  hits), while `ext/revision` got exactly that treatment on 2026-09-17 and that is the fix that
+  closed 16 of ours. **The remedy is named, is theirs, and has a two-week-old precedent on a sibling
+  handler in the same tree.**
+  ⭐ **And the control arm exists now, for free, as a side effect of AP118.**
+  `TestContShard_JoinEqualsHostManaged` is a **single-peer** continuation fork → join barrier →
+  stitch dispatch, three generations, two engines, checked against a Life oracle with an
+  anti-vacuity arm — it was red for AP118's reason and is now green. So the falsifier and its
+  control differ **only in the peers dimension**: same handler, same mechanism, local passes,
+  cross-peer refused. Routed 2026-10-01 with both arms. **Still do not shim it locally.**
+- **A HANDLER WITH NO GRANT IS NOW A HANDLER NOTHING CAN CALL** (AP118, fixed 2026-10-01).
+  `0.8.3.13` made §6.8's presence check a **dispatch gate**: the grant entity at
+  `system/capability/grants/{pattern}` must exist and validate, or the EXECUTE is
+  `403 permission_denied` with **no fall-back to the caller's capability**
+  (`ENTITY-CORE-PROTOCOL` §6.8 presence; the refusal site is core-go
+  `core/protocol/execute.go::loadValidatedGrant`). `RegisterHandler` wrote the grant only
+  for a non-empty `InternalScope`, so every nil-scope handler became dead on arrival —
+  **17 of 25 sweep failures, wearing four different faces** (subscriptions accepting and
+  never delivering, `shell tail` / `inspect watch` timing out, compute drop-down returning
+  `compute/error`, chains stalling). **The shape to write for a handler that needs no
+  authority is the EMPTY `grants` array**, which §6.8 blesses by name as *the ceiling of
+  nothing* — presence is what dispatch requires, and neither `ValidateStructure` nor
+  `VerifyHandlerGrant` requires a non-empty set. Now a check, in both directions
+  (`register_handler_test.go`, `subscription_bridge_test.go`).
+  **And bind the signature, do not merely store it.** Validation resolves it from the
+  grant's content hash through `types.LocalSignaturePath`, so a grant whose signature is
+  only in the content store fails identically to one never written — and **this is
+  invisible in every test in this repo**, because `loadValidatedGrant` skips validation
+  when the dispatcher has no local identity wired. `handler_grant_remint.go` had the
+  correct shape and the reason in a comment; `mintHandlerGrant` was the second writer and
+  did not.
+  ⚠ **When a whole suite goes red at once with an authorization code, read the kernel's
+  commit log before your own diff** — the entry above says this and it was right twice.
 - **SHARING ONE FOLDER USED TO GRANT A READ OF THE WHOLE TREE** (AP90, fixed 2026-09-10).
   `workbench.SyncSenderGrants` carried `Resources: ["*"]` on three of its four entries, and the
   reconciler writes that row verbatim — so *"share this folder"* authorized every entity and

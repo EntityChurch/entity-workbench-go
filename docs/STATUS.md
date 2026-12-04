@@ -1,8 +1,38 @@
 # entity-workbench-go — status
 
-_Updated: 2026-09-20 · public: 0.9.0 (master, untagged) · next cut: 0.10.0, prepped · working branch: `dev` (ahead of `master`)_
+_Updated: 2026-10-01 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §60 first** — the cut is **prepped end to end** against all eight steps of
+> **STARTING WORK? Read §61 first** — **0.10.0 is out**, and the first session after it found the
+> sweep at **25 failures in 2 suites against a disclosed baseline of 8**. It is back to 8, and the
+> story is one cause: the substrate landed the `0.8.3.x` authorization work and moved to spec
+> `0.8.3.18` while this tree was built against `0.8.3`. **`0.8.3.13` made a handler's own grant a
+> dispatch gate, and `entitysdk.RegisterHandler` was writing that grant only for a non-empty
+> `InternalScope`** — so every nil-scope handler was undispatchable, which cost **17 of the 25**
+> and presented as four unrelated products (subscriptions that accept and deliver nothing, `tail`
+> and `watch` timing out locally, compute drop-down erroring, chains stalling). Fixed with `§6.8`'s
+> empty `grants` array, *the ceiling of nothing*. **`AP118`** — and two of our own tests had been
+> asserting that grant must be **absent** and went on passing, because a negative assertion is
+> invariant under the change that makes the negative lethal. §61 also carries the **re-framing of
+> the cross-peer continuation refusal**: it is no longer a question, `0.8.3.2` + `EXTENSION-CONTINUATION`
+> §3.6b name the remedy, the control arm now exists, and it is routed. ⚠ **Three things are
+> explicitly NOT done**: `EXTENSION-NETWORK` 1.12 is unmeasured here, `EXTENSION-COMPUTE` 3.33/3.34
+> is the read owed **before the programs track resumes**, and the memory promotion pass is still
+> owed. Then §60 — the release prep, whose
+> eight-step reading all still holds; note its sweep paragraph is **superseded** by §61.
+>
+> **The ordered next list is in
+> `docs/status/HANDOFF-2026-10-01-a-the-first-session-after-the-release-and-nothing-is-waiting-on-anybody.md`**
+> — its §0 answers *"are we blocked on core-go?"* (no, and the only item on the list that genuinely
+> waits on anybody is the module-path cutover), §3 is the work in order with **two items from the
+> previous list marked verified-done rather than carried**, and §5 is the traps. First item is the
+> compute/programs track, which resumes by standing decision now the release is out.
+>
+> **A sentence from §61 worth having before you start anything:** *an outbox scan answers "what am
+> I owed", never "what moved underneath me."* Nine new counterpart packets this session, not one
+> addressed to us, and the protocol revisions that cost 17 failures arrived in a packet to another
+> seat entirely.
+>
+> **The older release-prep reading, still good:** the cut was **prepped end to end** against all eight steps of
 > the release-prep guide. The public surface is written down for the first time (in `AGENTS.md`,
 > under the Overview) and everything about "breaking" is measured against it; the number is
 > `0.10.0`, free on both oracles; the changelog carries a date and a fresh `[Unreleased]`; the cut
@@ -205,6 +235,134 @@ _Updated: 2026-09-20 · public: 0.9.0 (master, untagged) · next cut: 0.10.0, pr
 > project's own state lives in `docs/status/`, which publishes nothing: dated snapshots,
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
+
+## §61 NEW (2026-10-01) — 0.10.0 is out, the substrate moved thirteen revisions under us, and 17 of the 25 failures that caused were a grant we were not writing
+
+**The release is published.** The canonical forge carries `0.10.0` with its date, so the two
+oracles that disagreed at §60 now agree on *what shipped*; the mirror is a release behind, which is
+the mirror's own cadence and is not pushed from here. First session back, and the job was to
+establish what is actually true rather than to carry §60's reading forward.
+
+### The sweep went to 25 failures in 2 suites, and it was explained by the end of the session
+
+The disclosed baseline was **8**. Measured on a clean tree, first run of the session: **25**.
+Nine of eleven suites green both times, so the whole move is inside `entitysdk` and `shellcmd`.
+
+**The cause was not ours and then 17/25 of it was.** `entity-core-go` landed, in the days around
+the cut, the `0.8.3.x` authorization work: **the handler's own grant gates dispatch** (`0.8.3.13`),
+**`max_scope` is the serve-bound ceiling** (`0.8.3.2`), the total connect refusal order
+(`0.8.3.10`), `EXTENSION-COMPUTE` 3.34, `EXTENSION-NETWORK` 1.12, and more. **Spec on disk is
+`0.8.3.18`. We had been building against `0.8.3`.**
+
+| | failures | |
+|---|---|---|
+| ours, one cause | **17** | a handler grant we declined to write — fixed this session |
+| the documented four | 4 | cross-peer continuation, the layer below — **re-framed and routed** |
+| the fixture's clock | 4 | the frozen cross-impl federation emission — **still unrepaired, and unseen** |
+
+**Back to 8 at the close**, which is the disclosed set exactly, by cause and by test name.
+
+### ⭐ The finding: a handler with no grant is now a handler nothing can call
+
+`§6.8`'s presence check became a **dispatch gate**. The grant entity at
+`system/capability/grants/{pattern}` must exist and validate, or the EXECUTE is
+`403 permission_denied` — **with no fall-back to the caller's capability**, which is the point of
+the rule. `entitysdk.RegisterHandler` wrote that grant **only** when a non-empty `InternalScope`
+was declared. So every handler registered without one became undispatchable overnight.
+
+**It presented as four unrelated products, and that is why it reads as four bugs:**
+
+- subscriptions that **accept and then deliver nothing** (the bridge registers with a nil scope) —
+  `shell tail` and `inspect watch` reporting *"no events within 2s"*, locally, on one peer;
+- compute drop-down answering `compute/error` instead of `compute/result`;
+- multi-step chains stalling with a lost-error marker;
+- a continuation fork/join barrier failing to stitch.
+
+**The fix is the spec's own shape, not a workaround:** `§6.8` blesses the **empty `grants` array**
+by name as *the ceiling of nothing* — presence is what dispatch requires, and a handler that makes
+no outbound calls gets a grant that authorizes none. That preserves the SDK's actual promise (it
+never installs authority a caller did not declare) while satisfying the gate.
+
+**Two of our own tests had been asserting the grant must be ABSENT, and they went on passing.**
+*"Grant entity should NOT be written when InternalScope is nil"* — correct, cited to a proposal,
+and correct right up until the absence became fatal. **A negative assertion is invariant under the
+change that makes the negative lethal.** Both now assert presence, the empty entry set, and the
+signature binding. **`AP118`**, and it is `AP116`'s discriminator in a second shape: *pin a fact the
+other side controls, never a field you control* — a grant we choose not to write is the purest case
+of it, and the negative form is what hid it.
+
+**And one defect was still hiding underneath.** The mint **stored** the grant's signature without
+**binding** it, so every grant we *did* write would have failed `§6.8`'s signature resolution. It
+was invisible because validation is skipped when the dispatcher has no local identity wired —
+**which is every bare-fixture test context in this repo.** The correct shape was already in the
+tree, in the handler-grant re-mint path, with the reason spelled out in a comment. *A second writer
+of a shape that one site gets right is where the rule goes to die.*
+
+### The four that remain ours-adjacent are re-framed, and one of them is no longer a question
+
+**The cross-peer continuation refusal** had been held unsent for two weeks as a *question*, because
+its own measurement contradicted the model: widening the step's credential changed nothing. **Two
+landed sentences explain that and make it a defect with a named remedy.** `0.8.3.2` makes the
+ceiling on a caller-serving access the handler's **serve bound** — `max_scope` when declared, *the
+handler's own grant when not* — and states that **a handler whose caller-serving reach exceeds its
+own grant MUST declare `max_scope`**. `EXTENSION-CONTINUATION` §3.6b makes the advance's Level 2
+check use `dispatch_capability` as the principal **and the serve bound as the ceiling**.
+
+⇒ **The credential never could have been the limiting factor; it is the principal half.** The
+denier is the ceiling, which with nothing declared is the continuation handler's own `Peers`-less
+default grant. Measured in the kernel's tree: that handler declares **neither** an internal scope
+**nor** a `max_scope`, while the revision handler got exactly that treatment two weeks ago — and
+that is the fix that closed sixteen of our tests in one commit. **Same situation, one handler over,
+with a precedent in the same tree.**
+
+**Carry this one past the specifics:** *when a measurement and a model disagree, and the model has
+recently moved underneath you, re-read the model before you re-measure.* The old conclusion —
+"something upstream is dropping the credential" — was a sound inference from a model that had no
+ceiling in it.
+
+⭐ **And the control arm arrived for free, out of the AP118 fix.** The single-peer continuation
+fork → join barrier → stitch chain — three generations, both engines, checked against a Life oracle
+with an anti-vacuity arm — was red for AP118's reason and is **green** now. So the falsifier and its
+control differ in exactly one dimension, `Peers`: install, arm, fork, join and advance-dispatch all
+work, and only the remote target is refused. That is as close to an A/B on somebody else's ceiling
+as can be built from outside their tree, and it is what the packet leads with.
+
+### The fixture's four are unseen rather than unanswered, and those need different responses
+
+The frozen cross-impl federation emission expired on its real 30-day TTL and takes four browse
+tests with it; no commit anywhere holds those bytes, so nothing here can repair it. The ask went
+out eleven days ago. Measured in the counterpart's tree this session: **no row for it on their
+tracker, and no committed emission.** *Unseen* is not *declined* — and the response to unseen is a
+pointer on the next thing we write to them, not a second packet.
+
+### What the routing scan found, which is not what a routing scan is for
+
+All three watermarks were two weeks stale. **Nine new packets across the three counterparts, and
+not one of them is addressed to us or copies us** — bar one `cc:` from the other application tier
+(a prefix walk over a content-addressed trie cannot be pruned, so a bounded reader can never report
+a *verified absence* for a convention that pins no entry point; the same typed-absence problem §42
+is about). On the outbox question the scan was clean.
+
+**And it was still the most consequential scan in weeks, because the thing that moved was not
+addressed to anybody.** The protocol revisions that cost 17 test failures arrived in a packet to
+*another seat*. ⚠ **An outbox scan answers "what am I owed", never "what moved underneath me"** —
+and this tier builds on a sibling kernel whose working tree is the dependency, so a counterpart
+with nothing addressed to us can still be the whole story of the day. Two more things worth
+knowing: both remaining counterparts have adopted `docs/outbox/` since the last scan, so a scanner
+keyed to the paths that worked last time reads the wrong directory and prints identically to a
+clean run; and the specification seat **keeps no tracker for this repo** — seven counterparts, not
+us — which is the mechanical half of *"twenty-four packets written, none confirmed delivered"* and
+is not something more packets fix.
+
+### Not done, and named rather than left implicit
+
+- **`EXTENSION-NETWORK` 1.12** (keepalive at both ends of every established full-duplex connection)
+  is landed in the kernel and **not measured here at all.**
+- **`EXTENSION-COMPUTE` 3.33/3.34** is the read owed **before the programs track resumes** — install
+  refusals change code, and compute now declares a `max_scope`. The programs suite is green, so
+  nothing is failing; that is not the same as being aligned.
+- The **promotion pass** over the moved memory entries is still the next pass, as §59 and §60 both
+  said.
 
 ## §60 NEW (2026-09-20) — the cut is prepped end to end: the surface is named, the number is measured against both oracles, and the changelog says a date
 
@@ -8625,7 +8783,17 @@ signal: four headless tests green while measuring nothing), and **AP33** — two
 Everything here is a **recorded decision to wait**, with the reason. Nothing on this list blocks
 the cut, and nothing on it is blocked on us by somebody else.
 
-**Two things go out as ONE packet the day the counterpart freezes lift**, and they go together
+⭐ **2026-10-01 — the pairing below is DISSOLVED and item 1 is routed on its own.** The freezes
+lifted and the first item stopped being the thing it was filed as: `0.8.3.2` and
+`EXTENSION-CONTINUATION` §3.6b landed the mechanism, so it is an implementation defect against
+normative text with a remedy and a precedent, not a question — and holding a defect back to travel
+with an unrelated ask of ours was a cost with no remaining benefit. **Routed 2026-10-01** with the
+falsifier and its control arm (§61). **Item 2 is still owed and is still ours**, and it does not
+need item 1 to go: the reason it was paired was that item 2 unblocks work item 1 depends on, and
+item 1 no longer depends on anything of ours. ⚠ **The cohort-level finding below travelled with
+item 1 and therefore has NOT gone anywhere** — it is still unfiled and still not ours to file.
+
+**[HISTORY] Two things were to go out as ONE packet the day the counterpart freezes lift**, and they went together
 because the second unblocks work the first depends on:
 
 1. **The cross-peer continuation refusal**, as a falsifier with its control arm — the shape that

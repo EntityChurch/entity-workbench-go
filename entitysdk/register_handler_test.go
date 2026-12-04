@@ -31,7 +31,23 @@ func okBody(ctx context.Context, req *handler.Request) (*handler.Response, error
 	return &handler.Response{Status: 200, Result: ent}, nil
 }
 
-func TestRegisterHandlerWritesThreeTreePathsWithoutGrant(t *testing.T) {
+// TestRegisterHandlerWritesThreeTreePathsWithAnEmptyGrant — a nil
+// InternalScope writes all three tree paths, with the grant carrying
+// §6.8's empty `grants` array.
+//
+// This test was `…WithoutGrant` and asserted the grant must be absent.
+// That was right until 0.8.3.13 made §6.8's presence check a dispatch
+// gate: a handler with no grant is now refused 403 permission_denied on
+// every EXECUTE, with no fall-back to the caller's capability. So the
+// shape it pinned is no longer "a handler that cannot call out", it is
+// "a handler nothing can call" — and because the assertion was a
+// negative, it went on passing while describing a handler that had
+// stopped working.
+//
+// The authority question it was really guarding is unchanged and is
+// asserted below as an empty grant set: registration never invents
+// authority the caller did not declare.
+func TestRegisterHandlerWritesThreeTreePathsWithAnEmptyGrant(t *testing.T) {
 	ap, err := CreatePeer(PeerConfig{})
 	if err != nil {
 		t.Fatalf("CreatePeer: %v", err)
@@ -51,8 +67,27 @@ func TestRegisterHandlerWritesThreeTreePathsWithoutGrant(t *testing.T) {
 	if !li.Has("system/handler/app/test/greeter") {
 		t.Error("interface entity missing at system/handler/{pattern}")
 	}
-	if li.Has("system/capability/grants/app/test/greeter") {
-		t.Error("grant entity should NOT be written when InternalScope is nil")
+	if !li.Has("system/capability/grants/app/test/greeter") {
+		t.Fatal("grant entity missing — §6.8 presence is a dispatch gate (0.8.3.13), so a handler without one is installed dead")
+	}
+	grants, err := ap.HandlerGrantScope("app/test/greeter")
+	if err != nil {
+		t.Fatalf("HandlerGrantScope: %v", err)
+	}
+	if len(grants) != 0 {
+		t.Errorf("grant carries %d entries, want 0 — a nil InternalScope authorizes nothing", len(grants))
+	}
+
+	// And the signature is BOUND, not merely stored: dispatch resolves it
+	// from the grant's content hash, so a grant whose signature is only in
+	// the content store fails validation exactly like a missing grant —
+	// invisibly, on any peer that has a local identity wired.
+	grantHash, ok := li.Get("system/capability/grants/app/test/greeter")
+	if !ok {
+		t.Fatal("grant path unbound after the Has check passed")
+	}
+	if !li.Has(types.LocalSignaturePath(grantHash)) {
+		t.Errorf("grant signature not bound at %s", types.LocalSignaturePath(grantHash))
 	}
 }
 

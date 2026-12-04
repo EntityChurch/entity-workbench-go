@@ -10,6 +10,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -42,6 +43,10 @@ type HandlerHandle struct {
 	pattern  string
 	ap       *AppPeer
 	hasGrant bool
+	// grantSigPath is the binding the grant's signature was written at,
+	// kept so teardown removes it with the grant rather than leaving a
+	// signature bound to a capability token nothing references.
+	grantSigPath string
 
 	mu     sync.Mutex
 	closed bool
@@ -69,6 +74,9 @@ func (r *HandlerHandle) Close() error {
 	li := r.ap.peer.LocationIndex()
 	if r.hasGrant {
 		li.Remove("system/capability/grants/" + r.pattern)
+		if r.grantSigPath != "" {
+			li.Remove(r.grantSigPath)
+		}
 	}
 	li.Remove(r.pattern)
 	li.Remove("system/handler/" + r.pattern)
@@ -81,9 +89,21 @@ func (r *HandlerHandle) Close() error {
 // If any step fails the SDK compensates by removing the writes that
 // succeeded, in reverse, and returns an Error.
 //
-// A nil InternalScope is taken literally — the handler gets no grant
-// and cannot call other handlers from its body (§11.5.3). The SDK
-// never silently installs a wildcard grant.
+// A nil InternalScope is taken literally — the handler gets a grant
+// that authorizes nothing and cannot call other handlers from its body
+// (§11.5.3). The SDK never silently installs a wildcard grant.
+//
+// A GRANT IS ALWAYS WRITTEN, and a nil scope writes an EMPTY one
+// rather than none at all (0.8.3.13). §6.8's presence check makes the
+// grant entity mandatory at every dispatch: absent or invalid is
+// 403 permission_denied with no fall-back to the caller's capability,
+// so a handler registered without one is installed dead — it resolves,
+// it is in the dispatch index, and every EXECUTE against it is refused.
+// §6.8 blesses the empty `grants` array for exactly this case: it is
+// "the ceiling of nothing", under which the handler dispatches and
+// every impure operation in its body fails its own per-op capability
+// check. That is the behaviour the nil-scope promise above describes,
+// expressed the way the spec now requires.
 //
 // The pattern in spec is authoritative. Any pattern the body might
 // self-declare is ignored.
@@ -166,21 +186,23 @@ func (a *AppPeer) RegisterHandler(spec HandlerSpec, body HandlerFunc) (*HandlerH
 	li.Set(pattern, handlerHash)
 	compensators = append(compensators, func() { li.Remove(pattern) })
 
-	// Step 3: grant entity at system/capability/grants/{pattern}. Only
-	// written when InternalScope is non-nil (§11.5.1, §11.5.3 — null
-	// scope means no outbound calls, no grant).
-	hasGrant := false
-	if len(spec.InternalScope) > 0 {
-		capHash, err := mintHandlerGrant(a, cs, spec.InternalScope)
-		if err != nil {
-			compensate()
-			return nil, WrapError(500, "partial_registration_failure",
-				"mint handler grant", err)
-		}
-		li.Set(grantPath, capHash)
-		compensators = append(compensators, func() { li.Remove(grantPath) })
-		hasGrant = true
+	// Step 3: grant entity at system/capability/grants/{pattern}. ALWAYS
+	// written (§11.5.1; §6.8 presence, 0.8.3.13) — a declared scope is
+	// minted as given, and a nil or empty one as the empty `grants`
+	// array, which §6.8 defines as the valid ceiling of nothing. This
+	// step used to be conditional, and a handler registered with no
+	// scope therefore dispatched nowhere once the kernel made the
+	// grant's presence a dispatch gate.
+	capHash, err := mintHandlerGrant(a, li, cs, spec.InternalScope)
+	if err != nil {
+		compensate()
+		return nil, WrapError(500, "partial_registration_failure",
+			"mint handler grant", err)
 	}
+	grantSigPath := types.LocalSignaturePath(capHash)
+	compensators = append(compensators, func() { li.Remove(grantSigPath) })
+	li.Set(grantPath, capHash)
+	compensators = append(compensators, func() { li.Remove(grantPath) })
 
 	// Step 4: dispatch index. Registry.Register cannot fail in the
 	// current core, but we still sequence it last so tree state is
@@ -188,9 +210,10 @@ func (a *AppPeer) RegisterHandler(spec HandlerSpec, body HandlerFunc) (*HandlerH
 	registry.Register(pattern, &dynamicHandler{name: spec.Name, body: body})
 
 	return &HandlerHandle{
-		pattern:  pattern,
-		ap:       a,
-		hasGrant: hasGrant,
+		pattern:      pattern,
+		ap:           a,
+		hasGrant:     true,
+		grantSigPath: grantSigPath,
 	}, nil
 }
 
@@ -215,16 +238,42 @@ func validateHandlerSpec(spec HandlerSpec) error {
 
 // mintHandlerGrant mirrors the bootstrap flow (core/peer/peer.go
 // createHandlerGrants): build a self-granted capability token
-// attenuated to the declared scope, sign it, and return the token's
-// content hash after storing both the token and its signature.
-func mintHandlerGrant(a *AppPeer, cs interface {
+// attenuated to the declared scope, sign it, bind the signature, and
+// return the token's content hash.
+//
+// A nil or empty scope mints the EMPTY `grants` array, not a missing
+// grant — §6.8's ceiling of nothing. Neither CapabilityTokenData's
+// structure check nor VerifyHandlerGrant requires a non-empty set, and
+// §6.8 says so in as many words; what they do require is that the
+// entity be there.
+//
+// THE SIGNATURE IS BOUND, NOT MERELY STORED, and this function used to
+// only store it. Dispatch-time validation resolves the signature from
+// the grant's content hash through types.LocalSignaturePath
+// (capability.VerifyHandlerGrant step 3), so a grant whose signature
+// lives only in the content store fails as `missing_signature` and is
+// refused identically to a grant that was never written. The bug was
+// invisible for as long as it was: validation is skipped when the
+// dispatcher has no local identity wired, which is every bare-fixture
+// test context.
+//
+// Signature first, then the grant binding by the caller — the same
+// order and the same reason as RemintHandlerGrant. A death between the
+// two leaves an orphan signature entity, which is harmless; the other
+// order leaves a bound grant whose signature cannot be resolved, which
+// takes the handler down completely.
+func mintHandlerGrant(a *AppPeer, li store.LocationIndex, cs interface {
 	Put(entity.Entity) (hash.Hash, error)
 }, scope []types.GrantEntry) (hash.Hash, error) {
 	identity := a.peer.Identity()
 	kp := a.peer.Keypair()
 
+	grants := scope
+	if grants == nil {
+		grants = []types.GrantEntry{}
+	}
 	capData := types.CapabilityTokenData{
-		Grants:    scope,
+		Grants:    grants,
 		Granter:   types.SingleSigGranter(identity.ContentHash),
 		Grantee:   identity.ContentHash,
 		CreatedAt: uint64(time.Now().UnixMilli()),
@@ -249,8 +298,12 @@ func mintHandlerGrant(a *AppPeer, cs interface {
 	if err != nil {
 		return hash.Hash{}, fmt.Errorf("store cap entity: %w", err)
 	}
-	if _, err := cs.Put(sigEntity); err != nil {
+	sigHash, err := cs.Put(sigEntity)
+	if err != nil {
 		return hash.Hash{}, fmt.Errorf("store sig entity: %w", err)
+	}
+	if err := li.Set(types.LocalSignaturePath(capEntity.ContentHash), sigHash); err != nil {
+		return hash.Hash{}, fmt.Errorf("bind sig entity: %w", err)
 	}
 	return capHash, nil
 }

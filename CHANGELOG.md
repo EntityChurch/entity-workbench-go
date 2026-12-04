@@ -7,7 +7,36 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **A handler registered through the SDK with no declared internal scope could not be
+  dispatched to at all.** `entitysdk.RegisterHandler` wrote the handler's capability grant only
+  when an `InternalScope` was declared. The protocol has since made that grant's presence a
+  dispatch gate — a handler without one is refused, with no fall-back to the caller's authority —
+  so a handler registered without a scope was installed dead: it resolved, it was in the dispatch
+  index, and every call to it was denied.
+
+  A grant is now always written, and a handler that declares no scope gets one that authorizes
+  nothing (the empty grant set the specification defines for exactly this case). The SDK still
+  never installs authority the caller did not ask for.
+
+  This was visible without any custom handler in play, because several built-in paths register
+  one internally. Subscriptions would be accepted and then deliver nothing; `entity-shell tail`
+  and `entity-shell inspect watch` reported no events on paths that were in fact changing; a
+  compute handler reached through a lowered expression returned an error instead of a result;
+  and multi-step chains stopped partway. All of these were one cause.
+
+- **A handler grant's signature is now bound where validation looks for it**, rather than only
+  stored. A grant whose signature cannot be resolved is rejected exactly like a missing one, so
+  on a peer with a persistent identity this affected grants that had been written successfully.
+
+### Known limitations unchanged from 0.10.0
+
+Both of the test failures 0.10.0 disclosed on a clean checkout are still open, and both are in
+the layer below this project rather than in it. The frozen cross-implementation federation
+fixture is still expired — repairing it needs a fresh emission from the implementation that
+produced it — and the cross-peer continuation refusal is still refused. The eight-test count in
+0.10.0's note is accurate as written.
 
 ## [0.10.0] — 2026-09-20
 

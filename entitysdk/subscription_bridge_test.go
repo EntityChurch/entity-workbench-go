@@ -23,11 +23,24 @@ func drainSub(t *testing.T, sub *Subscription, d time.Duration) ChangeEvent {
 
 // TestSubscribeTreeConformance asserts the subscription bridge writes
 // all three tree entries §11.5.1 requires (interface, handler entity,
-// and — if InternalScope is set — grant) at the inbox path, and
-// removes them on Close. The bridge registers with InternalScope=nil
-// (the body only writes to a channel), so no grant is expected.
-// Mirrors the conformance check from PROPOSAL-SDK-HANDLER-REGISTRATION-
-// AND-NOTIFICATION-BOUNDARY §5.6.
+// grant) at the inbox path, and removes them on Close.
+//
+// THE GRANT ARM IS INVERTED FROM WHAT THIS TEST USED TO ASSERT, and the
+// inversion is the point. It read "the bridge registers with
+// InternalScope=nil, so no grant is expected" — citing PROPOSAL-SDK-
+// HANDLER-REGISTRATION-AND-NOTIFICATION-BOUNDARY §5.6, which predates
+// 0.8.3.13. §6.8's presence check now makes the grant entity mandatory
+// at every dispatch, so "no grant" is not a lighter-weight
+// registration, it is a handler that is refused 403 permission_denied
+// on every EXECUTE — which is precisely how it failed: the bridge
+// registered fine, the subscription matched fine, and the delivery
+// EXECUTE into the inbox was refused, so the operator saw a
+// subscription that accepted and never delivered.
+//
+// What a nil InternalScope buys is the EMPTY `grants` array — §6.8's
+// ceiling of nothing — so the assertion is that the grant exists and
+// authorizes nothing, which is a stronger statement than the absence
+// this test used to make.
 func TestSubscribeTreeConformance(t *testing.T) {
 	ap, err := CreatePeer(PeerConfig{
 		Extensions: ExtensionsConfig{
@@ -52,12 +65,23 @@ func TestSubscribeTreeConformance(t *testing.T) {
 	if !li.Has("system/handler/" + inbox) {
 		t.Errorf("interface entity missing at system/handler/%s after Subscribe", inbox)
 	}
-	if li.Has("system/capability/grants/" + inbox) {
-		t.Errorf("grant entity should NOT be written (InternalScope is nil)")
+	grantPath := "system/capability/grants/" + inbox
+	if !li.Has(grantPath) {
+		t.Fatalf("grant entity missing at %s — §6.8 presence makes it mandatory at dispatch (0.8.3.13), so a bridge without one accepts subscriptions and delivers nothing", grantPath)
+	}
+	grants, err := ap.HandlerGrantScope(inbox)
+	if err != nil {
+		t.Fatalf("HandlerGrantScope(%s): %v", inbox, err)
+	}
+	if len(grants) != 0 {
+		t.Errorf("grant carries %d entries, want 0 — a nil InternalScope mints §6.8's ceiling of nothing, never authority the caller did not declare", len(grants))
 	}
 
 	if err := sub.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+	if li.Has(grantPath) {
+		t.Errorf("grant entity still present at %s after Close", grantPath)
 	}
 	if li.Has(inbox) {
 		t.Errorf("handler entity still present at %s after Close", inbox)
