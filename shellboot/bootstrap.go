@@ -414,6 +414,21 @@ func Bootstrap(ctx context.Context, cfg Config) (*entitysdk.AppPeer, *shellcmd.S
 			Pattern: workbench.ChainErrorsPattern,
 			Handler: workbench.NewChainErrorsHandler(),
 		},
+		// `app/files` — the handler a folder's bytes are read through
+		// (FILES Amendment 5 `A5-1`, arch `A-23b-2`). Registered here and
+		// not in the SDK because the SDK may not import `workbench`, and
+		// registered at CONSTRUCTION rather than through
+		// `AppPeer.RegisterHandler` because that writes tree entries and
+		// answers `409 pattern_collision` on the second boot of a
+		// persistent peer.
+		//
+		// ⛔ **Any host that keeps the `files/` domain registers this**
+		// (`BR-22c-2`), so a peer without it serves no folder bytes to
+		// anybody — and says so, rather than failing a read halfway.
+		entitysdk.HandlerRegistration{
+			Pattern: workbench.FilesHandlerPattern,
+			Handler: workbench.NewFilesHandler(),
+		},
 	)
 
 	ap, err := entitysdk.CreatePeer(peerCfg)

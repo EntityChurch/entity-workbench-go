@@ -1,8 +1,58 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-23 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-24 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §80 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> **STARTING WORK? Read §81 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> if nothing else:** **the sibling kernel moved from `38a59717` to `6a6ed24f` while nobody here was
+> looking, and two landed substrate changes were waiting in it** — so yesterday's *"9 PASS / 2 FAIL,
+> no regression"* was true of a kernel we are no longer compiling against. The tree is **9 PASS /
+> 2 FAIL again and the composition CHANGED underneath that number**: `shellboot` passed, and
+> `workbench` went red with seven tests.
+> ⭐ **The first change is adopted.** Deliver-token **DRAFT 2** withdrew the same-peer delivery
+> shortcut, so a local delivery now presents its token and is judged on arrival — and **both of our
+> deliver-token mints stored the signature and never bound it at the V7 §3.5 invariant pointer.**
+> The delivery side reads **only** the pointer (`CollectChainBundle` → `findBoundSignature`), so an
+> unbound signature is an absent one: `403 capability_denied`, a §4.7 lost marker, and a
+> subscription that **silently delivers nothing with no refusal visible at either end**. Five
+> `entitysdk` tests; `entity-shell tail`, `inspect watch` and **the mount ingest watcher** all ride
+> it. Fixed `eb4c90c`, 11 of 11 green. **Ours since v7.44, not a kernel change** — the shortcut is
+> only what kept a MUST we were violating from being reached.
+> ⛔ **The second change is NOT adopted and is the seven reds.** core-go `312266df` (`A-23a-1`)
+> made the local-files **reverse write** admit a blob only for the principal whose tree write placed
+> the binding — supplied in that write's `included` under the recomputed hash, or bound at
+> `system/content/{hex(H)}` with that principal's `get` passing — and *"a write with no known writer
+> admits nothing."* Our rig hand-feeds `TreeChangeEvent`s carrying no `MutationContext`, so nothing
+> reaches disk and the control arm says so in as many words. ⚠ **That makes the seven a stale rig
+> by cause, but the product path is UNMEASURED**: core says every write through
+> `HandlerContext.TreeSet` carries the writer, and we have not checked ours. Do not report these as
+> cosmetic until someone has.
+> ⭐ **The method half:** `test-each` creates each suite's log at suite **start**, so grepping
+> `.test-logs/*.log` mid-run reports **zero failures for a suite that has not run yet** — which
+> reads identically to a clean suite. It cost a wrong reading of `shellboot` in this session.
+> **Wait for the table.** That is AP135 again, in a new place.
+> **Inbound: three asks addressed to us that yesterday's watermark missed** — `A-23b-2` (build
+> `app/files` `get-request`, retire `filesplane.ContentNamespace`; **ruled our way**, and it needs a
+> handler this tree does not have, so it is bigger than the backlog's *"small"*), `A-23b-3` (joint
+> with browser-rust, no date), `A-24b-1` (answered by the measurement above, routed as
+> `ROUTING-2026-11-24-a-…`).
+> ⭐ **`A-23b-2`'s HANDLER HALF IS BUILT (`94af4f2`) and the half that is not is named below.**
+> `app/files` `get-request` serves the blob a file record names, and its chunks, to a caller who
+> may `get` the file's path — **in `system/tree`'s frame, which is why A5-1 names two grant
+> entries**: `app/files` × `get-request` is the dispatcher's four dimensions reaching the handler,
+> `system/tree` × `get` is what reaches the file. ⛔ **Two of its own gates were wrong first and
+> both are worth reading before writing another handler:** an **empty `InternalScope`** refuses
+> every call, because §6.8 row 1 reads the serve bound as a *ceiling* alongside the caller's grant
+> — registered, dispatched, serving nobody, and invisible to any unit test because a hand-built
+> context has no serve bound. And the gate that caught it was itself **vacuous on its first cut**:
+> it asserted the error *code* was `not_found`, and an unregistered pattern answers
+> `404 not_found: no handler for path` — **the same code**. Only the prose differed. Rewritten so
+> **success is the signal**. ⚠ **`A-23b-2` IS NOT DISCHARGED**: `filesplane.ContentNamespace` still
+> exists, `WriteFilesFile` still ingests into it, the folder pull still fetches bytes through it,
+> and both grant sets still name it. **That is the breaking half and it is the next increment.**
+> **The sequenced backlog is still `docs/status/HANDOFF-2026-11-23-b-…` §7**, with item 8 unblocked,
+> re-sized, and now half done. Then §80.
+>
+> **§80.** ⛔ **Its sentence is the one to read even
 > if nothing else:** `make gui-build` was broken for three sessions because the avalonia builder
 > was **the one build path in this repo with no toolchain pin**, and fedora's unversioned `golang`
 > floated 1.25.x → **1.26.11**, which this tree does not compile under. It builds again, and

@@ -133,6 +133,10 @@ type permRig struct {
 	h    *localfiles.Handler
 	hctx *handler.HandlerContext
 	logs *syncBuffer
+
+	// lastContext is the mutation context core built for the most recent
+	// `bindFile`, which `emit` must carry — see both.
+	lastContext *store.MutationContext
 }
 
 // syncBuffer is a concurrency-safe sink for the handler's logger. The
@@ -825,9 +829,24 @@ const permProbePeerID = "TestPeer1234567890abcdefghijklmnopqrstuvwxyz01"
 // bindFile ingests body and binds a file entity at the tree path, WITHOUT
 // emitting an event. Kept separate from `emit` so a test can take an index
 // snapshot between the two — see the snapshot-boundary note at the callsite.
+// bindFile binds a file entity for body at the tree path and returns its hash.
+//
+// ⛔ **The write goes through `HandlerContext.TreeSet` and the closure rides
+// in `Included`, because the reverse write now ADMITS the blob rather than
+// reading the store** — core-go `312266df` (binding-admission Amendment 4
+// §16.1): a blob is admitted only for the principal whose tree write placed
+// the binding, and *a write with no known writer admits nothing*. This used
+// to be `cs.Put` + `li.Set`, which is exactly that, so the control arm of
+// `…ARefusedReverseWriteLeavesNoRecord` started failing — correctly — and
+// said the rig was wrong rather than the substrate. It was right.
+//
+// See `localfiles_reverse_window_test.go`'s `bind` for the full note,
+// including why this is a rig correction and not a product adoption: nothing
+// in this repo starts the tree→disk direction.
 func bindFile(t *testing.T, rig *permRig, name string, body []byte) hash.Hash {
 	t.Helper()
-	fd := localfiles.FileData{Path: name, Size: uint64(len(body)), Content: ingestBlob(t, rig.cs, body)}
+	blob, closure := ingestBlob(t, rig.cs, body)
+	fd := localfiles.FileData{Path: name, Size: uint64(len(body)), Content: blob}
 	ent, err := fd.ToEntity()
 	if err != nil {
 		t.Fatalf("FileData.ToEntity: %v", err)
@@ -836,20 +855,36 @@ func bindFile(t *testing.T, rig *permRig, name string, body []byte) hash.Hash {
 	if err != nil {
 		t.Fatalf("put file entity: %v", err)
 	}
-	if err := rig.li.Set(permProbePrefix+name, fh); err != nil {
-		t.Fatalf("li.Set: %v", err)
+	ci := &capturingIndex{LocationIndex: rig.li}
+	hctx := &handler.HandlerContext{
+		Store:          rig.cs,
+		LocationIndex:  ci,
+		HandlerPattern: "system/tree",
+		Origin:         handler.OriginPeer,
+		Included:       closure,
+		LocalPeerID:    permProbePeerID,
 	}
+	if _, err := hctx.TreeSet(permProbePrefix+name, fh, "put"); err != nil {
+		t.Fatalf("TreeSet: %v", err)
+	}
+	if ci.last == nil {
+		t.Fatal("TreeSet made no contextual write, so no event can carry a writer")
+	}
+	rig.lastContext = ci.last
 	return fh
 }
 
 // emit sends the tree change event in the qualified form the store's fan-out
-// delivers it in — `/{peerID}/{barePath}`.
+// delivers it in — `/{peerID}/{barePath}` — carrying the mutation context
+// core built for the write `bindFile` just made. **An event with a nil
+// context is a write with no known writer and admits nothing.**
 func emit(rig *permRig, events chan store.TreeChangeEvent, name string, fh hash.Hash) {
 	events <- store.TreeChangeEvent{
 		Path:       "/" + permProbePeerID + "/" + permProbePrefix + name,
 		PeerID:     permProbePeerID,
 		Hash:       fh,
 		ChangeType: store.ChangeCreated,
+		Context:    rig.lastContext,
 	}
 }
 
@@ -863,23 +898,29 @@ func emitFile(t *testing.T, rig *permRig, events chan store.TreeChangeEvent, nam
 // ingestBlob chunks and stores body exactly the way the watcher and
 // `local/files:write` do, so the reverse-write circuit breaker's recompute
 // agrees with it. Same chunker, same chunk_size.
-func ingestBlob(t *testing.T, cs store.ContentStore, body []byte) hash.Hash {
+// It returns the blob hash AND its closure — blob plus every chunk — because
+// the reverse write now admits each one for the writer rather than reading
+// the store. See bindFile.
+func ingestBlob(t *testing.T, cs store.ContentStore, body []byte) (hash.Hash, map[hash.Hash]entity.Entity) {
 	t.Helper()
 	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
 	blobEnt, chunks, err := content.BuildBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {
 		t.Fatalf("BuildBlob: %v", err)
 	}
+	closure := make(map[hash.Hash]entity.Entity, len(chunks)+1)
 	for _, c := range chunks {
 		if _, err := cs.Put(c); err != nil {
 			t.Fatalf("put chunk: %v", err)
 		}
+		closure[c.ContentHash] = c
 	}
 	bh, err := cs.Put(blobEnt)
 	if err != nil {
 		t.Fatalf("put blob: %v", err)
 	}
-	return bh
+	closure[blobEnt.ContentHash] = blobEnt
+	return bh, closure
 }
 
 func awaitDisk(dir, name string, want []byte, budget time.Duration) bool {

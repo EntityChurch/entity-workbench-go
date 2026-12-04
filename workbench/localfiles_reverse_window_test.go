@@ -59,6 +59,8 @@ import (
 	"testing"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
@@ -84,6 +86,10 @@ type reverseRig struct {
 	h      *localfiles.Handler
 	events chan store.TreeChangeEvent
 	seq    int
+
+	// lastContext is the mutation context core built for the most recent
+	// `bind`, which `emit` must carry — see both methods.
+	lastContext *store.MutationContext
 }
 
 func newReverseRig(t *testing.T) *reverseRig {
@@ -108,37 +114,94 @@ func newReverseRig(t *testing.T) *reverseRig {
 	return &reverseRig{t: t, dir: dir, cs: cs, li: li, h: h, events: events}
 }
 
+// capturingIndex records the mutation context of the last contextual write,
+// so `bind` can hand the real one to `emit`. Lifted verbatim in shape from
+// `ext/localfiles/reverse_admission_test.go`, which is the authority on what
+// core builds — see `bind`'s note.
+type capturingIndex struct {
+	store.LocationIndex
+	last *store.MutationContext
+}
+
+func (c *capturingIndex) SetWithContext(p string, h hash.Hash, mc *store.MutationContext) (*store.CascadeResult, error) {
+	c.last = mc
+	return nil, c.LocationIndex.Set(p, h)
+}
+
+func (c *capturingIndex) RemoveWithContext(p string, mc *store.MutationContext) (hash.Hash, bool, *store.CascadeResult, error) {
+	c.last = mc
+	h, ok, err := c.LocationIndex.Remove(p)
+	return h, ok, nil, err
+}
+
 // ingest chunks and stores body exactly the way the watcher and
-// `local/files:write` do, and returns the blob hash. Same chunker, same
-// chunk_size, so the circuit breaker's recompute must agree with it.
-func (r *reverseRig) ingest(body []byte) hash.Hash {
+// `local/files:write` do, and returns the blob hash **and its closure** —
+// blob plus every chunk it lists. Same chunker, same chunk_size, so the
+// circuit breaker's recompute must agree with it.
+//
+// ⛔ **The closure is returned because the blob now has to be ADMITTED, not
+// merely held** — see `bind`. It used to return the hash alone, which was
+// sufficient for as long as the reverse write read the store directly.
+func (r *reverseRig) ingest(body []byte) (hash.Hash, map[hash.Hash]entity.Entity) {
 	r.t.Helper()
 	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
 	blobEnt, chunks, err := content.BuildBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {
 		r.t.Fatalf("BuildBlob: %v", err)
 	}
+	closure := make(map[hash.Hash]entity.Entity, len(chunks)+1)
 	for _, c := range chunks {
 		if _, err := r.cs.Put(c); err != nil {
 			r.t.Fatalf("put chunk: %v", err)
 		}
+		closure[c.ContentHash] = c
 	}
 	bh, err := r.cs.Put(blobEnt)
 	if err != nil {
 		r.t.Fatalf("put blob: %v", err)
 	}
-	return bh
+	closure[blobEnt.ContentHash] = blobEnt
+	return bh, closure
 }
 
 // bind writes a file entity for body at the tree path and returns its hash.
 // It does not emit an event — the two are separate so a test can bind
 // without notifying, which is what a real store does in the other order.
+//
+// ⛔ **The write goes through `HandlerContext.TreeSet`, and that is now
+// load-bearing rather than ceremony.** It used to be `cs.Put` + `li.Set`
+// directly, which is a write with no writer — and core-go `312266df`
+// (binding-admission Amendment 4 §16.1, arch `A-23a-1`) made the reverse
+// write admit a blob only for *the principal whose tree write placed the
+// binding*: supplied in that write's `included` under the hash core
+// recomputes, or bound at `system/content/{hex(H)}` and readable by that
+// principal. **A write with no known writer admits nothing**, so all seven
+// tests in this file timed out with nothing reaching disk, and
+// `…ARefusedReverseWriteLeavesNoRecord`'s control arm said so in as many
+// words.
+//
+// The writer reaches an asynchronous consumer on the event's
+// `MutationContext`, which core fills in on a contextual write — hence
+// `capturingIndex`, and hence `emit` taking it. We take the **supplied**
+// arm: the closure rides in `Included`, which is the same arm core's own
+// control uses (`reverseFixture.neverOnDisk`, a peer-origin write with an
+// empty capability).
+//
+// ⚠ **This is a rig correction, NOT a product adoption, and the distinction
+// is the whole reason the file header exists.** Nothing in this repo starts
+// the tree→disk direction — `StartReverseWrite`'s only non-test caller in
+// either tree is the kernel's own `cmd/entity-peer` — so no shipped road of
+// ours was affected by the admission rule. Our peers replicate through the
+// subscription chain into `local/files:write` instead. If that ever changes,
+// this comment is where the next person finds out that the writer has to be
+// carried.
 func (r *reverseRig) bind(name string, body []byte) hash.Hash {
 	r.t.Helper()
+	blob, closure := r.ingest(body)
 	fd := localfiles.FileData{
 		Path:    name,
 		Size:    uint64(len(body)),
-		Content: r.ingest(body),
+		Content: blob,
 	}
 	ent, err := fd.ToEntity()
 	if err != nil {
@@ -148,20 +211,37 @@ func (r *reverseRig) bind(name string, body []byte) hash.Hash {
 	if err != nil {
 		r.t.Fatalf("put file entity: %v", err)
 	}
-	if err := r.li.Set(reverseWindowPrefix+name, fh); err != nil {
-		r.t.Fatalf("li.Set: %v", err)
+	ci := &capturingIndex{LocationIndex: r.li}
+	hctx := &handler.HandlerContext{
+		Store:          r.cs,
+		LocationIndex:  ci,
+		HandlerPattern: "system/tree",
+		Origin:         handler.OriginPeer,
+		Included:       closure,
+		LocalPeerID:    reverseWindowPeerID,
 	}
+	if _, err := hctx.TreeSet(reverseWindowPrefix+name, fh, "put"); err != nil {
+		r.t.Fatalf("TreeSet: %v", err)
+	}
+	if ci.last == nil {
+		r.t.Fatal("TreeSet made no contextual write, so no event can carry a writer")
+	}
+	r.lastContext = ci.last
 	return fh
 }
 
 // emit sends the tree change event in the qualified form the store's fan-out
-// delivers it in — `/{peerID}/{barePath}`.
+// delivers it in — `/{peerID}/{barePath}` — carrying the mutation context
+// core built for the write `bind` just made. **An event with a nil context is
+// a write with no known writer and admits nothing**, which is why this is not
+// optional.
 func (r *reverseRig) emit(name string, fh hash.Hash, ct store.ChangeType) {
 	r.events <- store.TreeChangeEvent{
 		Path:       "/" + reverseWindowPeerID + "/" + reverseWindowPrefix + name,
 		PeerID:     reverseWindowPeerID,
 		Hash:       fh,
 		ChangeType: ct,
+		Context:    r.lastContext,
 	}
 }
 
@@ -471,7 +551,7 @@ func TestReverseWindow_WatcherIngestIsNotSuppressed(t *testing.T) {
 
 	// The claim under test is about ingest, so assert on the TREE: does the
 	// binding at notes.md come to commit the operator's bytes?
-	wantBlob := rig.ingest(c)
+	wantBlob, _ := rig.ingest(c)
 	deadline := time.Now().Add(25 * time.Second)
 	var lastSeen hash.Hash
 	for time.Now().Before(deadline) {

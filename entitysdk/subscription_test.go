@@ -42,44 +42,44 @@ func TestSubscriptionExtensionDeliversThroughDispatch(t *testing.T) {
 	cs := ap.peer.Store()
 	kp := ap.peer.Keypair()
 
-	// Mint a capability token authorizing receive on our inbox path,
-	// plus its signature.
-	now := uint64(time.Now().UnixMilli())
-	expires := now + 3600000
+	// The deliver token, minted by THE PRODUCT'S OWN MINT rather than by
+	// hand here.
+	//
+	// ⛔ **This rig used to hand-roll the mint, and a hand-rolled copy of a
+	// mint goes stale silently.** It built a token of the right shape —
+	// single-sig granter and grantee both this identity, `system/inbox/*`
+	// × `receive` × the inbox path — and `cs.Put` both entities, but wrote
+	// neither POINTER the real mint writes: the signature at its V7 §3.5
+	// invariant pointer and the §5.1 issuance record.
+	//
+	// ⚠ **That was NOT what refused this test — measured, not assumed.**
+	// Writing both pointers here changed nothing; the refusal was an unset
+	// `LocalIdentityHash` on the hand-built context below. The duplication
+	// is removed anyway, because the token under test should be the one the
+	// product ships: a pointer the kernel starts reading tomorrow is then
+	// written here by construction instead of diverging quietly. ⚠ **Do not
+	// re-inline this.**
+	//
+	// ⭐ **And it is the RAW mint, not the subscriber one, because this rig
+	// delivers to the STOCK inbox handler.** The two differ in exactly the
+	// dimension that matters here: `mintSubscriberToken` scopes handlers
+	// `system/inbox/*`, which `AppPeer.Subscribe` can use because it also
+	// registers a per-subscription handler at `system/inbox/sdk-sub-{id}`,
+	// so that is the pattern the arrival resolves. This rig registers
+	// nothing, so the EXECUTE resolves the **bare** `system/inbox` — and
+	// §5.4 subtree matching has no bare-prefix self-match
+	// (`core/capability/check.go`, `MatchesPattern`: *"`a/b/*` matches
+	// `a/b/` and everything under it but NOT the bare `a/b`"*). Handlers
+	// `*` is what a deliver URI served by a stock handler needs, which is
+	// why `SubscribeRawAt` mints this shape and is unaffected.
 	inboxURI := "system/inbox/sdk-step2-test"
-	capData := types.CapabilityTokenData{
-		Grants: []types.GrantEntry{
-			{
-				Handlers:   types.CapabilityScope{Include: []string{"system/inbox/*"}},
-				Resources:  types.CapabilityScope{Include: []string{inboxURI}},
-				Operations: types.CapabilityScope{Include: []string{"receive"}},
-			},
-		},
-		Granter:   types.SingleSigGranter(identity.ContentHash),
-		Grantee:   identity.ContentHash,
-		CreatedAt: now,
-		ExpiresAt: &expires,
-	}
-	capEntity, err := capData.ToEntity()
+	capEntity, sigEntity, _, err := ap.mintRawDeliveryToken(inboxURI, "receive", identity.ContentHash, nil)
 	if err != nil {
-		t.Fatalf("cap ToEntity: %v", err)
+		t.Fatalf("mintRawDeliveryToken: %v", err)
 	}
 	tokenHash, err := cs.Put(capEntity)
 	if err != nil {
 		t.Fatalf("cs.Put(cap): %v", err)
-	}
-
-	sig := kp.Sign(capEntity.ContentHash.Bytes())
-	sigEntity, err := types.SignatureData{
-		Target:    capEntity.ContentHash,
-		Signer:    identity.ContentHash,
-		Signature: sig,
-	}.ToEntity()
-	if err != nil {
-		t.Fatalf("sig ToEntity: %v", err)
-	}
-	if _, err := cs.Put(sigEntity); err != nil {
-		t.Fatalf("cs.Put(sig): %v", err)
 	}
 
 	// Subscribe directly through the engine — Executor doesn't carry
@@ -120,8 +120,18 @@ func TestSubscriptionExtensionDeliversThroughDispatch(t *testing.T) {
 			// the subscriber's own (same identity), and it is what a
 			// dispatched `Subscribe` would carry here.
 			CallerCapability: ap.OwnerCapability(),
-			LocationIndex:    ap.peer.LocationIndex(),
-			Resource:         &types.ResourceTarget{Targets: []string{"workspace/data/*"}},
+			// ⭐ **The second field this rig did without for as long as the
+			// kernel did, and the one that was actually refusing it.**
+			// Deliver-token DRAFT 2's subscribe-time provenance check
+			// (`deliverTokenProvenanceRefusal` → `capability.MintedFor`)
+			// requires the token's grantee to equal this field, and its
+			// FIRST clause is `grantee.IsZero()` — so an unset
+			// LocalIdentityHash refuses every token, however well formed,
+			// with a message about the token's chain. The dispatcher
+			// populates it; a hand-built context must too.
+			LocalIdentityHash: identity.ContentHash,
+			LocationIndex:     ap.peer.LocationIndex(),
+			Resource:          &types.ResourceTarget{Targets: []string{"workspace/data/*"}},
 			Included: map[hash.Hash]entity.Entity{
 				capEntity.ContentHash: capEntity,
 				sigEntity.ContentHash: sigEntity,

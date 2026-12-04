@@ -384,6 +384,12 @@ func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string,
 	// this call site to us in their `-11-17-b` §3, and noted it holds
 	// *even after* the grantee fix above.
 	//
+	// ⛔ **And the signature is bound at its §3.5 invariant pointer below,
+	// for the reason spelled out in `mintSubscriberToken`**: under
+	// deliver-token DRAFT 2 the delivery side bundles this token's chain
+	// off the pointer, and the `included` road this mint used to rely on
+	// is not read there.
+	//
 	// Only a root is recorded: `RecordIssuance` refuses a token that has
 	// a parent, because what a chain needs recorded is its root, and in
 	// the cross-peer case that root is the connection cap the remote
@@ -391,6 +397,9 @@ func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string,
 	// parent for the cross-peer case, that branch is a CHILD and must not
 	// be recorded — recording it unconditionally refuses every cross-peer
 	// subscribe at the mint, which is how this condition was found.
+	if err := keepSignature(a.peer, capEntity.ContentHash, sigEntity); err != nil {
+		return entity.Entity{}, entity.Entity{}, time.Time{}, err
+	}
 	if parentCapHash == nil {
 		if err := recordRootIssuance(a.peer, capEntity); err != nil {
 			return entity.Entity{}, entity.Entity{}, time.Time{}, err
@@ -896,11 +905,28 @@ func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, 
 				// then refused by the subscriber it was minted for —
 				// `403 capability_denied: insufficient capability for
 				// handler scope` — after the notification has already been
-				// sent. The subtree form satisfies both by construction, and
-				// core-go's own matcher is written for it: its
-				// `scopeIncludes` has an explicit arm making
-				// `system/inbox/*` match the bare `system/inbox` too, with
-				// the comment to say so.
+				// sent. The subtree form satisfies both by construction,
+				// **because `Subscribe` also registers a per-subscription
+				// handler at `system/inbox/sdk-sub-{id}`, so that longer
+				// pattern is the one an arrival resolves.**
+				//
+				// ⛔ **CORRECTED 2026-11-24, and the previous wording would
+				// have sent someone the wrong way.** It read: *"core-go's
+				// own matcher is written for it: its `scopeIncludes` has an
+				// explicit arm making `system/inbox/*` match the bare
+				// `system/inbox` too, with the comment to say so."* There is
+				// no such arm and no such function in the kernel today;
+				// `MatchesPattern` (`core/capability/check.go`) says the
+				// opposite in as many words — *"`a/b/*` matches `a/b/` and
+				// everything under it but NOT the bare `a/b` — there is no
+				// bare-prefix self-match"* — which is §5.4 as specified.
+				// ⇒ **this scope works because of the handler we register,
+				// not because of a matcher kindness.** A delivery URI served
+				// by a STOCK handler needs handlers `*`, which is what
+				// `mintRawDeliveryToken` scopes and why `SubscribeRawAt` is
+				// unaffected. Measured on `TestSubscriptionExtensionDelivers
+				// ThroughDispatch`, which resolves the bare handler and is
+				// refused under this token.
 				//
 				// Latent for the same reason as the grantee and the parent:
 				// until core-go's subscription phase 2 the delivery rode the
@@ -932,6 +958,34 @@ func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, 
 	}.ToEntity()
 	if err != nil {
 		return entity.Entity{}, entity.Entity{}, time.Time{}, fmt.Errorf("sig entity: %w", err)
+	}
+
+	// ⛔ **Bind the signature at its §3.5 invariant pointer, because the
+	// DELIVERY side bundles the chain and the `included` road does not
+	// reach it.** `keepSignature`'s own doc names the two roads to make a
+	// detached signature reachable and says this mint takes the second —
+	// hand it to the caller for `included`. That was true of *subscribe*,
+	// where this SDK assembles `included` itself, and it was sufficient
+	// only while a local delivery never presented the token at all.
+	//
+	// Deliver-token DRAFT 2 withdrew the same-peer shortcut
+	// (core-go `780a2144`): a local delivery is now authored under this
+	// token and judged by the arriving peer's own dispatch chain, whose
+	// bundler is `CollectChainBundle` → `findBoundSignature` →
+	// `li.Get(InvariantSignaturePath(...))`. It reads the pointer and
+	// nothing else, so an unbound signature is an absent one:
+	// `403 capability_denied: no signature over capability … is in the
+	// presented chain`, a §4.7 lost marker, and a subscriber that waits
+	// forever with no refusal visible at either end.
+	//
+	// ⇒ **This was our non-conformance, not a kernel change.** §3.5 is
+	// normative since v7.44 for any token *"that can appear as a link in
+	// an authority chain that is transported and re-verified away from
+	// its issuer"*, which a deliver token is on both roads; the shortcut
+	// is simply what kept it unreached. Bound for the child case too: a
+	// link is re-verified away from its issuer by definition.
+	if err := keepSignature(a.peer, capEntity.ContentHash, sigEntity); err != nil {
+		return entity.Entity{}, entity.Entity{}, time.Time{}, err
 	}
 
 	// Record the issuance when this token is a ROOT — see
