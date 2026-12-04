@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/tree"
@@ -58,6 +59,33 @@ func newMirrorChainPeer(t *testing.T, ctx context.Context, name string) *entitys
 // TestInstallRevisionMirrorChain_DeliversIntoPublisherNamespace: a
 // commit made AFTER the chain is installed reaches the follower's tree
 // under /{publisher}/{prefix}, and never under the follower's own.
+//
+// ⭐ **This test was red for weeks and the chain was never the defect: the
+// test installed the chain with NO BOOTSTRAP, which no caller does**
+// (`cmdRevisionMirror` bootstraps at `bootstrapMirror`, and reports a
+// bootstrap failure as a WARN precisely because the chain is not usable
+// without one). Measured 2026-11-25, two arms differing only in the
+// bootstrap: with one, 2 entries delivered and 0 chain-error markers;
+// without one, 0 entries and a 403 on the seed. `G-25b-2`.
+//
+// Why a bootstrap is load-bearing rather than a convenience, which is the
+// part worth not rediscovering:
+//
+//  1. the chain injects `base=$notification.previous_hash`, so step 1
+//     returns a DIFF, and a diff legitimately omits leaves unchanged in
+//     that window;
+//  2. the snapshot trie it carries still BINDS every leaf, so the merge
+//     walks bindings its own envelope does not supply;
+//  3. under a caller capability, A-67 DRAFT 3 §1
+//     (`core/tree/operations.go`, the `capScoped` block) admits such a
+//     leaf only if it is already bound at the target at that exact hash —
+//     which is what the bootstrap establishes.
+//
+// The `readable at source_prefix` arm cannot cover it for a MIRROR:
+// `source_prefix` is relative, and `checkPathPerm` canonicalizes it
+// against the LOCAL peer, while a mirror's data lives in the publisher's
+// namespace. See `TestMirrorChain_MissedDeltaIsNotSelfHealing` in
+// `entitysdk` for the gap that leaves behind.
 func TestInstallRevisionMirrorChain_DeliversIntoPublisherNamespace(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -112,6 +140,14 @@ func TestInstallRevisionMirrorChain_DeliversIntoPublisherNamespace(t *testing.T)
 		t.Fatalf("InstallRevisionMirrorChain: %v", err)
 	}
 	t.Logf("mirror chain installed (sub=%s)", sub.ID())
+
+	// The bootstrap the product always runs, and which the merge's leaf
+	// admission needs — see this test's header. Without it every
+	// unchanged leaf in the first delta is inadmissible and the chain
+	// 403s into its error inbox.
+	if _, err := follower.MirrorSinceLastSeen(ctx, publisher.PeerID(), prefix, hash.Hash{}); err != nil {
+		t.Fatalf("bootstrap mirror: %v", err)
+	}
 
 	// A commit made after the install is what the standing chain is
 	// for. Give the subscription a moment to be live first.
@@ -208,5 +244,115 @@ func TestInstallRevisionMirrorChain_RequiresPublishedRoot(t *testing.T) {
 	}
 	if entitysdk.CodeOf(err) != "no_published_root" {
 		t.Fatalf("code = %q, want no_published_root (err: %v)", entitysdk.CodeOf(err), err)
+	}
+}
+
+// TestInstallRevisionMirrorChain_WithoutBootstrapRefusesObservably is the
+// other half of G-25b-2, and it exists so the finding cannot be
+// rediscovered: installing the chain without a bootstrap does not
+// half-work and does not fail silently — it refuses, and the refusal is
+// readable.
+//
+// This is the control arm for the test above. The two differ ONLY in the
+// bootstrap, so a future change that makes the bootstrap unnecessary turns
+// this test red rather than leaving the pair quietly agreeing.
+//
+// ⚠ It asserts a REFUSAL IS OBSERVABLE, not that refusing is right. The
+// observability is new and is core-go's: until their `on_error` build, a
+// continuation step that set `OnError` recorded nothing when its own
+// forward dispatch was refused, so this same 403 was invisible in both
+// namespaces and the only symptom was "the mirror is empty". That is why
+// this assertion could not have been written before 2026-11-25.
+func TestInstallRevisionMirrorChain_WithoutBootstrapRefusesObservably(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const prefix = "shared/"
+
+	publisher := newMirrorChainPeer(t, ctx, "publisher")
+	follower := newMirrorChainPeer(t, ctx, "follower")
+	if _, err := follower.Connect(ctx, publisher.Addr().String()); err != nil {
+		t.Fatalf("follower→publisher connect: %v", err)
+	}
+	if _, err := publisher.Connect(ctx, follower.Addr().String()); err != nil {
+		t.Fatalf("publisher→follower connect: %v", err)
+	}
+
+	autoTrue := true
+	if _, err := publisher.Revision().ConfigPut(ctx, "mirror-chain", types.RevisionConfigData{
+		Prefix:      prefix,
+		AutoVersion: &autoTrue,
+	}, nil); err != nil {
+		t.Fatalf("ConfigPut: %v", err)
+	}
+	if _, err := publisher.Put(prefix+"seed", "test/file", "seed"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	st, err := publisher.Revision().Status(ctx, prefix)
+	if err != nil {
+		t.Fatalf("revision status: %v", err)
+	}
+	tracker := tree.NewRootTracker(publisher.RawContentStore(), publisher.PeerID(), nil)
+	pub := publishedroot.NewPublisher(publisher.RawContentStore(), tracker, prefix, nil,
+		publishedroot.WithDebounce(0))
+	if err := pub.SetupAuthority(publisher.RawLocationIndex(), publisher.RawPeer().Keypair(),
+		publisher.RawPeer().Identity(), false); err != nil {
+		t.Fatalf("publisher SetupAuthority: %v", err)
+	}
+	if _, err := pub.Publish(st.Head); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	// Install, and deliberately do NOT bootstrap.
+	if _, err := InstallRevisionMirrorChain(ctx, follower, publisher.PeerID(), prefix); err != nil {
+		t.Fatalf("InstallRevisionMirrorChain: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if _, err := publisher.Put(prefix+"after-install", "test/file", "post"); err != nil {
+		t.Fatalf("post-install put: %v", err)
+	}
+
+	// Wait for the refusal to be recorded, not for a timeout to elapse.
+	target := "/" + publisher.PeerID() + "/" + prefix
+	deadline := time.Now().Add(25 * time.Second)
+	var rep DeliveryFailureReport
+	for time.Now().Before(deadline) {
+		rep = DeliveryFailures(follower.Store())
+		if rep.Total > 0 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	if !rep.Observable {
+		t.Fatal("the chain-error subtree could not be read, which is not the same as no failures")
+	}
+	if rep.Total == 0 {
+		t.Fatalf("no chain-error marker after 25s. Either the chain now works without a "+
+			"bootstrap — in which case fold this arm into the positive test and delete it — or "+
+			"the refusal went silent again, which is the regression this test exists for. "+
+			"Mirror at %s holds %d entries.", target, len(follower.Store().List(target)))
+	}
+
+	// The refusal has to name WHY, not merely that something failed.
+	var found bool
+	for _, f := range rep.Recent {
+		t.Logf("chain-error: status=%d code=%q target=%s", f.Status, f.Code, f.TargetURI)
+		if f.Status == 403 && f.Code == "capability_denied" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("want a 403 capability_denied among %d marker(s) — the merge's A-67 §1 leaf "+
+			"admission refusing an unchanged leaf the diff omitted; got the markers logged above",
+			rep.Total)
+	}
+
+	// And it genuinely delivered nothing: a partial mirror would be worse
+	// than a refusal, because it reads as a working follow.
+	if got := follower.Store().List(target); len(got) != 0 {
+		t.Errorf("want nothing delivered without a bootstrap, got %d entries at %s", len(got), target)
 	}
 }

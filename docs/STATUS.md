@@ -1,8 +1,173 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-25 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-25 (fourth session) · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §83 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> **STARTING WORK? Read §86 first — it is the newest.**
+>
+> **§86 (2026-11-25, fourth session) — the mirror chain was never broken; our test never
+> bootstrapped it. And the thing that was hiding it is now the thing that found it.** ⛔ **The
+> sentence to read even if nothing else: a standing mirror chain CANNOT WORK WITHOUT A BOOTSTRAP,
+> and installing one without it produces a chain that refuses every delta while every surface
+> reports a healthy follow.** Three correct facts compose into it: the chain's trigger injects the
+> publisher's previous head as the base, so each delta is a **diff** that omits leaves unchanged in
+> that window; the snapshot it carries still **binds** those leaves; and the merge's leaf admission
+> accepts such a leaf only when it is **already bound at the target** — which the bootstrap is what
+> establishes. The *readable at the source prefix* arm cannot cover a mirror at all, because the
+> source prefix is relative and canonicalizes against the **local** peer while a mirror writes into
+> the publisher's namespace.
+> ⇒ **`shellcmd` is now FULLY GREEN.** That suite's one standing red was this, it had been carried
+> for weeks as a suspected kernel defect, and the fix was two lines in a fixture.
+> ⛔ **THE LESSON IS ABOUT EVIDENCE, AND IT IS EXPENSIVE.** The red was grouped with three others
+> on a shared and genuinely plausible kernel story, and an empty mirror looks **identical** whether
+> a capability was denied or a bootstrap never ran. ⇒ *A plausible mechanism for the right symptom
+> is not evidence.* The falsifier was **one arm changing one thing in our own setup**, and it took
+> twenty minutes. Run that before adopting a group's explanation, not after.
+> ⭐ **Observability is what closed it, and we can name which field paid.** The kernel's new
+> error-routing build made the refusal carry a **message**, not just a status and a code — and the
+> message named the unchanged leaf by path, which is the entire diagnosis. For weeks the row's whole
+> output had been *"0 entries, and no error marker was bound."* **One upstream build turned a
+> four-week mystery into an afternoon**, and the credit is specific rather than general.
+> ⛔ **What the diagnosis found that is NOT a test artifact: a MISSED delta is not self-healing.**
+> The chain's base is the **publisher's** previous head, never the follower's position — so a leaf
+> changed in a window the follower missed is neither supplied by the next delta nor bound at the
+> target, and the chain refuses from then on. **Partial by construction**: the mirror keeps working
+> for every other file, so nothing looks wrong. Pinned as a test that goes red the day it is closed,
+> and routed as the **records** half of the retry-trigger hole §85 named for bytes — same shape, a
+> trigger keyed to the counterpart's head moving when the failure that matters never moves it.
+> ⭐ **The roadmap is clear and it is ours.** Architecture confirmed increment 3 **proceeds on its
+> own** — the ordering condition that gated it is retired, citing our own measurement — and closed
+> two further asks with *"none new."* The core cohort is meanwhile under a release freeze (what is
+> on their working branches, file sync, one token fix, nothing else), which does not bind this seat
+> but does mean **our four open asks there will not move**, so the intermittent store lock is ours
+> to carry. A finding of ours for that seat was **deliberately held** under the freeze rather than
+> sent, and recorded as held — because from the other side, held and forgotten read identically.
+> ⚠ **The tree:** `shellcmd` **fully PASS**; the SDK, `workbench` **PASS**. `shellboot` still has
+> the load-dependent pair from §85, both green in isolation.
+>
+
+> **§85 (2026-11-25, third session) — the record type split in two, seven of our readers answered
+> "not a file", and keeping a folder current is moving into the peer.** ⛔ **The sentence to read
+> even if nothing else: a path now BINDS `app/files/file`, and `local/files/file` is the shape of a
+> read or write RESULT only.** The kernel merged that (LOCAL-FILES v1.6 DRAFT 4 §11a **L-1/L-2**),
+> and because this tree builds against the sibling's working directory it arrived the moment they
+> merged. **Every reader of a file record now has to answer one question it never had to before:
+> am I reading a BINDING or a RESPONSE?**
+> ⇒ **Seven sites here got it wrong** — six read a binding through the old decoder, one *wrote* the
+> old tag. **Nothing errored**, because a decode that returns *absent* cannot be told from a real
+> absence. The mount road skipped every file as `not_a_file_entity`; **conflict detection recorded
+> ZERO conflicts while deliveries overwrote local edits**; the explorer's plane lost every row;
+> F9's loop guard stopped matching. All seven are fixed, plus eleven test assertions.
+> ⭐ **§84 PREDICTED THIS AND THE PREDICTION WAS HALF RIGHT, WHICH IS THE INTERESTING HALF.** §84
+> said *"the shipped mirror road has a termination date and we have seen the day after it"* and
+> that **increment 3 must exist before that merge**, or the only working sync goes away with
+> nothing in its place. The 23 reds were real and the sites were correctly named. **But the
+> conclusion was wrong: the merge made the mount road MORE readable, not less.** A mount at a
+> folder's own prefix now binds `app/files/file`, the folder's own reader decodes it, and the byte
+> leg counts the mounted file as one whose bytes are already on this device. **A mounted folder
+> reads as a folder today and did not the day before.** ⇒ *An ordering risk argued from what a
+> change REMOVES is worth re-measuring the day it lands, because the argument was built before the
+> thing existed.*
+> ⭐ **The tripwire paid off twice.** §84's mount spike was written to **fail** the day the kernel
+> landed §5.1. It fired on that day — and rather than being deleted as it instructed, it is
+> **inverted into the standing check** that the three facts above stay true.
+> ⛔ **THE LESSON OF THE SESSION IS A COUNTING FAILURE, NOT A TYPE CHANGE.** The first repair found
+> **four** of the seven and was believed complete — the suite went 12 failures → 6 — and the three
+> it missed were **in the search output that had already been run and read from the top.** It
+> happened a third time afterwards. ⇒ *An exhaustive search is a count you compare against, not a
+> list you skim.* That is now a check that walks the whole tree, carries a reason per exemption,
+> and refuses to run if its own walk finds implausibly few files.
+> ⭐ **An unchanged-bytes check that cannot chunk answers *changed*, and the bug was worse than a
+> hang.** The kernel's chunker used to loop to out-of-memory on a blob declaring `chunk_size: 0`;
+> their fix turned that into a refusal, and **our comparison returned the refusal as an error, so a
+> record another device authored could fail a person's own save** — the recompute is required to
+> use the *incoming* blob's `chunk_size`, so every parameter in it is someone else's data. Now
+> *inconclusive → note → write*. Reached **before** reading the architecture ruling that says the
+> same thing, so the agreement is independent rather than adopted.
+> ⭐⭐ **And the design moved under us, in a packet addressed to somebody else.** Keeping a folder
+> current — records, bytes and the mount write — **moves into a handler the peer runs**. Our
+> in-process objections were tested one at a time and the two strongest turn out to be true *of a
+> continuation chain* and not of a peer-run handler; our own declaration-record objection is an
+> argument **for** the peer. **The host keeps the person's decisions and the surface.** We said yes
+> and named one correctness gap: **the retry has no trigger when the HOLDER was the problem** — a
+> head notification fires when the counterpart's head moves, and nothing moves it when an
+> unreachable peer comes back, so the file stays absent until somebody edits the folder.
+> ⚠ **The tree:** `workbench` and the SDK **PASS**; `shellcmd` **1 red** (pre-existing, the mirror
+> chain); `shellboot` **2 red that BOTH pass in isolation** — a load-dependent race, and the
+> intermittent store lock, **which reproduced with both halves of its agreed fix in place.** That
+> last one is now instrumented: the next occurrence captures who still holds the store file and
+> dumps every goroutine, because two previous notes asked a future session to catch it by hand and
+> both were worth nothing.
+> ⛔ **One process change, earned six times in six sessions: the outbox scan runs at session
+> START, twice.** This session opened with **eleven** unread packets from one counterpart, all
+> dated on or before our own watermark's day, plus one from another seat. Every remedy already
+> written down was working; the gap was *where in the session the scan ran*. **And `cc:` means you
+> are not on the hook for OBLIGATIONS, not that you are unaffected** — the packet that moved this
+> roadmap was addressed to a third party with us merely copied.
+
+> **§84 (2026-11-25, second session) — the two seats built the same leg, the models agree, and 22
+> of our 23 reds were a neighbour's branch.** ⛔ **The sentence to read even if nothing else:**
+> **core-go's `ext/revision/follow` runs on our peer stack under the grant set we already ship,
+> and it leaves every byte behind** — measured, 2 of 2 files fetched by our leg
+> (`workbench/folder_follow_corego_spike_test.go`, two real peers). So §83's three-element finding
+> is confirmed on **their** implementation with real blobs, and their `-25-e` §3 concedes it in
+> their words: *"Your packet is right that it is two thirds of it."*
+> ⭐ **The unification, and it is not a choice between two roads:** **their records leg** (a
+> standing continuation in the peer — headless, durable, which is the one property §83 says our
+> watcher gave up) **+ our byte leg + the disk write their `-25-e` §2 names**. We keep the byte
+> leg, the F-13 rule comparison at pull time, and the declaration record — after their `Start`,
+> `app/workbench/folder-follows/` holds **0** records, so nothing in the tree says what follows
+> what. ⇒ `FolderFollow` becomes a **supervisor** over their `Follow`.
+> ⚠ **§83's argument was never wrong, it was over-scoped**: *a continuation cannot iterate* is an
+> argument about the **byte** leg, not the records leg. Reading it as exclusive cost us a
+> duplicate build.
+> ⭐ **W-25b-1 is DISCHARGED — the type tag is built** (their branch `localfiles-l1-l2`), and our
+> mount spike **fired the same day they landed it**, saying *"§5.1 HAS LANDED … delete this and
+> build increment 3"*. A test written to fail when a counterpart lands something is the cheapest
+> coordination instrument here; **no reply was needed and none was waited for.**
+> ⛔ **And running their branch found what they asked us to look for: an operator's edit after a
+> reverse write never reaches the tree** — the binding still names the old blob after 25 s and the
+> two hashes **differ**, so it is not L-2 correctly suppressing unchanged bytes. **FAIL twice on
+> the branch, PASS in 2.0 s on their `dev`.** Routed as `W-25c-3`, before they merge.
+> ⛔⭐ **THE SHIPPED MIRROR ROAD HAS A TERMINATION DATE AND WE HAVE SEEN THE DAY AFTER IT.** L-1
+> stops binding `local/files/file`; our mirror road **reads** those records
+> (`files_folder.go` `localFilesRows`, `ingest_transform.go`, `file_explorer_model.go`). While
+> their branch sat in their working tree our sweep compiled against it: **23 `shellboot`
+> failures**, every one share/mount/delivery, backfill `Scanned:1 Materialized:0 Skipped:1`.
+> Re-run against their `dev`: **1 failure.** ⇒ the 23 are not a prediction, they are the
+> post-merge world **already observed**, and **increment 3 must exist before that merge** — it was
+> never last because it mattered least, only because it was blocked.
+> ⛔ **The mechanism, and it is a standing hazard: we build against the sibling's WORKING
+> DIRECTORY, not a ref.** 09:30 sweep: **nine suites failed in ≤1 s** on an **untracked** file of
+> theirs calling `cache.Lookup` with one arg too many; compiling again seven minutes later.
+> **"They are on a branch" is not isolation from here.** Before believing a red sweep, run
+> `git -C ../entity-core-go status --short` and `rev-parse --short HEAD`.
+> `BUILD-AND-ENVIRONMENT.md` carries it plus the read-only archive recipe for measuring against
+> a sibling's branch.
+> ⭐ **Folder scaling measured for the first time on the product's own object**
+> (`perfreview/folder_scale_test.go`, written this session; numbers in
+> `PERFORMANCE-CHARACTERISTICS.md` §2.12): **1,000 files at 1.7 ms/file** and sub-linear; **64 MiB
+> in 541 ms** (~118 MiB/s, 32 chunks, heap flat at 5.7 MiB); **2,879 bytes per commit** with flat
+> latency, so 10 edits/day ≈ 10 MiB/year and 1,000/day ≈ **1 GiB/year**. Speed is not the problem.
+> ⛔ **The problem is that a folder's history is held by NOTHING — 1 of 21 versions.** Only the head
+> is bound; `ext/revision` calls `store.Retain` nowhere while six other extensions do; and
+> `core/store/held.go` names history as a declared retention *and* says unheld content may be
+> collected at the implementation's choice while *"nothing reads it"* — when `log`, `diff`,
+> `find-ancestor` and **every merge's ancestry walk** read exactly that. ⇒ nothing collects it and
+> nothing obliges anyone to keep it. `W-25c-1` asks **which seat rules it**, not for a fix.
+> ⚠ **One number is unreconciled, deliberately:** `revision_paired_test.go`'s header records
+> **29 ms/Put at N=500** on a flat auto-versioned prefix; the folder road measures **1.64 ms**.
+> Different roads, many kernel moves between. **Neither is retired until one run reconciles them.**
+> **Tree:** `make test-each` at 10:15, core-go @ `a28cbce4` (clean) — **10 of 11 suites PASS**;
+> the one red is `TestInstallRevisionMirrorChain_DeliversIntoPublisherNamespace`, which is
+> `G-25b-2`'s own subject and blocked on core-go's OnError behaviour. `shellboot` **passed** here
+> (437 s) having failed 20 minutes earlier at a different tip of theirs: the `database is locked`
+> second-bootstrap defect is **recurring AND intermittent** (fail, fail, pass), promoted to
+> `W-25c-4` and still without a reproducer.
+> **Not built, said plainly:** the disk write is **named end to end for the first time, not
+> built**; the byte leg's own trigger (our head moving rather than the remote's) is designed, not
+> built; `G-25b-2` and `G-25b-3` are untouched. Then §83.
+>
+> **§83.** ⛔ **Its sentence is the one to read even
 > if nothing else:** **a folder keeps itself in step now** — alice commits, bob's folder converges,
 > bob's bytes arrive, nobody types anything, and **a delete travels on the same road**, which is
 > the live mirror road's permanent hole. `workbench/folder_follow.go`; verbs `folder follow` /
@@ -42,8 +207,25 @@ _Updated: 2026-11-25 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > the full suite re-run at the same commit is green. **Not bisected, because it does not
 > reproduce** — and if it recurs the thing to capture is which goroutine still holds the file, not
 > another run. `TESTING-AND-SWEEPS.md` carries it.**
-> **Next: increment 3, the disk binding** — §10.2, whose ingest half is blocked on the kernel
-> binding `app/files/file` instead of `local/files/file`. Then §82.
+> ⭐ **Increment 3 was SPIKED rather than started, and the blocker shrank to one type tag.**
+> `workbench/files_folder_mount_spike_test.go`: `AddRoot` with `Prefix: files/{id}/` is
+> **accepted** — F-7's mount attachment is expressible against today's kernel, which we had filed
+> as blocked on a surface it does not need — and `StartWatching`'s initial scan indexes the
+> directory into the folder's prefix. **What fails is one line later: the bridge binds
+> `local/files/file`**, our reader refuses the type (F-8, correctly), and a folder backed by a disk
+> **lists nothing**. That is FILES §5.1 + `DOMAIN-LOCAL-FILES` `L-1`, core-go's own next step,
+> routed as `-25-b` asking them to land the **type tag** in the same change as the mtime fix — a
+> record that drops mtime and stays a `local/files/file` leaves the folder exactly as blind.
+> **The spike is written to FAIL the day they land it**, which is the signal to build; no reply is
+> needed for us to act.
+> ⛔ **And the spike found a defect in this session's own byte leg:** `Summary` divided by the
+> total entry count, so a folder holding one foreign record and no files reported *"all 1 file(s)
+> were already on this device"* — **the exact claim F-14 forbids, written by the session being
+> careful about F-14.** Fixed (`RealFiles`). ⇒ *a count of things you refused is not a count of
+> things you have.*
+> **Not built on purpose:** a `folder mount` verb would ship and show an empty folder, and
+> translating `local/files/file` on read would put the disk's mtime on the wire (F-2) and become
+> dead code the day §5.1 lands. Then §82.
 >
 > **§82.** ⛔ **Its sentence is the one to read even
 > if nothing else:** **the thing this product is for had no owner, and ten sessions of real work

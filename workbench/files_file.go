@@ -380,7 +380,32 @@ func compareToBoundBlob(st *Store, path string, body []byte) (same bool, note st
 	}
 	candidate, _, buildErr := content.BuildBlob(body, ranges, blob.Chunking, blob.ChunkSize)
 	if buildErr != nil {
-		return false, "", fmt.Errorf("re-chunk for the F-3 comparison at %s: %w", path, buildErr)
+		// ⛔ **A comparison we could not make is NOT an error of this
+		// write.** `chunk_size` is a value the *sender* of a blob chose
+		// (DOMAIN-LOCAL-FILES §5.5 requires the recompute to use the
+		// incoming blob's own), so every parameter here is data another
+		// device supplied. Returning an error let a remote record decide
+		// that a person's local save fails — and the record needed no
+		// malice, only a `chunk_size` of 0.
+		//
+		// Before core-go's `e03e09a1` this same input did something worse
+		// and quieter: `ChunkFastCDC` never advanced, so the comparison
+		// appended empty ranges until the machine ran out of memory (87.7 GB
+		// in 56 s at their measurement, core-go
+		// `ROUTING-2026-11-25-k-entity-system-architecture-entity-workbench-go-a-blob-s-chunk-size-of-zero-hung-go-s-chunker-until-the-machine-ran-out-of-memory-and-the-spec-does-not-say-what-a-receiver-does-with-it`
+		// §2). Their fix turns the hang into this refusal; what the refusal
+		// MEANS here was left to us, and it is the same answer the
+		// unreproducible-algorithm arm above already gives.
+		//
+		// So: inconclusive, say why, and let the caller write. We do not
+		// claim sameness we did not establish, and the cost is the one F-3
+		// documents — a version recorded for bytes that may not have
+		// changed, never a silent one.
+		return false, fmt.Sprintf(
+			"the blob bound at %s declares chunking %d at chunk_size %d, which this build "+
+				"could not reproduce (%v) — F-3's unchanged-bytes comparison could not be made, "+
+				"so the write went ahead and may record a version for bytes that did not change",
+			path, blob.Chunking, blob.ChunkSize, buildErr), nil
 	}
 	return candidate.ContentHash == rec.Content, "", nil
 }

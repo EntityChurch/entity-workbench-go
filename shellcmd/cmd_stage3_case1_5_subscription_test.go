@@ -14,6 +14,7 @@ import (
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
+	"entity-workbench-go/workbench/filesplane"
 )
 
 // TestStage3_Case1_5_SubscriptionDriven is the subscription-driven
@@ -216,7 +217,8 @@ func TestStage3_Case1_5_SubscriptionDriven(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("bob's tree:get for own materialized file failed: ok=%v err=%v", ok, err)
 	}
-	file, err := localfiles.FileDataFromEntity(fileEnt)
+	// L-1: a tree:get returns the BINDING, which is `app/files/file`.
+	file, err := filesplane.FileDataFromEntity(fileEnt)
 	if err != nil {
 		t.Fatalf("decode bob's FileData: %v", err)
 	}

@@ -412,14 +412,10 @@ sentence was written down anywhere before this section, and both halves are meas
    **delete travels** on the same road, which is the live mirror road's permanent hole.
    ⛔ **It is a watcher, not a pure continuation chain, and §10.4 is why** — the short version is
    that a continuation cannot iterate, so a chain converges records and never fetches a byte.
-3. **The disk binding** — a `files/` folder backed by a host directory. F-7 makes this a
-   `DOMAIN-LOCAL-FILES` root mapping **with the folder's prefix as its tree prefix**, and
-   `RootConfigData.Prefix` is free-form, so *the mapping is expressible today*. **The ingest half
-   is blocked at the kernel** and the block is precise: the bridge binds `local/files/file`
-   records stamped with the disk's mtime and a guessed media type, our plane reads
-   `app/files/file` and checks the type (F-8), so a mounted folder's files would be invisible to
-   the folder. That is §5.1's *"the bridge binds `app/files/file` records"* plus
-   `DOMAIN-LOCAL-FILES` `L-1`, and it is **core-go's own stated next step** — not a new ask.
+3. **The disk binding** — a `files/` folder backed by a host directory. ⏸ **NOT STARTED, and the
+   blocker is now measured rather than reasoned** — see §10.5. One sentence: **the mount works and
+   the record type does not.** `workbench/files_folder_mount_spike_test.go` is the measurement and
+   it is written to **fail the day core-go lands it**, which is the signal to build.
    §9.4's restated step 3 (`FolderData` stops carrying the host directory) is the cleanup that
    follows, not a prerequisite.
 
@@ -481,3 +477,122 @@ records rather than a replacement. It is not built.
 pull → **per-file byte leg**, and the third element is the one a chain cannot express. A host whose
 standing sync is a continuation chain alone will converge listings and show a folder full of files
 with no content.
+
+### 10.5 The increment-3 spike — measured 2026-11-25, and it is one record type
+
+Run before building anything, per §8's own rule that the cheapest falsifier goes first.
+`workbench/files_folder_mount_spike_test.go` mounts a host directory with **the folder's own
+prefix as the mount's tree prefix** (F-7's mount attachment, as written) and asserts what lands.
+
+| finding | measured |
+|---|---|
+| **1. The mapping is accepted** | `AddRoot` with `Prefix: files/{id}/` is **not refused** — no overlap complaint, no `local/files/` restriction. `StartWatching`'s initial scan indexes the directory into the folder's prefix. ⇒ **F-7's mount attachment is expressible against today's kernel**, and the disk binding is *not* blocked at the mount |
+| **2. The record is the wrong type** | the bridge binds **`local/files/file`** at `files/{id}/{rel}`, where the convention says `app/files/file` |
+| **3. So the folder refuses its own file** | `filesplane.FileDataFromEntity` rejects it (F-8's type check, working correctly), and the byte leg reports it as `not_a_file` |
+| **4. ⭐ And the spike found a defect in the byte leg** | `FolderBytes.Summary` divided by `len(Files)`, so a folder holding **one foreign record and no files** reported *"all 1 file(s) were already on this device"* — the exact claim F-14 forbids. Fixed (`RealFiles`), with the arm in the configuration that produced it |
+
+⇒ **Increment 3's blocker is ONE record type and nothing else.** It is `PROPOSAL-APP-CONVENTION-FILES`
+§5.1 (*"the bridge binds `app/files/file` records at a mount's paths … `local/files/file` retires
+as a bound record"*) plus `DOMAIN-LOCAL-FILES` `L-1` (a record carries no disk observation), and it
+is **core-go's own stated next step** rather than a new ask. Routed as `-25-b`.
+
+**What we are deliberately NOT building while it is open.** A `folder mount` verb could ship today
+— the mapping works — and the folder would list nothing, because its own reader refuses every
+record the bridge binds. **A surface that reports success and shows an empty folder is worse than
+no surface**, and D23 is about a model being *reachable*, not about a verb existing. The other
+tempting half, translating `local/files/file` on read through the existing `rowAdapter`, is worse
+still: those records would then travel on a `pull` carrying the disk's mtime and a guessed media
+type (F-2's MUST NOT), be undecodable at the other host, and the whole translation becomes dead
+code the day §5.1 lands.
+
+---
+
+## 11. The model is agreed with core-go — 2026-11-25, same day, measured
+
+**Both seats built a standing follow on 2026-11-25, from the same review, neither knowing the
+other had.** That is worth recording as a coordination fact before the technical one, because the
+duplication was not a disagreement: ours is `workbench/folder_follow.go` (a watcher in our
+process), theirs is `ext/revision/follow` (a standing continuation in the peer). The question
+*which one is right* has an answer, and it is **both, for different legs.**
+
+### 11.1 The three elements, now agreed in writing by both seats
+
+| element | whose | why it cannot be the other's |
+|---|---|---|
+| **records leg** — head advance → `pull` | **core-go's `ext/revision/follow`** | it is a standing continuation *inside the peer*, so it needs no process of ours and survives a restart. Ours cannot do that |
+| **byte leg** — per file, by hash, iterative | **ours** (`FetchFolderBytes`) | a continuation step dispatches one operation and **cannot iterate on the caller side** — the kernel's own `pull` handler states this as the reason `pull` exists as one op |
+| **disk write** — bytes → a mounted directory | **ours**, on their L-1 | the merge is the follow capability's write and that capability reads nothing from `system/content`, so the mount's reverse write correctly refuses the merged file |
+
+⭐ **core-go's `-25-e` §3 concedes the shape in their own words — *"Your packet is right that it is
+two thirds of it"* — and states plainly that go has not built a byte leg and that the handler which
+serves a folder's bytes is ours, not the kernel's.** So the three-element model we routed to
+`entity-browser-rust` in `-25-a` is not our reading of their design; it is now the design.
+
+### 11.2 Measured, not reasoned: their follow on our stack
+
+`workbench/folder_follow_corego_spike_test.go`, two real peers:
+
+| question | measured |
+|---|---|
+| does `follow.Start` work on our peer stack? | **yes** — through `AppPeer.RawPeer()`, no change to our handler wiring |
+| under what grant set? | **the one we already ship** — `FolderFollowerGrants` unchanged. Their packet asks what is missing for our host; **nothing is**, for the records leg |
+| does a commit converge with nothing of ours running? | **yes** — Bob holds the new record with no watcher, no timer, no verb |
+| does the folder then have its bytes? | ⛔ **no — 2 of 2 files had to be fetched by our byte leg.** The three-element finding, confirmed on *their* implementation with real blobs |
+| is their follow durable? | **yes** — a `system/continuation` bound at `system/inbox/revision-follow/{name}` |
+| does adopting theirs retire our declaration record? | **no** — after their `Start`, our `app/workbench/folder-follows/` prefix holds **0** records. Nothing in the tree says which peer or folder a follow follows, so a surface still has nothing to list |
+
+⚠ **Their own `TestMesh_…ByStandingFollowsAlone` writes a synthetic `app/files/test-bytes` entity
+as the file's content and says so in a comment** (*"the bytes are not this test's subject"*). So
+their five-peer convergence is a records claim, correctly scoped — and **a host that matches their
+reference exactly gets records convergence and empty files.** That is the sentence browser-rust
+needs, and it is why `-25-a` went to them before they built it.
+
+### 11.3 What this changes in our plan
+
+1. **Adopt `ext/revision/follow` for the records leg.** It buys the one property §10.4 said we were
+   giving up — *a peer with no workbench loaded follows nothing* — and §10.4's argument against a
+   pure continuation chain **stands unchanged**, because it was always an argument about the *byte*
+   leg, not the records leg. The two are compatible; the error was treating the choice as exclusive.
+2. **Keep our byte leg, and give it its own trigger.** Once the records converge headlessly, the
+   bytes need a trigger that is *not* the remote's head: **our own head moving**, from whatever
+   cause — a headless pull, a local edit, a third peer. One trigger covers all of them, and it is
+   the piece that makes the pair complete rather than two halves.
+3. **Keep the declaration record** (`app/workbench/folder-follows/`) and keep the run accounting.
+   A headless follow reports to nobody; `FolderFollowRun` is what lets a surface say *has it run at
+   all*, and their package has no equivalent. ⇒ **our `FolderFollow` becomes a thin supervisor over
+   their follow** rather than its own subscription.
+4. **F-13 rule agreement stays ours and stays at pull time.** Their `Spec` fixes the rule at
+   install, so a rule change means Stop + Start — which is the supervisor's job, and the race-free
+   form is still F-13's Q9 and still arch's.
+
+### 11.4 ⛔ The shipped mirror road has a termination date now, and it is visible
+
+Core-go built L-1/L-2 on branch **`localfiles-l1-l2`**, merging into their `dev` **after their
+release tag**. On that branch the bridge binds **`app/files/file`** at a mount's paths and
+**`local/files/file` is a read/write result that is never bound** — read directly from the branch,
+not inferred.
+
+**Our live mirror road reads bound `local/files/file` records** (`workbench/files_folder.go`
+`localFilesRows`, `workbench/ingest_transform.go`, `workbench/file_explorer_model.go`). So the day
+that branch merges, the mirror road stops.
+
+⭐ **We have already seen it happen, by accident, and it cost a sweep to learn:** on 2026-11-25
+core-go had that branch's changes in their working tree while our `make test-each` ran, and because
+our `replace` directives resolve to their **working directory** rather than to a ref, our sweep
+measured the post-merge world — **23 `shellboot` failures, every one a share/mount/delivery test,
+with backfill reporting `Scanned:1 Materialized:0 Skipped:1`.** Nothing of ours had changed.
+
+⇒ **That is not a reason to argue with L-1; L-1 is right and it is what unblocks increment 3.** It
+is a reason to say out loud what the sequence now is:
+
+| | what happens | what it costs us |
+|---|---|---|
+| **today** | mirror road ships and works; pull road is correct and incomplete | — |
+| **core-go's tag** | frozen check set; L-1/L-2 held on the branch | nothing |
+| **L-1/L-2 merges** | `local/files/file` stops being bound | **the mirror road stops.** 23 `shellboot` tests are its gate and they go red together |
+| **increment 3** | folder mounted at its own prefix, `app/files/file` records, byte leg writes the disk | the replacement, and it is the road the convention requires |
+
+**So increment 3 is no longer the nice-to-have at the end of the list. It is the thing that has to
+exist before L-1 merges**, or the product loses its only working sync with nothing in its place.
+That re-orders §10.2: the disk binding is not third because it matters least, it was third because
+it was blocked — and it is not blocked any more.

@@ -842,9 +842,14 @@ func (m *FileExplorerModel) Preview(rel string) ExplorerPreview {
 		p.Error = "source entity missing from the store"
 		return p
 	}
-	fd, err := localfiles.FileDataFromEntity(ent)
-	if err != nil {
-		p.Error = "source entity did not decode: " + err.Error()
+	// Either bound tag (L-1), and TYPE-FIRST — which this call site was
+	// not. `localfiles.FileDataFromEntity` never checks `ent.Type`, so a
+	// `doc/*` record decoded cleanly here and previewed the wrong entity's
+	// bytes with no error; [BoundFileRecord] refuses what is not a file
+	// record instead.
+	fd, ok := BoundFileRecord(ent)
+	if !ok {
+		p.Error = "the source entity is not a file record: " + ent.Type
 		return p
 	}
 	body, truncated, err := loadBlobCapped(m.store.ContentStore(), fd.Content, MaxPreviewBytes)

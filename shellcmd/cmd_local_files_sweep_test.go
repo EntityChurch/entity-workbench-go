@@ -11,6 +11,7 @@ import (
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
+	"entity-workbench-go/workbench/filesplane"
 )
 
 // TestMountSweep_RemovesStaleBindings is the operator-tool path:
@@ -182,16 +183,24 @@ func TestMountSweep_AddMode(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if ent.Type != localfiles.TypeFile {
-			t.Errorf("%s type = %s, want %s", name, ent.Type, localfiles.TypeFile)
+		// L-1: the sweep binds `app/files/file`, the tag the watcher binds.
+		// Re-baselining with the old tag would put two record types at one
+		// path depending on which writer reached it first.
+		if ent.Type != filesplane.FileType {
+			t.Errorf("%s type = %s, want %s", name, ent.Type, filesplane.FileType)
 		}
-		file, err := localfiles.FileDataFromEntity(ent)
+		file, err := filesplane.FileDataFromEntity(ent)
 		if err != nil {
 			t.Errorf("decode %s: %v", name, err)
 			continue
 		}
-		if file.Path != name {
-			t.Errorf("file.Path = %q, want %q", file.Path, name)
+		// ⚠ This used to assert `file.Path == name`, and F-2 DELETED that
+		// field: a file's name is the last segment of the path it is bound
+		// at, which is the key this row just looked up (`sourcePrefix+name`).
+		// A record carrying its own path is a different entity on every
+		// device holding the same bytes, which is the reason the field went.
+		if file.Content.IsZero() {
+			t.Errorf("%s names no blob", name)
 		}
 		if file.Size == 0 {
 			t.Errorf("file.Size = 0")

@@ -8,6 +8,76 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
 
 ---
 
+- **⛔ A STANDING MIRROR CHAIN DOES NOT CATCH UP: A MISSED DELTA IS NOT SELF-HEALING, AND IT IS
+  PARTIAL SO NOTHING LOOKS WRONG.** 2026-11-25, found while diagnosing `G-25b-2`. **Open — routed as
+  `W-25f-1`, pinned by `entitysdk.TestMirrorChain_MissedDeltaIsNotSelfHealing`.**
+  The chain's trigger injects **the publisher's previous head** as the base, never the follower's own
+  position. So a leaf changed inside a window the follower did not see is **neither supplied by the
+  next diff nor bound at the target at its current hash**, and the merge's two applicable admission
+  arms both fail (A-67 DRAFT 3 §1 — and the third arm cannot help a mirror, because `source_prefix`
+  is relative and canonicalizes against the *local* peer while a mirror writes to `/{them}/…`).
+  **The chain then refuses from then on.** ⚠ **The danger is the partialness**: the mirror keeps
+  converging every *other* file, so `revision status`, the subscription and the follow all report
+  healthy — the F-14 shape, a surface reporting a pull's success as the data being here.
+  **A bootstrap is what makes the chain work at all** (see `CAPABILITIES-AND-GRANTS.md`, the
+  `G-25b-2` closure, and `AP138`) **and it is not a cure for this** — it fixes the first delta, not a
+  later gap. Our own recovery today is re-running `revision mirror`, which bootstraps again; nothing
+  automatic exists.
+  ⇒ **It is the RECORDS half of `W-25d-1`.** Both are the same shape one layer apart: a trigger keyed
+  to *the counterpart's head moving*, where the failure that matters leaves the head exactly where it
+  was. `W-25d-1` is the byte leg (holder unreachable, head current); this is the records leg (a
+  delta missed, head current). **Browser-rust reached `W-25d-1` independently on a different
+  substrate**, and arch's R-F3a carries it. ⚠ **If R-F3a fixes the byte retry and not this, a
+  peer-run follow inherits this bug** — that sentence is the one thing we most want read before
+  R-F3a is written, and it is the reason this entry exists rather than waiting for the ruling.
+  Three candidate remedies, none of them ours to pick: a periodic full reconcile; a gap detector
+  comparing the follower's position against the publisher's head instead of trusting
+  `previous_hash`; or an admission arm that can read at the **source peer's** prefix.
+
+- **⭐ THE RECORDS LEG IS CORE-GO'S AND THE BYTE LEG IS OURS — THE ENTRY BELOW WAS RIGHT ABOUT THE
+  BYTE LEG AND WRONG TO READ THE CHOICE AS EXCLUSIVE. 2026-11-25, later the same day.**
+  Both seats built a standing follow on one day from one review, neither knowing the other had:
+  ours a watcher in our process (`workbench/folder_follow.go`), theirs a standing continuation
+  inside the peer (`ext/revision/follow`, `fd45c386`). **Measured, not read**
+  (`workbench/folder_follow_corego_spike_test.go`, two real peers):
+
+  | question | measured |
+  |---|---|
+  | does `follow.Start` work on our stack? | **yes**, via `AppPeer.RawPeer()`, no wiring change |
+  | under what grants? | **`FolderFollowerGrants`, unchanged** — deliberately not widened to make it pass |
+  | converges with nothing of ours running? | **yes** — headless, and durable as a bound `system/continuation` |
+  | does the folder then have its bytes? | ⛔ **no — 2 of 2 files had to be fetched by our byte leg** |
+  | does it retire our declaration record? | **no — 0 records** in `app/workbench/folder-follows/` after their `Start` |
+
+  ⇒ **Adopt theirs for the records leg** (it buys the one property the entry below concedes we
+  gave up: a peer with no workbench loaded follows nothing), **keep ours for the byte leg, the
+  F-13 rule comparison at pull time, and the declaration record.** Our `FolderFollow` becomes a
+  thin supervisor over their `Follow`.
+  ⚠ **The byte leg then needs a trigger that is not the remote's head — use OUR OWN head moving**,
+  from whatever cause (a headless pull, a local edit, a third peer). One trigger covers all three,
+  and it is what makes the pair complete instead of two halves.
+  ⛔ **And the sentence to carry to any other host:** core-go's
+  `TestMesh_…ByStandingFollowsAlone` writes a synthetic `app/files/test-bytes` entity as the
+  file's content and says so — correctly scoped, but **a host that copies their reference exactly
+  gets records convergence and empty files.** Their `-25-e` §3 now states it too: *"Your packet is
+  right that it is two thirds of it."*
+
+- **⛔ THE LIVE MIRROR ROAD HAS A TERMINATION DATE, AND WE HAVE ALREADY SEEN THE DAY AFTER IT.**
+  core-go's branch `localfiles-l1-l2` makes the bridge bind **`app/files/file`** at a mount's
+  paths and leaves **`local/files/file` as a read/write result that is never bound** (read
+  directly off the branch). **Our mirror road reads bound `local/files/file`** —
+  `workbench/files_folder.go` `localFilesRows`, `workbench/ingest_transform.go`,
+  `workbench/file_explorer_model.go`. ⇒ **the day that branch merges, the only working folder sync
+  this repo ships stops.**
+  **Measured by accident, which is why it is believable:** while their branch sat in their working
+  tree, our sweep compiled against it and produced **23 `shellboot` failures**, every one a
+  share/mount/delivery test, backfill reporting `Scanned:1 Materialized:0 Skipped:1`. Re-run
+  against their `dev`: **1 failure.** So the 23 are not a prediction — they are the post-merge
+  world, already observed.
+  ⇒ **Increment 3 (a folder on a disk) is not last because it matters least; it was last because
+  it was blocked, and their branch unblocked it.** It has to exist *before* that merge.
+  `DIRECTION-FILES-AND-FOLDERS.md` §11.4 carries the sequence.
+
 - **⭐ A STANDING PULL CANNOT BE A CONTINUATION CHAIN, AND THE REASON IS THE BYTE LEG —
   2026-11-25.** The spec's shape, and core-go's recommendation, is *a continuation installed on the
   peer runs a revision pull when the head changes* — and this repo can build it (`revision follow`

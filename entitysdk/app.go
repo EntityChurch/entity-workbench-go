@@ -459,7 +459,21 @@ func buildPeerOptions(cfg PeerConfig) (*builtOptions, error) {
 	}
 	if sqliteHandle != nil {
 		s := sqliteHandle
-		opts = append(opts, peer.WithCloseFunc(func() { _ = s.Close() }))
+		// ⛔ **LAST, not as an ordinary close func** — this is our half of
+		// W-25c-4. `peer.WithCloseFunc` runs while the async-dispatch pool
+		// still has in-flight jobs and while later close funcs are still
+		// stopping their goroutines (the clock ticker and the file watcher
+		// among them), so the file closed here is one several writers still
+		// hold. The symptom is not a failure at `Close` — `Close` returns
+		// success — it is `database is locked` at the NEXT `Bootstrap` of
+		// the same path, intermittently, which made it read as a flake for
+		// two sessions before it was traced.
+		//
+		// `WithFinalCloseFunc` runs after every close func, the pool's join
+		// and every connection's teardown, which is where a store close
+		// belongs (`core/peer/builder.go`, and core-go's own
+		// `cmd/entity-peer` uses it for the same reason).
+		opts = append(opts, peer.WithFinalCloseFunc(func() { _ = s.Close() }))
 	}
 
 	built := &builtOptions{watchSink: watchSink, generation: gen, queryMaintainer: queryMaintainer}

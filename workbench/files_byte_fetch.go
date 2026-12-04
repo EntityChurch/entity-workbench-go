@@ -154,6 +154,18 @@ type FolderBytes struct {
 	BytesFetched uint64
 }
 
+// RealFiles counts the entries that are records of this convention — [Files] less
+// the ones F-8 made us refuse.
+//
+// ⛔ **It exists because `len(Files)` is the wrong denominator and said so out
+// loud.** `Summary` divided by `len(b.Files)` and a folder holding **one
+// foreign record and no files** therefore reported *"all 1 file(s) were already
+// on this device"* — found by the increment-3 mount spike, where a mounted
+// file arrives as a `local/files/file` and is correctly refused. That sentence
+// is the exact class F-14 forbids: it claims the folder is here, about a folder
+// with nothing in it this plane can read.
+func (b FolderBytes) RealFiles() int { return len(b.Files) - b.NotAFile }
+
 // Pending is how many files still have no bytes on this device.
 func (b FolderBytes) Pending() int { return b.NotHeldThere + b.Unavailable }
 
@@ -161,19 +173,44 @@ func (b FolderBytes) Pending() int { return b.NotHeldThere + b.Unavailable }
 // NOT: it never calls a file whose bytes are elsewhere *missing*, and it
 // never claims the folder is here unless every file's bytes are.
 func (b FolderBytes) Summary() string {
+	n := b.RealFiles()
+	var head string
 	switch {
 	case len(b.Files) == 0:
 		return "no files in this folder yet — nothing to fetch"
+	case n == 0:
+		// Nothing here is a record of this convention, so there is no honest
+		// sentence about files at all — only about what is actually bound.
+		return fmt.Sprintf("nothing under this folder is an %s record, so there are no file "+
+			"bytes to fetch (%d other entit%s bound under the prefix)",
+			filesplane.FileType, b.NotAFile, plural(b.NotAFile, "y is", "ies are"))
 	case b.Pending() == 0 && b.Fetched == 0:
-		return fmt.Sprintf("all %d file(s) were already on this device", len(b.Files))
+		head = fmt.Sprintf("all %d file(s) were already on this device", n)
 	case b.Pending() == 0:
-		return fmt.Sprintf("fetched %d of %d file(s); every file in this folder is now on this device",
-			b.Fetched, len(b.Files))
+		head = fmt.Sprintf("fetched %d of %d file(s); every file in this folder is now on this device",
+			b.Fetched, n)
 	default:
-		return fmt.Sprintf(
-			"fetched %d of %d file(s); %d not available until %s is reachable",
-			b.Fetched, len(b.Files), b.Pending(), b.RemotePeer)
+		head = fmt.Sprintf("fetched %d of %d file(s); %d not available until %s is reachable",
+			b.Fetched, n, b.Pending(), b.RemotePeer)
 	}
+	if b.NotAFile > 0 {
+		// Never folded into the file count: F-8 makes a foreign record *not a
+		// record of this convention*, and counting it as a file in either
+		// column is how it becomes invisible.
+		head += fmt.Sprintf(" (and %d entit%s bound under the prefix that %s not %s records)",
+			b.NotAFile, plural(b.NotAFile, "y", "ies"), plural(b.NotAFile, "is", "are"),
+			filesplane.FileType)
+	}
+	return head
+}
+
+// plural picks between two spellings, because a count of one in a sentence
+// about somebody's files is the common case and "1 entities" reads as a bug.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // FetchFolderBytes runs F-14's second leg for one folder: for every

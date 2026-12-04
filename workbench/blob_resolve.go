@@ -532,7 +532,13 @@ func (h *BlobResolveHandler) Handle(ctx context.Context, req *handler.Request) (
 			fmt.Sprintf("file entity for hash %s not in Included or local store — "+
 				"subscription needs include_payload: true", notif.Hash.String()))
 	}
-	if fileEnt.Type != localfiles.TypeFile {
+	// [BoundFileRecord] accepts the `app/files/file` a path binds since
+	// L-1 and the v1.5 `local/files/file` an older peer still binds. The
+	// notified entity comes off the source peer's TREE, so it is a
+	// binding and not a read result; gating on `localfiles.TypeFile`
+	// alone made every notification from an L-1 peer skip as
+	// "not_a_file_entity".
+	if !IsBoundFileType(fileEnt.Type) {
 		// Ignore non-file entities under the prefix (e.g., directory
 		// listings or future entity types). The mount pattern is
 		// fundamentally file-shaped; we don't materialize other types.
@@ -542,10 +548,13 @@ func (h *BlobResolveHandler) Handle(ctx context.Context, req *handler.Request) (
 			"entity_type": fileEnt.Type,
 		})
 	}
-	file, err := localfiles.FileDataFromEntity(fileEnt)
-	if err != nil {
+	file, ok := BoundFileRecord(fileEnt)
+	if !ok {
+		// Right tag, unreadable body — a 400 and not a skip, because a
+		// malformed record of the type we DO materialize is a defect
+		// somewhere and a silent skip is how it stays one.
 		return handler.NewErrorResponse(400, "decode_file_data",
-			"decode FileData: "+err.Error())
+			"decode file record of type "+fileEnt.Type)
 	}
 
 	// Compute target path now so we can short-circuit on already-current
@@ -1115,11 +1124,12 @@ func tryGetLocalFileBlobHash(hctx *handler.HandlerContext, treePath string) (has
 	if !ok {
 		return hash.Hash{}, false
 	}
-	if ent.Type != localfiles.TypeFile {
-		return hash.Hash{}, false
-	}
-	file, err := localfiles.FileDataFromEntity(ent)
-	if err != nil {
+	// The bound record is `app/files/file` since L-1; reading only the
+	// v1.5 tag here made the F9 already-current short-circuit miss, and
+	// an unbounded notification loop is what that short-circuit exists
+	// to stop.
+	file, ok := BoundFileRecord(ent)
+	if !ok {
 		return hash.Hash{}, false
 	}
 	return file.Content, true

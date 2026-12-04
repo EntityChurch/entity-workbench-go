@@ -3,7 +3,9 @@ package workbench_test
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
 	"go.entitychurch.org/entity-core-go/ext/content/chunker"
@@ -202,6 +204,100 @@ func TestUnchangedBytesUseTheBoundBlobsOwnChunking(t *testing.T) {
 	if w.Content != foreignBlob {
 		t.Errorf("the result names %s, want the already-bound %s", w.Content, foreignBlob)
 	}
+}
+
+// TestABoundBlobsChunkSizeCannotBlockAPersonsSave holds F-3's answer for a
+// blob whose declared chunking this build cannot reproduce *because of its
+// parameters* rather than its algorithm.
+//
+// ⛔ **Every value the comparison reads is data another device supplied.**
+// DOMAIN-LOCAL-FILES §5.5 requires the recompute to use the incoming blob's
+// own `chunk_size`, so a record can name a blob declaring 0 — and nothing in
+// the spec says what a receiver does with it (core-go `-25-k` §3, open at
+// arch). Two answers were wrong before this one: it used to HANG, appending
+// empty ranges until memory ran out, and after core-go's `e03e09a1` made
+// `BuildBlob` refuse it, it returned an error that **failed the person's
+// save**. A remote record must not be able to do either.
+//
+// Tier: component.
+func TestABoundBlobsChunkSizeCannotBlockAPersonsSave(t *testing.T) {
+	ap := peerStore(t)
+	st := ap.Store()
+	f := aFolder(t, st, "Notes")
+	body := []byte("bytes whose bound blob lies about its chunk size\n")
+
+	// A real blob, then the same blob re-declared at chunk_size 0: valid
+	// chunks, an unreproducible parameter. This is the shape that arrives,
+	// not a corrupt entity.
+	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
+	good, err := content.StoreBlob(body, ranges, types.ChunkingFastCDC,
+		types.DefaultChunkSize, st.ContentStore())
+	if err != nil {
+		t.Fatalf("store the well-formed blob: %v", err)
+	}
+	goodEnt, ok := st.ContentStore().Get(good)
+	if !ok {
+		t.Fatal("the blob just stored is not in the content store")
+	}
+	var blob types.ContentBlobData
+	if err := ecf.Decode(goodEnt.Data, &blob); err != nil {
+		t.Fatalf("decode the blob: %v", err)
+	}
+	blob.ChunkSize = 0
+	zeroEnt, err := blob.ToEntity()
+	if err != nil {
+		t.Fatalf("re-encode at chunk_size 0: %v", err)
+	}
+	zeroBlob, err := st.ContentStore().Put(zeroEnt)
+	if err != nil {
+		t.Fatalf("store the chunk_size-0 blob: %v", err)
+	}
+
+	path, err := filesplane.NormalizedFilePath(f.ID, "a.txt")
+	if err != nil {
+		t.Fatalf("path: %v", err)
+	}
+	if _, err := st.Put(path, filesplane.FileType,
+		filesplane.FileData{Content: zeroBlob, Size: uint64(len(body))}); err != nil {
+		t.Fatalf("bind the record naming it: %v", err)
+	}
+
+	// The write must COMPLETE. A deadline, because the failure this guards
+	// against was an unbounded loop and a hung test is a worse report than
+	// a failed one.
+	done := make(chan struct{})
+	var w workbench.FilesFileWrite
+	var writeErr error
+	go func() {
+		defer close(done)
+		w, writeErr = workbench.WriteFilesFile(ap, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("WriteFilesFile did not return within 30s against a blob declaring chunk_size 0 — "+
+			"the F-3 comparison is looping on a parameter it cannot reproduce, which is the "+
+			"out-of-memory shape core-go measured at %d bytes", len(body))
+	}
+
+	if writeErr != nil {
+		t.Fatalf("a bound blob declaring chunk_size 0 FAILED the save: %v\n"+
+			"  => a record another device supplied must not be able to stop a person saving "+
+			"their own file. F-3's contract for a comparison it cannot make is (false, note, nil)",
+			writeErr)
+	}
+	if w.Status != workbench.FilesFileWritten {
+		t.Errorf("status %q; want %q — a comparison that could not be made is not sameness",
+			w.Status, workbench.FilesFileWritten)
+	}
+	if w.Note == "" {
+		t.Error("the write carries no Note — F-3 records a version here that may not be a " +
+			"change, and a silent one of those is the bounce F-3 exists to stop")
+	}
+	if !strings.Contains(w.Note, "could not be made") {
+		t.Errorf("Note = %q — it does not say the comparison could not be made", w.Note)
+	}
+	t.Logf("the save completed and said why: %s", w.Note)
 }
 
 // TestFileWriteRefusesWhatTheConventionRefuses collects the boundary

@@ -371,14 +371,16 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 		return handler.NewErrorResponse(500, "store_get_failed",
 			"FileData entity not in store for hash "+hashBound.String())
 	}
-	if fileEnt.Type != localfiles.TypeFile {
+	// The watcher binds `app/files/file` since L-1, so this reads either
+	// tag — it is a BINDING we are looking at, not a read result.
+	if !IsBoundFileType(fileEnt.Type) {
 		return handler.NewErrorResponse(409, "wrong_source_type",
-			"source entity at "+relativeURI+" is "+fileEnt.Type+", expected "+localfiles.TypeFile)
+			"source entity at "+relativeURI+" is "+fileEnt.Type+", expected "+BoundFileTypes)
 	}
-	file, err := localfiles.FileDataFromEntity(fileEnt)
-	if err != nil {
+	file, ok := BoundFileRecord(fileEnt)
+	if !ok {
 		return handler.NewErrorResponse(500, "decode_filedata",
-			"decode FileData: "+err.Error())
+			"decode the file record bound at "+relativeURI+" (type "+fileEnt.Type+")")
 	}
 
 	// Type discrimination by extension, through the registry in
@@ -393,7 +395,7 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 	// The classification is by name alone and never by content. Reading
 	// a 4 GB video's first chunk to learn what its extension already
 	// said is a cost with no answer at the end of it.
-	class := ClassifyDocPath(file.Path)
+	class := ClassifyDocPath(relPath)
 
 	// Build the document entity. file.Content is passed through as a
 	// hash ref into system/content/blob (DOMAIN-LOCAL-FILES v1.3 §2.1
@@ -432,7 +434,7 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 			"blob "+file.Content.String()+" not yet in local content store")
 	}
 	if title == "" {
-		title = strings.TrimSuffix(filepath.Base(file.Path), filepath.Ext(file.Path))
+		title = strings.TrimSuffix(filepath.Base(relPath), filepath.Ext(relPath))
 	}
 
 	// Markdown keeps MarkdownFileData verbatim so its entity bytes — and
@@ -441,7 +443,7 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 	var mdEnt entity.Entity
 	if class.IsMarkdown() {
 		mdEnt, err = MarkdownFileData{
-			Path:    file.Path,
+			Path:    relPath,
 			Title:   title,
 			Content: file.Content,
 			Size:    int64(file.Size),
@@ -454,7 +456,7 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 			mediaType = *file.MediaType
 		}
 		mdEnt, err = DocFileData{
-			Path:      file.Path,
+			Path:      relPath,
 			Title:     title,
 			Content:   file.Content,
 			Size:      int64(file.Size),

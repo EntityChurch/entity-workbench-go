@@ -7,7 +7,6 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
 
 	"entity-workbench-go/workbench/filesplane"
 )
@@ -98,13 +97,19 @@ type localFilesRows struct{}
 func (localFilesRows) Plane() string { return "local/files" }
 
 func (localFilesRows) Decode(ent entity.Entity) (rowMeta, bool) {
-	// Check the TYPE before decoding, because the kernel's decoder does
-	// not. `localfiles.FileDataFromEntity` (ext/localfiles/types.go:50)
-	// calls `ecf.Decode` and never looks at `ent.Type`, so it accepts any
-	// entity whose CBOR happens to fit — and `local/files/file` shares
-	// `path`, `size` and `content` tags with our own `doc/*` records, so
-	// a markdown document decodes into a FileData CLEANLY, with a
-	// plausible size.
+	// [BoundFileRecord] reads the record the path BINDS, which since L-1
+	// is `app/files/file`; it still reads a v1.5 `local/files/file` from a
+	// peer that has not built L-1. Before that reader existed this gated
+	// on `localfiles.TypeFile` alone and so lost every row on this plane
+	// the day the kernel's watcher moved to the new tag.
+	//
+	// It checks the TYPE before decoding, because the kernel's own
+	// decoder does not: `localfiles.FileDataFromEntity`
+	// (ext/localfiles/types.go) calls `ecf.Decode` and never looks at
+	// `ent.Type`, so it accepts any entity whose CBOR happens to fit —
+	// and `local/files/file` shares `path`, `size` and `content` tags
+	// with our own `doc/*` records, so a markdown document decodes into
+	// a FileData CLEANLY, with a plausible size.
 	//
 	// That is how the pre-seam explorer "worked" on this plane: not by
 	// failing visibly, but by reading one record type as another and
@@ -112,11 +117,8 @@ func (localFilesRows) Decode(ent entity.Entity) (rowMeta, bool) {
 	// would have kept working until either side added or renamed a
 	// field. `TestRowAdaptersDoNotCrossDecode` pins the refusal, and the
 	// permissive decoder is routed to core-go as a finding of its own.
-	if ent.Type != localfiles.TypeFile {
-		return rowMeta{}, false
-	}
-	fd, err := localfiles.FileDataFromEntity(ent)
-	if err != nil {
+	fd, ok := BoundFileRecord(ent)
+	if !ok {
 		return rowMeta{}, false
 	}
 	m := rowMeta{Size: int64(fd.Size)}

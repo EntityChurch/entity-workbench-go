@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"entity-workbench-go/shellcmd"
+	"entity-workbench-go/workbench"
 
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
 )
 
 // M3 BASELINE: what a concurrent same-path edit does TODAY.
@@ -273,11 +273,16 @@ func chainCarriesBody(t *testing.T, p *syncTestPeer, trans []types.TransitionDat
 // readFileEntityBody reassembles the bytes a local-files file entity
 // points at, from the peer's own content store.
 func readFileEntityBody(p *syncTestPeer, ent entity.Entity) (string, bool) {
-	if ent.Type != localfiles.TypeFile {
-		return "", false
-	}
-	fd, err := localfiles.FileDataFromEntity(ent)
-	if err != nil || fd.Content.IsZero() {
+	// ⛔ **Either bound tag, and a CHAIN is the reason it must be both.** A
+	// chain holds whatever was bound at each position, so one that spans
+	// L-1 holds both types. Reading it with the v1.5 decoder alone made
+	// every position answer *not a file* — and because this helper returns
+	// (_, false) for that, the row reported *"the overwritten bytes are NOT
+	// recoverable from the receiver's chain"*: a destructive-loss claim
+	// produced entirely by the reader, about bytes that were in the tree
+	// the whole time.
+	fd, ok := workbench.BoundFileRecord(ent)
+	if !ok || fd.Content.IsZero() {
 		return "", false
 	}
 	b, err := content.Reassemble(p.ap.RawContentStore(), fd.Content)

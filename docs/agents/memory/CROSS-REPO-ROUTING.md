@@ -94,6 +94,41 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
   an implementation bug about behaviour a spec already decided. Grep
   `../entity-system-architecture/docs/proposals/` — **including `implemented/`** — before deciding
   a gate is a defect.
+- ⛔⭐ **THE OUTBOX SCAN IS A SESSION-**START** OBLIGATION, AND `cc:` DOES NOT MEAN *SKIP* — 2026-11-25,
+  and the first half is the sixth instance in six sessions.** Our `TRACKER-entity-core-go.md` line
+  recorded 11-25 as `-a`…`-f`; by the next session the same day held **`-a`…`-q` — eleven more, three
+  addressed to us.** The arch tracker was wrong the same way (11-24 recorded as three files, `-a`…`-e`
+  present, and `-24-e` addressed to us and unread). **Every remedy this file already carries was
+  working** — *on or after*, *to the highest letter present*, *re-enumerate the watermark's own day*,
+  *re-enumerate before you write the handoff*. ⇒ **The gap was never the wording, it was the
+  POSITION: the scan kept running near the end of a session, and a counterpart in an endgame
+  publishes after it.** The form that survives: **re-enumerate the watermark's own day as the first
+  act of the session, before reading a single packet** — the day you last scanned is the day most
+  likely to have grown — and scan again before the handoff. Two scans, not one.
+  ⭐ **And the half that is new: `AGENTS-STANDARD` says `cc:` means *you are not on the hook*, which
+  is true of OBLIGATIONS and false of CONSEQUENCES.** The packet that changed our roadmap that day
+  was `To: entity-system-architecture`, `cc:` us: core-go's proposal to move the byte leg — one of
+  the four elements of keeping a folder current — **out of our process entirely**, asking us only
+  *tell us if this would not work for you*. Nothing was owed and everything was at stake.
+  ⇒ **Read every `cc:` packet whose SUBJECT is something you build, and never rank the reading list
+  by the `To:` line.** A seat's `To:` tells you who must answer; it tells you nothing about who is
+  affected.
+
+- ⛔ **A COUNTERPART'S UNMERGED WORK TURNING OUR SUITE RED IS A FACT ABOUT SCHEDULING, NEVER BY
+  ITSELF A VERDICT ON WHOSE DEFECT IT IS — 2026-11-25.** We routed *"22 of the 23 `shellboot` reds
+  were somebody else's uncommitted work, and from inside the sweep there is nothing to distinguish
+  them from ours."* **They were ours**: four readers of ours gating on the v1.5 file-record type,
+  meeting a record type core-go had correctly landed on a branch. Their branch was the messenger.
+  ⇒ **Read ONE failure before attributing a count** — the discriminator was a single line in the log
+  (`Scanned:1 Materialized:0 Skipped:1`), and no amount of reasoning about whose tree moved would
+  have produced it.
+  ⭐ **The inversion is the expensive part.** That run was the working-directory coupling doing us a
+  *favour* — a full day's warning of a real incompatibility, while their branch was still unmerged
+  and their notice unwritten — and we published the early warning as the problem. The coupling is
+  still a hazard (a half-saved edit of theirs is still indistinguishable from a break of ours), but
+  **"their work reached my build before they merged" and "their work is noise" are different
+  claims, and only the first one was measured.**
+
 - **IN A PACKET, MARK WHICH SENTENCES ARE MEASURED — an unmeasured claim in the grammar of a
   measured one is the failure mode of this whole channel** (2026-09-09, three instances in one
   day, all in documents whose subject *was* measurement). We routed a naming collision found by

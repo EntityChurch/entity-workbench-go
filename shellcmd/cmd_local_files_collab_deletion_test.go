@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
-
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
 )
@@ -113,8 +111,6 @@ func TestE2E_CollaborativeDeletion(t *testing.T) {
 	assertNoChainErrors(t, alice.ap, "alice")
 	assertNoChainErrors(t, bob.ap, "bob")
 
-	// Quick sanity: localfiles type constant import used.
-	_ = localfiles.TypeFile
 	_ = entitysdk.PeerConfig{}
 	_ = workbench.MarkdownFileType
 }

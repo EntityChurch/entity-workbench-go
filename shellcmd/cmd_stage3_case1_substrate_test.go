@@ -18,6 +18,7 @@ import (
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
+	"entity-workbench-go/workbench/filesplane"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -165,18 +166,23 @@ func TestStage3_Case1_SubstrateExplicit(t *testing.T) {
 	if !ok {
 		t.Fatalf("bob's tree:get on %s returned not-found", aliceFileURI)
 	}
-	if fileEnt.Type != localfiles.TypeFile {
-		t.Fatalf("expected %s, got %s", localfiles.TypeFile, fileEnt.Type)
+	// L-1: a path binds `app/files/file`, and this is a tree:get of a
+	// BINDING, not a read result.
+	if fileEnt.Type != filesplane.FileType {
+		t.Fatalf("expected %s, got %s", filesplane.FileType, fileEnt.Type)
 	}
-	file, err := localfiles.FileDataFromEntity(fileEnt)
+	file, err := filesplane.FileDataFromEntity(fileEnt)
 	if err != nil {
 		t.Fatalf("decode FileData: %v", err)
 	}
 	if file.Content.IsZero() {
 		t.Fatalf("file entity has zero Content hash — substrate migration not in effect?")
 	}
+	// The path is the BINDING's, not the record's — F-2 carries no `path`,
+	// because a record that did would be a different entity on every
+	// device holding the same bytes.
 	t.Logf("bob fetched alice's file entity: path=%s size=%d content_hash=%s",
-		file.Path, file.Size, file.Content.String())
+		wantSourcePath, file.Size, file.Content.String())
 
 	// --- Pre-fetch state: bob's content store should NOT have the
 	//     blob yet (we just connected; subscriptions/syncs aren't

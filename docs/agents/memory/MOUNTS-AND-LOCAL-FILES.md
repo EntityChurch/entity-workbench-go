@@ -8,6 +8,52 @@ The two layers of a mount, what persists where, watcher liveness, history record
 
 ---
 
+- **⭐⭐ THE RECORD TYPE SPLIT IN TWO, AND A MOUNTED FOLDER NOW READS AS A FOLDER — 2026-11-25,
+  core-go `508eb345`.** `DOMAIN-LOCAL-FILES` v1.6 DRAFT 4 §11a **L-1**: every path under a mapped
+  prefix **binds `app/files/file`**, and **`local/files/file` is now the shape of a read or write
+  RESULT only** and is never bound. **L-2**: bytes a bound record already names are not a write.
+  ⇒ **The question to ask at every call site is *am I reading a BINDING or a RESPONSE?*** — and
+  until L-1 landed those were the same type, so no existing call site had ever had to answer it.
+  **The enforcement point is `workbench.BoundFileRecord` plus
+  `TestOnlyDocumentedSitesUseTheV15FileDecoder`**, which enumerates the exempt files and fails on
+  a new one; **the catalogue of sites is deliberately NOT in this entry**, because a check that
+  counts them cannot go stale and a list here would.
+  ⚠ **What a mount can do now that it could not on 11-24:** a mount at a `files/` folder's own
+  prefix binds `app/files/file`, **the folder's own reader decodes it**, and the byte leg counts
+  the file as one whose bytes are already on this device. `TestAMountAtAFoldersPrefixIsReadableAsAFolder`
+  holds all three. **Increment 3's remaining half is the OTHER direction** — a folder's own verbs
+  reaching the disk — and it is named end to end and not built.
+  ⛔ **And the fear we published about this merge was wrong, which is worth more than the fix.** We
+  routed that the merge would remove *"the only working sync we ship, with nothing in its place"*
+  and asked for it to be held until increment 3. It landed first, on the operator's direction, and
+  **it made the mount road strictly more readable, not less.** ⇒ *An ordering risk argued from
+  what a change removes is worth re-measuring the day it lands, because the argument was built
+  before the thing existed.*
+
+- **⭐ A MOUNT AT A `files/` FOLDER'S OWN PREFIX WORKS, AND WE HAD IT FILED AS BLOCKED ON A KERNEL
+  SURFACE IT DOES NOT NEED — MEASURED 2026-11-25.** F-7's mount attachment is *a
+  `DOMAIN-LOCAL-FILES` root mapping with the folder's prefix as its tree prefix*, and
+  `localfiles.AddRoot` with `Prefix: files/{id}/` is **accepted**: no overlap complaint, no
+  `local/files/` restriction, and `StartWatching`'s initial scan indexes the directory into the
+  folder's prefix. ⛔ **What fails is one line later: the bridge binds `local/files/file`**, the
+  folder's reader refuses the type (F-8, correctly), and **a folder backed by a disk lists
+  nothing.** So the blocker is `PROPOSAL-APP-CONVENTION-FILES` §5.1's type tag plus
+  `DOMAIN-LOCAL-FILES` `L-1` — core-go's own next step — and nothing else.
+  `workbench/files_folder_mount_spike_test.go` is the measurement, and it is written to **FAIL the
+  day the type tag lands**, which is the signal to build the disk binding. Routed as `-25-b`.
+  ⚠ **There is no exported reconcile on the handler** — `StartWatching` is the only road, and its
+  *initial scan* is what binds what is already on disk, which is why the mount verb subscribes
+  before calling it.
+- **⚠ A COUNT OF THINGS YOU REFUSED IS NOT A COUNT OF THINGS YOU HAVE — 2026-11-25.** The mount
+  spike's folder holds one foreign record and no files, and the new byte leg's one-line summary
+  said *"all 1 file(s) were already on this device"*: `Summary` divided by the **total** entry
+  count instead of by records of this convention. ⛔ **That is exactly the claim F-14 forbids,
+  written by the session that was being careful about F-14** — the refusal was correct and still
+  incremented the denominator. `FolderBytes.RealFiles` is the fix and the arm is in the
+  configuration that produced it. ⇒ **any F-8 refusal that stays in a total turns a correct
+  refusal into an incorrect claim.**
+
+
 - **A mount has TWO layers and a single count reads the one that cannot fail** (AP59). The
   watcher writes `local/files/{root}/{rel}` for every admitted file; the ingest chain lifts each
   into a `doc/*` at the target prefix. The mount row's `FileCount` read the *source* layer, so a

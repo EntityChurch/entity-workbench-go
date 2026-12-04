@@ -252,6 +252,32 @@ func InstallRevisionFollowChain(ctx context.Context, local *entitysdk.AppPeer, r
 //
 // prefix may be empty to mirror the publisher's whole declared
 // subtree.
+//
+// ⛔ **A BOOTSTRAP IS REQUIRED, NOT OPTIONAL. Installing this and
+// nothing else gives you a chain that refuses every delta.** Callers run
+// `bootstrapMirror` (or `MirrorSinceLastSeen` with a zero base) after
+// installing; `cmdRevisionMirror` does, which is why the product road
+// works and why this was only ever visible in a test.
+//
+// The reason is not configuration, it is the admission rule, and it is
+// worth stating here because the failure is a silent empty mirror:
+// the chain injects `base=$notification.previous_hash`, so each delta is
+// a DIFF that omits leaves unchanged in that window, while the snapshot
+// trie it carries still BINDS them. Under a caller capability the merge
+// admits such a leaf only when it is already bound at the target at that
+// exact hash (A-67 DRAFT 3 §1) — and the bootstrap is what binds it. The
+// `readable at source_prefix` arm cannot help a mirror, because
+// `source_prefix` is relative and canonicalizes against the LOCAL peer
+// while a mirror's data lives in the publisher's namespace.
+//
+// ⚠ **And a bootstrap is not a cure, only a start: a MISSED delta is not
+// self-healing.** A leaf changed in a window the follower did not see is
+// neither supplied by the next diff nor bound at the target at its
+// current hash, so the chain refuses from then on until something re-runs
+// a full reconcile. Measured in
+// `entitysdk.TestMirrorChain_MissedDeltaIsNotSelfHealing`; routed to arch
+// as `W-25f-1` (G-25b-2). A standing follow needs a periodic full
+// reconcile or a gap detector, and this installer provides neither.
 func InstallRevisionMirrorChain(ctx context.Context, local *entitysdk.AppPeer, remoteID, prefix string) (*entitysdk.RawSubscription, error) {
 	dest, err := local.MirrorDestination(ctx, remoteID, prefix)
 	if err != nil {

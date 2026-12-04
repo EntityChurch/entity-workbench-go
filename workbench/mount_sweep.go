@@ -17,6 +17,7 @@ import (
 	"go.entitychurch.org/entity-core-go/ext/localfiles"
 
 	"entity-workbench-go/entitysdk"
+	"entity-workbench-go/workbench/filesplane"
 )
 
 // SweepResult reports the outcome of a single mount sweep.
@@ -327,11 +328,14 @@ func treeFileBlob(st *Store, treePath string) (hash.Hash, bool) {
 		return hash.Hash{}, false
 	}
 	ent, ok := st.Get(treePath)
-	if !ok || ent.Type != localfiles.TypeFile {
+	if !ok {
 		return hash.Hash{}, false
 	}
-	file, err := localfiles.FileDataFromEntity(ent)
-	if err != nil {
+	// The bound record is `app/files/file` since L-1; [BoundFileRecord]
+	// reads either tag. Gating on `localfiles.TypeFile` here left the
+	// conflict arm unable to name the version that was still bound.
+	file, ok := BoundFileRecord(ent)
+	if !ok {
 		return hash.Hash{}, false
 	}
 	return file.Content, true
@@ -430,15 +434,27 @@ func IngestMissingFiles(ap *entitysdk.AppPeer, rootName string) (added int, errs
 			errs = append(errs, fmt.Sprintf("%s: stat: %s", path, err))
 			return nil
 		}
+		// ⛔ **The tag this binds has to be the one the WATCHER binds, or
+		// one path ends up with two record types depending on which writer
+		// reached it first.** L-1 makes every path under a mapped prefix
+		// bind `app/files/file`, and `local/files/file` is never bound by
+		// the kernel any more — so re-baselining with the old tag would
+		// author a record this peer's own handler would not, and the
+		// readers that then disagree are the kernel's, not ours.
+		//
+		// F-2 admits `modified_at` here specifically: a bridge indexing a
+		// disk-only file takes the writer's time from the disk once, when
+		// it indexes new bytes. `path` is NOT carried — the file's name is
+		// the last segment of the path it is bound at (F-4), which is
+		// `sourcePath` below.
 		modMillis := uint64(info.ModTime().UnixMilli())
-		file := localfiles.FileData{
-			Path:       filepath.ToSlash(rel),
+		file := filesplane.FileData{
 			Size:       uint64(len(body)),
 			ModifiedAt: &modMillis,
 			Content:    blobHash,
 		}
 		_ = idHash // not needed for L0 put; future cap-checked dispatch would use it
-		if _, err := store.Put(sourcePath, localfiles.TypeFile, file); err != nil {
+		if _, err := store.Put(sourcePath, filesplane.FileType, file); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: store.put: %s", path, err))
 			return nil
 		}

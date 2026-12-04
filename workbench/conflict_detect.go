@@ -9,7 +9,6 @@ import (
 	"go.entitychurch.org/entity-core-go/core/handler"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
 )
 
 // conflict_detect.go — telling "they changed this and I am behind" apart
@@ -303,11 +302,17 @@ func transitionContentHash(hctx *handler.HandlerContext, td types.TransitionData
 		return hash.Hash{}, false
 	}
 	ent, ok := hctx.Store.Get(td.Hash)
-	if !ok || ent.Type != localfiles.TypeFile {
+	if !ok {
 		return hash.Hash{}, false
 	}
-	f, err := localfiles.FileDataFromEntity(ent)
-	if err != nil {
+	// Either bound tag — a chain position holds whatever was bound at the
+	// time, so a chain that spans L-1 holds both. Gating on
+	// `localfiles.TypeFile` made every transition read as *no readable
+	// file entity*, so no comparison was ever made and **no conflict was
+	// ever recorded**: measured as `0 conflicts recorded, want 1` across
+	// the M3 suite, with the delivery silently overwriting a local edit.
+	f, ok := BoundFileRecord(ent)
+	if !ok {
 		return hash.Hash{}, false
 	}
 	return f.Content, true

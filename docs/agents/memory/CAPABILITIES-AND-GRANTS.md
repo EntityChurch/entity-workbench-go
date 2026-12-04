@@ -229,6 +229,15 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
   established*, and deliberately not folded in: this file's own row-21 entry is about that exact
   inference going wrong in the opposite direction. **Held, not routed** — it blocks nothing shipped
   and that tier is at a release cut.
+  ✅ **THE FOURTH RED WAS NOT THIS AT ALL, IT WAS OURS, AND GROUPING IT HERE IS WHAT COST THE WEEKS
+  — CLOSED 2026-11-25 (`G-25b-2`).** The test installed the mirror chain and never bootstrapped it,
+  which no caller does. **Now two checks** — `…MirrorChain_DeliversIntoPublisherNamespace`
+  (bootstraps; green in 1.5 s, not a 21 s timeout) and
+  `…MirrorChain_WithoutBootstrapRefusesObservably` — plus the mechanism one layer down in
+  `entitysdk/mirror_admission_test.go`, and the requirement documented on the installer itself.
+  **`shellcmd` is fully green.** ⇒ **The reasoning failure and its rule are `AP138`; read it there,
+  not here.** This row keeps only the correction it owes: *the three above are a measured cohort,
+  this was never a member of it, and `consistent, not established` was the hedge that let it sit.*
   ⭐ **2026-10-01: THE MECHANISM IS NOW LANDED NORMATIVE TEXT, SO THIS STOPPED BEING A QUESTION AND
   BECAME AN IMPLEMENTATION DEFECT — and the "credential is not the limiting factor" measurement was
   right for a reason nothing could name at the time.** Two sentences arrived: **`0.8.3.2`** — the

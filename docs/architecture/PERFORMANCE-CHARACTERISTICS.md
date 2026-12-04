@@ -207,6 +207,90 @@ Live multi-peer run: workbench-go's SDK drove **real Rust and Python peers**
 One gap found and isolated (see §5): a **Rust** publisher's reentry subscription
 delivery to the same subscriber does **not** complete.
 
+## 2.12 A `files/` folder — width, file size, and a year of edits
+
+`perfreview/folder_scale_test.go`, 2026-11-25. **The subject is the product's
+own object**, not the substrate under it: one auto-versioned folder, written
+through `WriteFilesFile` (real `system/content` ingest, real F-2 records), which
+is the road `folder pull` / `folder follow` converge.
+
+**Width — how many files one folder holds.** 1 KiB files, auto-versioned:
+
+| N files | per-file p50 | p99 | entities | DB |
+|---|---|---|---|---|
+| 50 | 946 µs | 2.2 ms | 626 | 0.5 MiB |
+| 200 | 1.49 ms | 3.1 ms | 1,481 | 1.3 MiB |
+| 500 | 1.64 ms | 3.0 ms | 2,533 | 2.3 MiB |
+| 1,000 | 1.72 ms | 3.2 ms | 4,057 | 4.0 MiB |
+
+**Sub-linear: 1.8× latency over a 20× growth**, ~3.7 entities and ~4 KiB of
+store per file. Listing all 1,001 bindings: **1.1 ms**.
+
+⚠ **This did NOT reproduce the 29 ms/Put at N=500 that `revision_paired_test.go`'s
+header records for a flat auto-versioned prefix** — 1.64 ms here, ~18× apart.
+The two are different roads (that one drives `tree:put` directly; this one goes
+through the files plane) and the kernel has moved many times between them.
+**Treat neither number as retired until one run reconciles them**; the folder
+figure is the one that describes the product.
+
+**File size — how big one file can be.** Each size in its own folder:
+
+| file | write | chunks | DB after | heap |
+|---|---|---|---|---|
+| 1 KiB | 1 ms | 1 | 0.2 MiB | 3.5 MiB |
+| 1 MiB | 14 ms | 1 | 0.2 MiB | 3.5 MiB |
+| 16 MiB | 176 ms | 8 | 15.4 MiB | 5.6 MiB |
+| 64 MiB | 541 ms | 32 | 63.5 MiB | 5.7 MiB |
+
+**Linear, ~118 MiB/s, and heap does not track file size** (5.7 MiB resident
+while writing 64 MiB). Chunking is 2 MiB, so **a 64 MiB file is 32 chunks the
+byte leg fetches** — `FolderFileBytes.Rounds` is where that shows up per file.
+
+**A year of edits — the shape a followed folder actually has.** 20 files, 50
+rounds of editing every one = 1,000 commits:
+
+| | round 1 | round 10 | round 30 | round 50 |
+|---|---|---|---|---|
+| per-edit p50 | 718 µs | 767 µs | 703 µs | 1.02 ms |
+| entities | 525 | 993 | 2,033 | 3,073 |
+| DB | 436 KiB | 924 KiB | 1.95 MiB | 2.98 MiB |
+
+**Flat latency, linear growth: 2,879 bytes and ~2.6 entities per commit.**
+`log` walked all 1,020 versions in **25 ms**, `has_more=false`. Extrapolated:
+
+| edits/day | one year | store growth |
+|---|---|---|
+| 10 | 3,650 commits | **10 MiB** |
+| 100 | 36,500 commits | **100 MiB** |
+| 1,000 | 365,000 commits | **1.0 GiB** |
+
+⇒ **a person's folder is fine for years; a machine-written file is not.** That
+is the same conclusion §2 of `SYNC-LIMITS-AND-FAILURE-MODES.md` reached for
+change-recording, now measured on the folder road, and the mitigation is the
+same: do not put a continuously-rewritten file in a synced folder.
+
+### ⛔ And nothing prunes it — but the stronger finding is that nothing HOLDS it
+
+`TestFolderScale_HistoryRetention`: a folder's 21-version chain is
+**1 held, 20 not held** (`store.Held`). Only the head is bound at a path, and
+`ext/revision` calls `store.Retain` nowhere — every other extension that keeps
+something (capability, compute, continuation, handlers, identity, subscription)
+does.
+
+`core/store/held.go` defines held as *bound at a path, or retained as an effect
+a specification declares*, names *"a version a history extension retains"* as
+one such retention, and says content held for no declared reason **may be
+collected at the implementation's choice** and *"nothing reads it"*. But `log`,
+`diff`, `find-ancestor`, `fetch` and every merge's ancestry walk read exactly
+that content.
+
+⇒ **two answers, both wrong in opposite directions:** nothing collects history,
+so it grows forever; and nothing *holds* it, so an implementation that did
+collect would be conformant and would destroy the ancestry a merge needs.
+Routed to core-go as `W-25c-1`. **Deleting every file does not shrink
+anything** either — measured: DB 408 KiB → 408 KiB, entities 479 → **492**,
+because a delete is a version too.
+
 ## 3. Proven capabilities (end-to-end, test-cited)
 
 Beyond raw speed, these are behaviors the workbench has demonstrated **working**

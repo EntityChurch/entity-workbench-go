@@ -57,7 +57,7 @@ import (
 	"testing"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/ext/localfiles"
+	"entity-workbench-go/workbench/filesplane"
 )
 
 func TestStage4_CaseF_ConcurrentSameFile(t *testing.T) {
@@ -151,7 +151,11 @@ func TestStage4_CaseF_ConcurrentSameFile(t *testing.T) {
 			t.Logf("  %s tree read fail: ok=%v err=%v", p.name, ok, err)
 			continue
 		}
-		file, derr := localfiles.FileDataFromEntity(ent)
+		// L-1: a tree read returns the BINDING, `app/files/file`. This
+		// decode's failure is only LOGGED, so reading it with the v1.5
+		// decoder turned the whole diagnostic into "tree decode fail" on
+		// every peer — a probe that reports nothing while still passing.
+		file, derr := filesplane.FileDataFromEntity(ent)
 		if derr != nil {
 			t.Logf("  %s tree decode fail: %v", p.name, derr)
 			continue

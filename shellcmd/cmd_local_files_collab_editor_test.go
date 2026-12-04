@@ -18,6 +18,7 @@ import (
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
+	"entity-workbench-go/workbench/filesplane"
 )
 
 // TestE2E_CollaborativeMarkdownEditor is the "two devices, one
@@ -346,8 +347,10 @@ func verifyConverged(t *testing.T, label string, alice, bob *collabPeer, sourceP
 			t.Errorf("%s: %s missing source binding at %s", label, p.name, sourcePath)
 			continue
 		}
-		if srcEnt.Type != localfiles.TypeFile {
-			t.Errorf("%s: %s source type = %s, want %s", label, p.name, srcEnt.Type, localfiles.TypeFile)
+		// L-1: the path BINDS `app/files/file`; `local/files/file` is the
+		// shape of a read/write result only and is never bound.
+		if srcEnt.Type != filesplane.FileType {
+			t.Errorf("%s: %s source type = %s, want %s", label, p.name, srcEnt.Type, filesplane.FileType)
 		}
 
 		// doc/markdown-file at target.

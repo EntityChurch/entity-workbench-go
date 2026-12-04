@@ -8,6 +8,28 @@ Addressing, path qualification, what routes remotely versus locally, derived ind
 
 ---
 
+- **⛔⭐ A FOLDER'S VERSION HISTORY IS HELD BY NOTHING — 1 OF 21 VERSIONS, MEASURED, AND BOTH
+  POSSIBLE ANSWERS ARE BAD.** `perfreview/folder_scale_test.go`
+  `TestFolderScale_HistoryRetention`, 2026-11-25: a folder with 21 commits reports
+  **1 held, 20 not held** under `store.Held(cs, li, h)`.
+  **Why:** only the head is bound at a path (`ext/revision/commit.go:125`,
+  `bind(hctx, headPath(ph), …)`), and `ext/revision` calls `store.Retain` **nowhere** — proved
+  exhaustively, not assumed: `ext/capability`, `ext/compute`, `ext/continuation`, `ext/handlers`,
+  `ext/identity` and `ext/subscription` all retain; revision does not.
+  **Why that is load-bearing:** `core/store/held.go` defines held as *bound at a path, or retained
+  as an effect a specification declares*, **names *"a version a history extension retains"* as one
+  of those**, and then says content held for no declared reason *"may be collected at the
+  implementation's choice, and nothing reads it."* But `log`, `diff`, `find-ancestor`, `fetch`,
+  `fetch-entities` and **every merge's ancestry walk** read exactly that content.
+  ⇒ **Nothing collects it, so it grows forever; and nothing holds it, so an implementation that
+  did collect would be conformant and would destroy the ancestry a merge needs.** Routed as
+  `W-25c-1`, asking which seat rules it rather than asking for a fix.
+  ⚠ **The instrument is the reusable part:** `store.Held` answers *may this be collected* directly,
+  so *"does the substrate keep this?"* is a measurement and not a reading of two source files.
+  **Ask it of anything we rely on surviving** — this is the same lever that found
+  `HistoryConfigData.MaxDepth` prunes nothing, and it comes back negative often enough to be worth
+  running.
+
 - **⛔ ADAPTING TO AN UNFOLDED DRAFT LEAVES A BREAK THAT COMPILES.** On 2026-11-12 at 06:07 we
   adopted ROLE DRAFT 2, which had dropped `context` and `role` from `RoleDelegateRequestData` and
   read them out of the assignment path instead. **Arch declined the draft and core-go reverted it at

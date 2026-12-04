@@ -185,8 +185,26 @@ func TestHandlerGrantMigration_RestartMigratesTheInstalledGrant(t *testing.T) {
 	}
 
 	// --- second run: same store, new build ------------------------------
+	//
+	// ⛔ **This is `W-25c-4`'s site, and the capture below is the whole
+	// point of it.** `close 1` above returns success and this `Bootstrap`
+	// then intermittently answers
+	// `503 storage_version_read_failed … database is locked (5)
+	// (SQLITE_BUSY)`, because something still holds the sqlite file after
+	// a `Close` that reported it shut. **Measured only under full-suite
+	// load; `-count=3` alone has never reproduced it**, which is exactly
+	// why a human cannot be the instrument — by the time anyone reads the
+	// sweep the temp dir is gone.
+	//
+	// Both halves of the fix are now built (core-go `9ce1095d`/`298c636b`
+	// waits for every store writer before the store closes; our
+	// `entitysdk/app.go` closes through `peer.WithFinalCloseFunc`) and it
+	// **still reproduced on 2026-11-25 after both**. So the open question
+	// is no longer *is it real* but *which goroutine* — and that is what
+	// `lsof` on this store's own path answers.
 	ap2, ws2, err := shellboot.Bootstrap(ctx, cfg)
 	if err != nil {
+		captureStoreHolders(t, cfg.StoragePath)
 		t.Fatalf("bootstrap 2: %v", err)
 	}
 	defer func() { _ = ap2.Close() }()

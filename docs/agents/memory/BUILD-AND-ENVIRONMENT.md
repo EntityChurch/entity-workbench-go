@@ -8,6 +8,49 @@ Toolchain pins, the sibling-checkout requirement, what each entry-point target d
 
 ---
 
+- **⛔⭐ WE BUILD AGAINST THE SIBLING'S WORKING DIRECTORY, NOT AGAINST A REF — SO A COUNTERPART'S
+  UNCOMMITTED WORK IS OUR KERNEL, AND ITS FAILURES ARRIVE LOOKING EXACTLY LIKE OURS.**
+  Measured 2026-11-25, twice in one session, and it is the most expensive hour of the day.
+  Every `go.mod` and `go.work` here `replace`s to `../../entity-core-go/{core,ext}` — **a path, so
+  whatever branch they have checked out, and whatever they have half-saved, is what we compile.**
+
+  | what we ran | what we got | what caused it |
+  |---|---|---|
+  | `make test-each`, 09:30 | **nine suites FAILED in ≤1 s** | `ext/localfiles/record.go` **untracked in their tree**, calling `cache.Lookup` with one more arg than `statcache.go` then declared. Compiled again by 09:37 |
+  | `make test-each`, 09:41 | **23 `shellboot` failures**, all share/mount/delivery, backfill `Scanned:1 Materialized:0 Skipped:1` | their `localfiles-l1-l2` branch in the tree: L-1 stops binding `local/files/file`, and our mirror road reads exactly those records |
+  | `make test-shellboot`, 10:20, their `dev` | **1 failure in 435.9 s** | ours (`W-25c-4`) |
+
+  ⇒ **22 of 23 were somebody else's uncommitted work, and the 0 s / ≤1 s row is the only tell.**
+  The `0s` signature already in this file as *the podman collider* has a second cause, and from
+  inside the sweep the two are indistinguishable.
+  **The reflex: before believing a red sweep, run `git -C ../entity-core-go status --short` and
+  `rev-parse --short HEAD`.** A dirty sibling tree or a moved tip explains more of our reds this
+  month than our own commits do.
+  ⚠ **And "they are working on a branch" is NOT isolation from here.** A branch changes which
+  commit their working tree is on; it does not stop our build reading it mid-save. Routed as
+  `W-25c-2`.
+
+- **⭐ TO MEASURE AGAINST A SIBLING'S BRANCH, ARCHIVE IT — NEVER CHECK IT OUT IN THEIR TREE.**
+  Their git is read-only from here (`AGENTS-STANDARD`), and a checkout would also silently
+  re-point every other seat on this box. The whole recipe, used 2026-11-25 to answer core-go's
+  `G-25e-1`:
+
+  ```sh
+  git -C ../entity-core-go archive localfiles-l1-l2 | tar -x -C /tmp/corego-l1l2   # read-only
+  cp go.work /tmp/go.work.bak
+  go work edit -replace=go.entitychurch.org/entity-core-go/core=/tmp/corego-l1l2/core \
+               -replace=go.entitychurch.org/entity-core-go/ext=/tmp/corego-l1l2/ext
+  # ... measure ...
+  cp /tmp/go.work.bak go.work && git status --short     # verify, do not assume
+  ```
+
+  ⚠ **It must be `go work edit`, not `go mod edit`:** a `replace` in one module's `go.mod` while a
+  `go.work` is present answers *conflicting replacements for …* and resolves nothing. And the
+  archive carries the sibling's own `ext/go.mod → ../core` relative replace, so the temp copy is
+  self-consistent with no further edits.
+  **Restore and then CHECK with `git status`** — a measurement that leaves a replace behind turns
+  every later run in the session into a measurement of the wrong kernel.
+
 - **⚠ `entity-shell` DEFAULTS TO AN IN-PROCESS STORE, so a one-shot invocation persists nothing —
   and that reads exactly like a persistence defect.** Measured 2026-11-21 while smoke-driving the
   folder verbs: `folder new` reports a created folder with its id and record path, the next

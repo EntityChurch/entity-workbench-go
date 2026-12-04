@@ -8,6 +8,60 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
 
 ---
 
+- **⭐⛔ `W-25c-4` IS A CLOSE-ORDERING RACE, NOT A GOROUTINE HOLDING THE FILE — MEASURED 2026-11-25
+  BY THE CAPTURE, ON ITS FIRST REAL FIRING.** At the refusal, within milliseconds:
+  **`lsof` reports no process holding the `db`, and the `/proc/self/fd` scan reports none of ours
+  either; the `-wal` and `-shm` are already ABSENT.** A WAL-mode connection has both files while it
+  is open, so the previous connection had checkpointed and cleaned up — the close was *complete* by
+  the time we looked, yet the `PRAGMA user_version` read a moment earlier got `SQLITE_BUSY`.
+  ⇒ **This contradicts the hypothesis both seats were working from.** We and core-go had both been
+  reasoning about *a goroutine that cannot be stopped cleanly* (their clock ticker and file
+  watcher), and the fix at both ends was **ordering**: their writers before our store close.
+  **A goroutine still running would still hold the file a millisecond later. This one does not.**
+  One reading consistent with everything: `Close` returns before sqlite has finished releasing, so
+  a fast `Bootstrap` meets the tail of the previous close. **Untested — do not repeat it as the
+  mechanism.**
+  ⚠ *Nothing holds it now* does not establish *what held it then*, and the entry says so on
+  purpose. The instrument is `shellboot/store_holders_capture_test.go`, it runs on every sweep, and
+  it is exercised by its own row so its first real firing is never its first execution.
+
+- **🔧 BOTH HALVES OF `W-25c-4` ARE NOW BUILT, AND IT IS STILL NOT FIXED — 2026-11-25.** core-go
+  built the kernel half (`9ce1095d`, `298c636b`: *shutdown waits for every store writer before the
+  store closes*), and we built ours: **`entitysdk/app.go` closes the sqlite handle through
+  `peer.WithFinalCloseFunc`, not `peer.WithCloseFunc`.** The distinction is the whole bug —
+  an ordinary close func runs *while* the async-dispatch pool still has in-flight jobs and while
+  later close funcs are still stopping goroutines, so the file closes under its own writers.
+  ⛔ **Do not read either half as a fix claim, and do not read a green run as evidence.** The
+  failure is intermittent (fail, fail, pass, across three core-go tips) and **nobody has a
+  reproducer**, so a passing sweep is exactly what it did before. **The `lsof` capture is still
+  ours and still owed**, and it is a `t.Cleanup` on that test running `lsof` against its own temp
+  dir on failure — not another sentence asking a future session to be quick.
+  ⚠ **And the test failed again on 2026-11-25 for an unrelated reason**, which is the trap: it read
+  *"the migrated peer still cannot receive a file"*, which was the `app/files/file` decode cascade,
+  **not `database is locked`**. ⇒ *This test now has two distinct failure modes and only one of them
+  is W-25c-4. Read the message before counting it as a recurrence.*
+
+- **⛔ IT RECURRED THE SAME DAY, AND THAT RETIRES THE WORD "FLAKE" FOR IT — 2026-11-25, second
+  instance.** `make test-shellboot` against core-go `dev` @ `0d17d577`: **one failure in 435.9 s,
+  and it is the same test** — `TestHandlerGrantMigration_RestartMigratesTheInstalledGrant`,
+  `bootstrap 2 … database is locked (5) (SQLITE_BUSY)` reading `PRAGMA user_version`. Two
+  instances, two different core-go tips, one test, one mechanism. ⇒ **this is now a standing
+  defect with a named cause, not a retry candidate**, and it is `W-25c-4` to core-go: the clock
+  ticker and the file watcher cannot be stopped cleanly, with the same flaw as the
+  subscription-engine shutdown we already fixed.
+  ⚠ **And the very next run PASSED — `shellboot` green in 437 s in the 10:15 full sweep, at a third
+  core-go tip (`a28cbce4`). So it is RECURRING AND INTERMITTENT, which are not the same claim as
+  recurring.** Say both or the entry reads as *it reproduces now*, and the next session wastes a
+  run discovering that it does not. Three data points: fail, fail, pass. **What that rules out is
+  "it was a one-off"; what it does not give us is a reproducer**, so the ticket stays
+  evidence-for-the-pair and the `lsof` capture is still the thing worth building.
+  ⚠ **And the one thing the previous entry asked for was NOT captured, so say so:** the entry says
+  *capture which goroutine still has the file open (`lsof` on the temp dir at the moment of
+  failure)*, and this run was a background sweep that was long finished by the time it was read.
+  **An instruction to capture something at the moment of failure is worth nothing unless the
+  harness captures it** — the next step is a `t.Cleanup` on that test that runs `lsof` on its own
+  temp dir when it fails, not another sentence telling a future session to be quick.
+
 - **⚠ `shellboot` FAILED ONCE WITH `database is locked` AT A SECOND BOOTSTRAP, AFTER A `Close` THAT
   RETURNED `nil` — DID NOT REPRODUCE, AND IT HAS A NAMED MECHANISM — 2026-11-25.**
   `TestHandlerGrantMigration_RestartMigratesTheInstalledGrant`, in the full `-race` suite:

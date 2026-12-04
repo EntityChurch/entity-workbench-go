@@ -557,7 +557,11 @@ func TestReverseWindow_WatcherIngestIsNotSuppressed(t *testing.T) {
 	for time.Now().Before(deadline) {
 		if fh, ok := rig.li.Get(reverseWindowPrefix + "notes.md"); ok {
 			if ent, ok := rig.cs.Get(fh); ok {
-				if fd, err := localfiles.FileDataFromEntity(ent); err == nil {
+				// Either bound tag: L-1 moved the watcher's binding to
+				// `app/files/file`, and reading only the v1.5 tag here is
+				// what made this row report the operator's edit as never
+				// arriving while its bytes were in the tree all along.
+				if fd, ok := BoundFileRecord(ent); ok {
 					lastSeen = fd.Content
 					if fd.Content == wantBlob {
 						t.Logf("REFUTED (as published): the operator's edit was ingested %v after the reverse write, "+
