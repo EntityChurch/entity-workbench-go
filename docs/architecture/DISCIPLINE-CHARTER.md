@@ -735,6 +735,15 @@ questions, not of things to check.
    is the only place that can check whether the caller may speak for it —
    and no capability check, delivery token or kernel refusal will catch
    it. Name the identity that supplied the field. (AP126)
+   **And: does any sentence in this diff EXPLAIN why the surface cannot
+   do what its name says?** A caveat that describes a missing lever is a
+   defect report against the substrate, not a design boundary — so go and
+   check whether the lever exists before shipping the sentence. Ours sat
+   in the kernel we pin for months while a correctly-worded caveat
+   explained its absence to every operator who ran `unshare`, and the
+   better the wording, the longer it survived review. ⚠ **A test that
+   pins the wording of a limitation will pass forever after the
+   limitation is removed.** (AP133, AP134)
 4. **Failure mode if the kernel misbehaves AND if this code misbehaves?**
    Symmetric (D7).
 5. **What's the accounting?** Every delegate / handle / subscription /
@@ -778,7 +787,7 @@ questions, not of things to check.
 
 ---
 
-## 4. The anti-pattern catalog (AP1-AP132)
+## 4. The anti-pattern catalog (AP1-AP134)
 
 Each a real defect that shipped or a claim that was routed, diagnosed, and
 is now pinned by a regression test.
@@ -1161,6 +1170,8 @@ and the floor fires if the walk loses the tree.
 
 | AP131 | `shellboot/mount_byte_road_largefile_test.go` as first written, plus every delivery fixture in this tree since the first one — found 2026-11-22, within an hour, in two different shapes | ⛔⭐ **A FIXTURE'S PROPERTIES ARE UNSTATED CLAIMS ABOUT WHAT THE SUITE COVERS, AND BOTH OF TODAY'S WERE FALSE.** (1) **Size.** `local/files:read` carries a file's chunks inline when it is ≤ 64 KiB (`EXTENSION-CONTENT` §4.3), and every fixture file in this repository is a line of text — so when the mount byte road landed, **21 red suites went green with hop 2 (`get-request`) never dispatching once.** The tell was in the green: `policy_probe_test.go` hand-copies the sender grant set, its own header says a drift from the product *is* the finding, and it passed with no `get-request` in it. *A grant never exercised and a grant not needed look identical from a test table.* (2) **Name.** The arm written to fix (1) used `big.bin`; `*.bin` is in `shellcmd.defaultMountExclude`, which every mount applies by default and correctly. So the sender's watcher never bound the file, nothing was ever fetched, and **the NEGATIVE arm passed for a reason with no connection to the grant it named.** It was the positive arm failing that exposed it — a negative arm alone would have read as a boundary holding, forever. ⭐ **Same family as the wildcard rule** (`-20-c`, ratified at the check-set level by architecture in `-21-s` §5 with a second instance from core-go's relay rig): a wildcard grant deletes the authorization stage, a uniform size deletes a protocol leg, an excluded name deletes the subject. **Three shapes, one sentence, no overlap in mechanism** — which is what promoted **D30**. ⇒ **Name the property of your fixture that would make the arm vacuous, and vary it.** | D30, D19, D23 |
 | AP132 | `fetch/consume.go::leafAt`'s doc comment (2026-09 → 2026-11-22) and `shellboot/share_scope_probe_test.go`'s header (2026-11-03 → 2026-11-22) — two files, same shape, found in the same session as each other | ⛔⭐ **A JUDGEMENT ABOUT ANOTHER TREE IS A DATED OBSERVATION, AND BOTH OF THESE WERE FILED AS PROPERTIES OF OURS.** (1) `leafAt` resolved a tree leaf in **two hops** — path → hash, then hash → body — and its comment argued the choice explicitly and well: *"[Consumer.Blob] is the only door into the content store … Two leaves are resolved per navigation, so the cost is two dispatches; the alternative costs a trust argument."* The stake was right and **the price was a fact about core-go**: once they implemented `EXTENSION-CONTENT` §6.4.1's namespace consult, the by-hash hop for a signature at V7 §3.5's `system/signature/{hex}` — not a content namespace, therefore bound nowhere — stopped costing a round trip and started costing **the whole road**, 26 `publish` failures deep, with the entity sitting in the first response every time. (2) The share-scope probe's header said `local/files:get-request` was a road *"which core-go does not implement either"*, so *"both roads are blocked"* — **written nine days AFTER they shipped it** (`f1b94788`), in a commit citing our own packet as what asked for it. Nothing here called it for two weeks. ⇒ **A trade-off's cheap side and a sibling's gap are both dated. Write the date and the tree, or write the test that fails when it changes** — and when a trade-off's price is *"only a round trip"*, the thing to re-check on a substrate move is the trade-off, not just the code. ⭐ Both were corrected **in place rather than deleted**, because in each case what the paragraph got wrong is the useful part. | D28, D12, D19 |
+| AP133 | `entitysdk`'s extension wiring — **from this SDK's first commit until 2026-11-23**, found in one run by the first test that dispatched the operation | ⛔⭐ **AN UNREGISTERED HANDLER IS INDISTINGUISHABLE FROM A WORKING ONE, AND THREE CORRECT MECHANISMS KEPT IT THAT WAY FOR THE LIFETIME OF THE SDK.** `ext/capability` was never wired, so `system/capability`'s `request` / `delegate` / `revoke` / `configure` answered **`404 no handler for path`** on every peer this repo has ever built — including every shipped binary. The consequence was a failed **MUST**: `APP-CONVENTION-SHARE` §3.1 makes a complete withdrawal *the policy write **plus** a revoke*, and step 2 had nowhere to dispatch, so `unshare` ended nobody's access. ⭐ **Why nothing complained, and each reason is correct behaviour:** (1) **the connect-time grant filter DROPS a policy entry naming a handler the peer does not register** — specified, and right — so an unregistered handler does not even produce a rejected grant, and no grant of ours ever named it; (2) **the half of the capability surface we used daily needed no handler** — we write `system/capability/policy/{peer}` as a tree write, so the policy road never went near it; (3) **the missing operation had no test, because the feature that needed it was the one not built** — the gap and the gap's gate arrive together. ⇒ **A capability surface that is never dispatched to is indistinguishable from one that works, right up to the first caller who needs it.** We were a tier *below* the advertised-but-unregistered state arch's ruling named: **unadvertised and unregistered produces no complaint at all.** ⚠ Note where the authority was the whole time — `core/capability/issued.go` and the `revoke` handler are both in the kernel we pin, and core-go's own reference peer has wired it since that ruling. **We were not blocked on anybody; we had not dialled the number.** | D23, D19, D29 |
+| AP134 | `shellcmd/share_op.go::UnshareOutcome.Caveat` as a CONSTANT (2026-09 → 2026-11-23), printed verbatim by the shell, the console and the Avalonia share panel | ⛔⭐ **AN HONEST SENTENCE ABOUT A MECHANISM IS THE MOST DURABLE POSSIBLE COVER FOR A MISSING ONE.** The caveat read: *"the grant is removed from the policy table, so the NEXT handshake will not carry it; a connection that already holds it keeps it until it is re-established."* **Every clause is true**, it was carried as a typed field precisely so no renderer could paraphrase it away, and it describes the exact behaviour of the code beneath it. It is also a **bound nobody holds**: a token with no `expires_at` is never forced to end, so *"until it is re-established"* means *until the member chooses*, which is never. The proposal that closed it is blunt about what the sentence was doing — *"leaving a lever that exists unpulled is the defect. A sentence explaining it does not fix it."* ⭐ **The shape generalises past this verb**: a surface reports the step it CAN perform, and a well-written caveat about the step it cannot makes the gap look like a considered design boundary. The more carefully the caveat is worded, the longer it survives review — ours survived a GUI panel, a bridge DTO, a C# test fixture that **asserted its first six words**, and three sessions of a tracker row saying the build was *"not started, not blocked."* ⇒ **When a caveat explains why a surface cannot do what its name says, read it as a defect report against the substrate and go and check whether the lever exists.** Ours was in the kernel we pin (AP133). The fixture is the tell: a test that pins the wording of a limitation is a test that will pass forever after the limitation is removed. | D19, D23, D27 |
 
 *Enforcement (AP131):* `shellboot/mount_byte_road_largefile_test.go` — a 3 MiB
 multi-chunk file under the SHIPPED grant set, paired with a negative arm that drops
@@ -1170,6 +1181,25 @@ whether a corpus is uniform in a property that matters** — what is checkable i
 pairing: a negative arm over a multi-step mechanism needs a positive arm over the
 same mechanism (AP128's rule) *and* a stated vacuity property. The review question
 is in §4.
+
+*Enforcement (AP133):* `entitysdk/wired_handlers_test.go` — two arms, and the
+split matters. `TestDefaultPeerRegistersEveryHandlerItPromises` compares the
+registry against a **hand-written list** of what a default peer wires, because a
+list derived from the registry passes for any registry including an empty one: the
+list is the claim, and adding a line to it is the deliberate act that says *this is
+now promised.* `TestCapabilityOperationsAreDispatchable` dispatches and asserts only
+that the answer is **not `no handler for path`** — a 400 or a 503 is a pass, because
+those are the handler deciding. ⚠ **A gate that asserted a specific status would
+have to be rewritten whenever the handler's own rules changed**, and would then be
+the kind of test people delete.
+
+*Enforcement (AP134):* `shellcmd/share_op.go` — the caveat is now
+`Notice.UserFacingClaim()` and nothing else, so the sentence is computed from what
+both operations actually did; `entitysdk/share_test.go` pins which sentence each
+state permits, with the removed road's two cases kept as the control that they stay
+removed. ⭐ **The transferable half is not gateable and is a review question**: §3
+of the review list now asks whether any caveat in the diff explains away a missing
+lever.
 
 *Enforcement (AP132):* none, and that is the finding — a comment cannot be gated.
 What is checkable is the shape it hides: `workbench/blob_resolve_outbound_scope_test.go`
@@ -2198,7 +2228,21 @@ the call sites repairs it — the next backend, the next caller and the next
 session reintroduce it for free.
 
 *Earned on three instances, in three substrates, escalating in
-consequence.*
+consequence — and confirmed by a fourth in the authorization domain
+(2026-11-23), which is the first time the rule was applied BEFORE the
+bug rather than after it.*
+
+**The fourth — a policy entry, and the rule arrived first.**
+`workbench.LoadAccessPolicy` answered `(AccessPolicy, bool)`, and over
+that bool *absent*, *wrong type* and **bound-but-unresolvable** were one
+answer. `APP-CONVENTION-SHARE` §3.1 Am. 2 says a sharer that cannot read
+a member's entry **MUST NOT write it** — because `configure` replaces, so
+a write over grants we cannot see removes them **without revoking them**,
+and then reports the member's access ended. ⭐ **Nothing had failed yet:
+the signature was changed because the rule said to, and the arm that
+proves it seeds a dangling binding the product has no way to produce on
+purpose.** That is what a ratified discipline is for; the three instances
+above were each repaired after the fact.
 
 **AP33 — a decode.** `present-but-undecodable` rendered as *not found*;
 repaired by one `HasPrefix` at the site, and the comment recording the

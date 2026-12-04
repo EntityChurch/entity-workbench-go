@@ -215,9 +215,40 @@ type UnshareOutcome struct {
 	// can say "withdrawn from A, still shared with B" rather than
 	// implying the folder is now private.
 	StillOffered []string
-	// Caveat is the sentence a surface MUST print. Withdrawal stops the
-	// NEXT handshake carrying the grant; it does not reach into a live
-	// connection that already holds one.
+
+	// Withdrawn is the removed set — the entry as read before the write,
+	// less what the write left (APP-CONVENTION-SHARE §3.1 Am. 1).
+	Withdrawn []types.GrantEntry
+
+	// Revoked and RevokesRefused are step 2: how many of this member's
+	// issued roots carrying a withdrawn grant were ended, and how many
+	// would not answer.
+	Revoked        int
+	RevokesRefused int
+
+	// RevokeProblem is why step 2 is incomplete, when it is — an
+	// enumeration failure or an unreadable issuance record. ⚠ **Its
+	// presence is why `Revoked == 0` is not "there was nothing to
+	// revoke"**: a failed read and an empty set are different facts and
+	// only one of them permits "Access ended."
+	RevokeProblem string
+
+	// Notice is the typed value §3.1 requires a host to return to the
+	// surface that asked — both operations' outcome, and the only thing
+	// permitted to compose the sentence.
+	Notice entitysdk.ShareWithdrawalNotice
+
+	// Caveat is the sentence a surface MUST print, verbatim: it is
+	// `Notice.UserFacingClaim()` and nothing else.
+	//
+	// ⛔ **It used to be a constant**, and the constant said withdrawal
+	// *"does not reach into a live connection that already holds"* the
+	// grant. That was true of a verb that performed step 1 only, and it
+	// is false now — a revoked root is refused on presentation, so the
+	// live connection stops reading. Hard-coding the weaker sentence
+	// after building the stronger behaviour would have been a surface
+	// lying about its own substrate in the safe-sounding direction,
+	// which is still lying.
 	Caveat string
 }
 
@@ -237,13 +268,7 @@ func (ws *ShellWorkspace) Unshare(root, peer string) (UnshareOutcome, error) {
 		return UnshareOutcome{}, fmt.Errorf("unshare needs a root name")
 	}
 
-	out := UnshareOutcome{
-		Root:   root,
-		PeerID: peerID,
-		Caveat: "the grant is removed from the policy table, so the NEXT handshake " +
-			"will not carry it; a connection that already holds it keeps it until " +
-			"it is re-established.",
-	}
+	out := UnshareOutcome{Root: root, PeerID: peerID}
 
 	// Narrow the offer's audience rather than deleting the record, unless
 	// this was the last member.
@@ -289,11 +314,71 @@ func (ws *ShellWorkspace) Unshare(root, peer string) (UnshareOutcome, error) {
 	// narrower test than the one it replaces: `peerIsStillOffered` reads
 	// only OFFERS, so unsharing the last folder from a peer we also
 	// receive one FROM used to delete their delivery grant as well.
-	removed, err := ws.WithdrawDeclaredPolicy(peerID, "unshare: "+root)
+	note := "unshare: " + root
+	step1, err := ws.WithdrawDeclaredPolicy(peerID, note)
 	if err != nil {
 		return out, err
 	}
-	out.PolicyRemoved = removed
+	out.PolicyRemoved = step1.RowRemoved
+	out.Withdrawn = step1.Plan.Removed
+
+	// Step 2, and it runs AFTER the write by rule: a revoke that ran
+	// first could be undone by a `renew` minting from the old policy.
+	//
+	// A refusal here is not this verb's error. The policy write has
+	// landed and is durable, the removed set is recorded, and the right
+	// answer to a token we could not end is to say so in the sentence —
+	// not to return an error that reads as *nothing happened* over a
+	// withdrawal that half happened.
+	res, rerr := workbench.RevokeWithdrawnRoots(local, peerID, step1.Plan.Removed, note)
+	res.PolicyWritten = step1.PolicyWritten || step1.RowRemoved
+	out.Revoked = len(res.Revoked)
+	out.RevokesRefused = len(res.Refused)
+	out.Notice = res.Notice()
+	if rerr != nil {
+		// Could not enumerate at all. The notice must not then claim the
+		// absence of candidates as the absence of tokens.
+		out.Notice.RecordsUnreadable = true
+		out.RevokeProblem = rerr.Error()
+	}
+	for _, p := range res.Problems {
+		out.RevokeProblem = strings.TrimSpace(out.RevokeProblem + " " + p)
+	}
+	// ⛔ **A refused revoke names a token that is still live, so its
+	// reason is the most load-bearing string in this outcome** — and the
+	// first version of this function collected the refusals and reported
+	// only how many there were. That is the same swallow as a
+	// best-effort write returning `""` on a non-2xx: the symptom becomes
+	// *"it says it did not finish"* with nothing to grep.
+	for _, r := range res.Refused {
+		if r.Error == nil {
+			continue
+		}
+		out.RevokeProblem = strings.TrimSpace(out.RevokeProblem + " " +
+			"revoke " + r.Root.String() + ": " + r.Error.Error())
+	}
+	out.Caveat = out.Notice.UserFacingClaim()
+
+	// Mark the record discharged only when every revoke the plan implied
+	// was answered. An incomplete one stays listed by
+	// `workbench.ListIncompleteWithdrawals`, which is the only thing in
+	// the tree that still says this member holds tokens meant to end —
+	// the policy entry is already gone, which is what makes an
+	// interrupted withdrawal look finished.
+	if step1.RecordWritten {
+		rec := workbench.WithdrawalRecordData{
+			PeerID:        peerID,
+			Removed:       step1.Plan.Removed,
+			Kept:          step1.Plan.After,
+			Note:          note,
+			PolicyWritten: res.PolicyWritten,
+			Complete:      out.Notice.Complete(),
+		}
+		if werr := workbench.SaveWithdrawalRecord(local.Store(), rec); werr != nil {
+			out.RevokeProblem = strings.TrimSpace(out.RevokeProblem + " " +
+				"withdrawal record not updated: " + werr.Error())
+		}
+	}
 	return out, nil
 }
 

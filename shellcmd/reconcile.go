@@ -753,18 +753,86 @@ func (ws *ShellWorkspace) ApplyDeclaredPolicy(peerID, note string) (bool, error)
 // their delivery grant too — the incoming folder then 404s on every
 // delivery, with the operator having asked to stop sharing something
 // else entirely.
-func (ws *ShellWorkspace) WithdrawDeclaredPolicy(peerID, note string) (removed bool, err error) {
+// ⛔ **It performs step 1 of a two-step MUST, and it reads and records
+// before it writes.** APP-CONVENTION-SHARE §3.1 Amendment 1: the set a
+// withdrawal revokes against is *the member's entry as read immediately
+// before the write, less what the write leaves*, and it is recorded
+// durably **before** the write. `configure` overwrites, so after the
+// write that set is not recoverable from the tree — a host that computed
+// it afterwards, or from its own earlier records, revokes nothing and
+// **fails open**. The returned plan is what step 2 ([Unshare]) revokes
+// by; a caller that drops it has performed half a MUST.
+func (ws *ShellWorkspace) WithdrawDeclaredPolicy(peerID, note string) (WithdrawnPolicy, error) {
 	grants, st, err := ws.declaredGrantsFor(peerID)
 	if err != nil {
-		return false, err
+		return WithdrawnPolicy{}, err
 	}
+
+	// Read first, and plan against what the write will leave: `grants` is
+	// the union the declarations still owe this peer, so an empty one is
+	// a write of the empty set — i.e. a removal of the row, which
+	// Amendment 2 calls a step like any other.
+	out := WithdrawnPolicy{Plan: workbench.PlanWithdrawal(st, peerID, grants)}
+	if out.Plan.EntryUnreadable {
+		// Amendment 2, MUST NOT: not merely "do not narrow it". A write
+		// over grants we cannot see removes them without revoking them,
+		// even when the write only adds.
+		return out, fmt.Errorf(
+			"refusing to write %s's policy entry: it is present and could not be read (%s). "+
+				"`configure` REPLACES an entry, so writing over grants we cannot see would "+
+				"remove them without revoking them and leave every token minted from them live "+
+				"(APP-CONVENTION-SHARE §3.1 Am. 2, MUST NOT)", peerID, out.Plan.Reason)
+	}
+
+	// Record before writing. Not best-effort: the record IS the resume
+	// path, and a withdrawal that writes without one is a member holding
+	// live tokens nobody can afterwards name.
+	if len(out.Plan.Removed) > 0 {
+		rec := workbench.WithdrawalRecordData{
+			PeerID:  peerID,
+			Removed: out.Plan.Removed,
+			Kept:    grants,
+			Note:    note,
+		}
+		if err := workbench.SaveWithdrawalRecord(st, rec); err != nil {
+			return out, err
+		}
+		out.RecordWritten = true
+	}
+
 	if len(grants) == 0 {
-		return workbench.RemoveAccessPolicy(st, peerID)
+		removed, err := workbench.RemoveAccessPolicy(st, peerID)
+		out.RowRemoved = removed
+		out.PolicyWritten = removed
+		return out, err
 	}
-	if _, _, err := writePolicyIfChanged(st, peerID, grants, note); err != nil {
-		return false, err
-	}
-	return false, nil
+	wrote, _, err := writePolicyIfChanged(st, peerID, grants, note)
+	out.PolicyWritten = wrote
+	return out, err
+}
+
+// WithdrawnPolicy is step 1's outcome plus the plan step 2 needs.
+//
+// It replaced a bare `(removed bool, err error)`, which could say only
+// whether the row went away. That is the least interesting of the four
+// facts a withdrawal has to carry, and the one it could not carry —
+// *what was removed* — is the authority the revoke runs on.
+type WithdrawnPolicy struct {
+	// RowRemoved reports that the peer's policy row is gone entirely.
+	RowRemoved bool
+
+	// PolicyWritten reports that step 1 changed the entry — a removal or
+	// a narrowing write. False with a readable plan means the entry
+	// already said what it should.
+	PolicyWritten bool
+
+	// Plan is the entry as read, what the write left, and the removed
+	// set between them.
+	Plan workbench.WithdrawalPlan
+
+	// RecordWritten reports Amendment 1's durable record. False when
+	// nothing was removed, which is the only case that needs none.
+	RecordWritten bool
 }
 
 // declaredGrantsFor is the union one peer is owed by the declarations.

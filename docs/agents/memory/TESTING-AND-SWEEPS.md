@@ -8,6 +8,38 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
 
 ---
 
+- **⛔⭐ EDITING THE TREE WHILE A SWEEP RUNS VOIDS THE SWEEP, AND THE TABLE IT PRINTS LOOKS
+  EXACTLY AS AUTHORITATIVE AS A GOOD ONE.** `make test-each` **bind-mounts the live working
+  directory**, and each suite compiles when its turn comes — so a sweep started at one tree reports
+  on as many trees as you edited while it ran. 2026-11-23: `sdk PASS 261s` was measured **before**
+  the session's `entitysdk` edits, `shellcmd FAIL` **after** the `shellcmd` ones, and the table says
+  nothing about which. ⇒ **A sweep is a measurement of a tree, so the tree must hold still.** Start
+  it when you are done, or treat the result as void and re-run — and **say which you did**, because
+  *"ten of eleven green"* over a moving tree is not a claim anybody can check.
+- **⛔ `TempDir RemoveAll cleanup: directory not empty` IS A FAILING SUITE WITH NO FAILING
+  ASSERTION, AND IT IS A LOAD SYMPTOM.** 2026-11-23, `TestStage4_CaseF_ConcurrentSameFile`: the
+  suite went red, every assertion in the test passed, and the only red line was `testing.go:1369`
+  reporting that Go's own `t.TempDir` cleanup could not remove the directory. **A watcher was still
+  writing into it**, which happens when the machine is loaded enough that shutdown and cleanup
+  interleave. It passed in isolation on the next run, including the diagnostic it exists to surface.
+  ⚠ **Do not read the test's own `t.Logf` output as the cause** — this one logs a `DIVERGED
+  (finding)` line **by design**, as a diagnostic that does not fail, so the log reads like a product
+  defect and the actual failure is four lines further down in the harness. ⇒ **When a suite is red,
+  grep for `--- FAIL` and then read what is UNDER it**: `RemoveAll cleanup`, a timeout, or a panic
+  in a goroutine are the harness failing, not the product.
+  ⭐ **Where it reproduces, measured rather than guessed — and the first two answers were both
+  wrong:** it fails in a **full-suite** run (twice) and **passes alone, natively AND inside the
+  sweep's own container.** So it is neither self-inflicted load (the first guess, from one isolated
+  native pass) nor podman (the second, from two container failures). ⇒ **`FAILS IN SUITE, PASSES
+  ALONE` is its own category** and it is worth checking before either of the usual two.
+  **The mechanism, traced:** `t.TempDir()` is registered before `t.Cleanup(ap.Close)` so `Close`
+  does run first (cleanups are LIFO) — but `AppPeer.Close` **cancels** the subscription engine's
+  context rather than waiting on it, `workbench.BlobResolveHandler` has no quiesce, and the
+  localfiles watcher carries a **2000 ms debounce**. An in-flight cross-peer materialization then
+  re-creates a file in the directory `RemoveAll` has already walked. It only bites when the
+  materialization actually fires, which is scheduling-dependent — which is why the suite, not the
+  environment, is the variable. ⇒ **`Close()` does not hand back a quiescent peer**, and that is
+  the real finding under the flake.
 - **⛔ ELEVEN SUITES REPORTING `FAIL 0s` IS NOT ALWAYS THE PODMAN COLLIDER — READ ONE LOG BEFORE
   YOU BLAME THE ENVIRONMENT.** 2026-11-21 opened with exactly the documented tell (every suite red
   in 0–3 s) and **no second `:Z` mount existed**; `.test-logs/sdk.log` said

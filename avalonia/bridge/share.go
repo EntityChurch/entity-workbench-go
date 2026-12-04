@@ -427,10 +427,28 @@ type shareRevokeReplyDTO struct {
 	PolicyRemoved bool     `json:"policyRemoved"`
 	OfferRemoved  bool     `json:"offerRemoved"`
 	StillOffered  []string `json:"stillOffered"`
-	// Caveat is the sentence a surface MUST print: withdrawal stops the
-	// NEXT handshake carrying the grant and does not reach into a live
-	// connection that already holds one. UnshareOutcome carries it as a
-	// field so it cannot be dropped by a renderer paraphrasing.
+	// Revoked and RevokesRefused are step 2 of the withdrawal: how many
+	// of the member's issued roots carrying a withdrawn grant were
+	// ended, and how many would not answer.
+	Revoked        int    `json:"revoked"`
+	RevokesRefused int    `json:"revokesRefused"`
+	RevokeProblem  string `json:"revokeProblem"`
+
+	// Caveat is the sentence a surface MUST print, verbatim.
+	//
+	// ⛔ **It is no longer a constant and its old text is no longer
+	// true.** It used to say withdrawal *"stops the NEXT handshake
+	// carrying the grant and does not reach into a live connection that
+	// already holds one"* — correct for a verb that performed the policy
+	// write alone. `unshare` now also revokes every root issued to that
+	// member carrying a withdrawn grant (APP-CONVENTION-SHARE §3.1, a
+	// two-operation MUST), so a live connection DOES stop reading, and
+	// the sentence is computed from what both operations actually did.
+	//
+	// The renderer prints it and composes nothing: §3.1 makes the
+	// sentence part of the conformance contract rather than wording, and
+	// *"Access ended"* is permitted only once every revoke has been
+	// answered.
 	Caveat string `json:"caveat"`
 }
 
@@ -451,13 +469,16 @@ func ShareRevoke(peerHandle C.int64_t, root *C.char, peer *C.char) (result *C.ch
 		still = []string{}
 	}
 	return marshalReply(shareRevokeReplyDTO{
-		OK:            true,
-		Root:          out.Root,
-		PeerID:        out.PeerID,
-		PolicyRemoved: out.PolicyRemoved,
-		OfferRemoved:  out.OfferRemoved,
-		StillOffered:  still,
-		Caveat:        out.Caveat,
+		OK:             true,
+		Root:           out.Root,
+		PeerID:         out.PeerID,
+		PolicyRemoved:  out.PolicyRemoved,
+		OfferRemoved:   out.OfferRemoved,
+		StillOffered:   still,
+		Revoked:        out.Revoked,
+		RevokesRefused: out.RevokesRefused,
+		RevokeProblem:  out.RevokeProblem,
+		Caveat:         out.Caveat,
 	}, "share revoke")
 }
 

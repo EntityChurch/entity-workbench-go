@@ -387,7 +387,7 @@ public class SharePanelTests
           "policyRemoved": true,
           "offerRemoved": false,
           "stillOffered": ["12D3KooWAnotherPeerIdentifier"],
-          "caveat": "the grant is removed from the policy table, so the NEXT handshake will not carry it"
+          "caveat": "Access ended."
         }
         """;
 
@@ -397,7 +397,11 @@ public class SharePanelTests
         Assert.False(v.OfferRemoved);
         // "withdrawn from A, still shared with B" — not "now private".
         Assert.Equal(new[] { "12D3KooWAnotherPeerIdentifier" }, v.StillOffered!);
-        Assert.StartsWith("the grant is removed", v.Caveat);
+        // The sentence the host computed, carried verbatim. The fixture
+        // used to supply "the grant is removed ... the NEXT handshake will
+        // not carry it", which was the host's constant before `unshare`
+        // revoked; a fixture that keeps a removed sentence teaches it.
+        Assert.Equal("Access ended.", v.Caveat);
     }
 
     [Fact]

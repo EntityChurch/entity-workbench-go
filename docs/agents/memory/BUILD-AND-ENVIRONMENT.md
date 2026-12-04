@@ -77,6 +77,25 @@ Toolchain pins, the sibling-checkout requirement, what each entry-point target d
   depended on which target you happened to type and nothing recorded which. The app now prints
   `external diagnostics: minidump=… perfmap=…` at startup and writes it to the crash trail; **if
   that line says OFF, relaunch armed before analysing anything.**
+- **⛔ `make gui-build` FAILS AT THE BRIDGE STEP WITH `no required module provides package …` AND
+  THE CAUSE IS THE PODMAN CACHE MOUNTS, NOT THIS TREE** (2026-11-23, **open**). The bridge's
+  `go build` reports a dozen of core-go's own imports as unprovided, **attempts no download**, and
+  points at `cd /src/entity-workbench-go/entitysdk; go get …`.
+  ⭐ **Ruled out, each by measurement:** the sources and the module graph (the same build succeeds
+  under Go **1.25** and **1.26** over a bind mount, and in a container with the **identical two
+  `COPY` lines**); the Go version — note **fedora:43's `golang` has floated to 1.26.11** while this
+  repo pins 1.25.1, and 1.26 builds the bridge fine; `.containerignore` (two patterns, matches the
+  committed copy); a corrupt module cache (moved aside, rebuilt, identical failure, and the fresh
+  cache then held 450 MB of real downloads).
+  ✅ **The four-line repro, which isolates the variable:** `FROM fedora:43` + the two `COPY`s +
+  `WORKDIR .../avalonia/bridge` + `CGO_ENABLED=1 go build -buildmode=c-shared` → **passes**. Add
+  `--mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build` to
+  that same `RUN` → **fails**, with the mount writable and `GOMODCACHE` correct.
+  ⚠ **It blocks `make gui-test` too** (`--target tester` shares the builder), so C# edits compile
+  nowhere while this stands. Next: an `id=` or `sharing=locked` on the mounts, dropping the
+  mod-cache mount alone, and checking whether podman/buildah moved on this host — there is a
+  `/var/tmp/buildah-cache-1000/*.corrupt-20261116` beside the live cache, so it has had opinions
+  before.
 - **Run logs live in `avalonia/run-logs/`, NOT in `dist-native/`** (AP54). `extract` does
   `rm -rf dist-native`, and every build target runs `extract`, so a log written there is deleted
   by the next build — which is what happened to the 2026-09-01 crash's stderr, and it had

@@ -105,6 +105,24 @@ var dispatchInventory = map[string]hashCarriage{
 	"rc.revisionURI:fetch-diff": hcReadable,
 	"rc.revisionURI:pull":       hcLocalOnly,
 
+	// --- the capability operations --------------------------------------
+	//
+	// `revoke`'s params DO name a hash — the token — and the answer is
+	// local-by-construction rather than a refusal: the client passes the
+	// bare handler URI `"system/capability"`, which the executor routes
+	// locally, and there is **no peer parameter to make it remote**. So
+	// there is nothing to refuse, which is a stronger claim than
+	// `PullOp`'s refusal-by-name.
+	//
+	// ⚠ **A remote revoke is a real spec case we do not implement**: V7
+	// §6.2 contemplates a delegator revoking at the root peer, where it
+	// succeeds only if that peer's grant to it covers `revoke` on
+	// `system/capability/revocations/{hex(target)}`. If this client ever
+	// gains a peer parameter, this row becomes `hcReadable` and the grant
+	// has to be written — the marker's path is the resource, and the
+	// target travels in params where dispatch cannot see it.
+	"system/capability:revoke": hcLocalOnly,
+
 	// --- the rest, by extension ----------------------------------------
 	"cc.clockURI:now":                      hcNoHash,
 	"cc.clockURI:compare":                  hcNoHash,

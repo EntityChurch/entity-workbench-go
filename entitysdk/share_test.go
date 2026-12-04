@@ -1,11 +1,14 @@
 package entitysdk
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
@@ -80,17 +83,26 @@ func TestShare4_PeersPopulatedIsRefused(t *testing.T) {
 // TestShare6_WithdrawalClaimsBothHalves is conformance vector
 // **SHARE-6** (§8) — both halves of withdrawal.
 //
-// §3.1: a complete withdrawal is the policy write PLUS a revoke of the
-// delivered capability, and the two mint paths differ. A
-// `capability:request`-minted token is NOT recallable at all — it is
-// returned inline with no tree write, so the granter never holds its
-// hash and `revoke`, keyed by hash, cannot name it.
+// §3.1: a complete withdrawal is the policy write PLUS a `revoke` of
+// every root issued to the member carrying a grant the write removed.
+// *"Access ended"* is permitted **only once every revoke in step 2 has
+// been answered**; until then, or if any was refused, or if the issuance
+// records could not be read, a host MAY say only *"no new access"* and
+// MUST NOT present the withdrawal as complete.
 //
-// **A conformant implementation MUST NOT present withdrawal as ending
-// existing access on the `request` path.** This pins the sentences, not
-// the mechanism, because the wrong sentence IS the conformance failure:
-// a user told "access ended" when it has not is misinformed by the
-// product, not by the protocol.
+// This pins the sentences, not the mechanism, because the wrong sentence
+// IS the conformance failure: a person told "access ended" when it has
+// not is misinformed by the product, not by the protocol.
+//
+// ⛔ **Two cases here pinned a road the ruling removed, and are now the
+// control that it stays removed.** They asserted that a
+// `capability:request`-minted token is unrecallable and that the right
+// sentence for it is *"access already granted cannot be withdrawn"*.
+// Core -K §5.1 records every root a peer signs before it leaves the peer,
+// so every root can be named and both mint paths revoke identically —
+// the unrecallable case does not exist, and a host still printing that
+// sentence is telling a person their access cannot be ended while the
+// lever to end it sits in the kernel.
 //
 // Tier: contract pin (cross-impl conformance vector).
 func TestShare6_WithdrawalClaimsBothHalves(t *testing.T) {
@@ -106,28 +118,47 @@ func TestShare6_WithdrawalClaimsBothHalves(t *testing.T) {
 			want:   "Nothing was withdrawn.",
 		},
 		{
-			name:   "policy written only — no new access, but existing stands",
-			notice: ShareWithdrawalNotice{PolicyWritten: true},
-			want:   "No new access.",
-			reject: []string{"ended"},
+			name:   "policy written, a carrying root not yet revoked",
+			notice: ShareWithdrawalNotice{PolicyWritten: true, RootsCarryingWithdrawn: 1},
+			want:   "No new access. Access already granted may not have ended yet.",
+			reject: []string{"Access ended."},
 		},
 		{
-			name: "both halves on the recallable path",
+			name: "both operations, every revoke answered",
 			notice: ShareWithdrawalNotice{
-				PolicyWritten:              true,
-				DeliveredCapabilityRevoked: true,
+				PolicyWritten:          true,
+				RootsCarryingWithdrawn: 2,
+				RootsRevoked:           2,
 			},
 			want: "Access ended.",
 		},
 		{
-			// The MUST NOT case, and the whole point of the vector.
-			name: "request-minted tokens outstanding — MUST NOT claim access ended",
+			name:   "policy written and no root carried a withdrawn grant",
+			notice: ShareWithdrawalNotice{PolicyWritten: true},
+			want:   "Access ended.",
+		},
+		{
+			// One refusal is enough: the token it names is still live.
+			name: "one revoke refused — MUST NOT claim access ended",
 			notice: ShareWithdrawalNotice{
-				PolicyWritten:              true,
-				DeliveredCapabilityRevoked: true,
-				RequestMintedOutstanding:   true,
+				PolicyWritten:          true,
+				RootsCarryingWithdrawn: 2,
+				RootsRevoked:           1,
+				RevokesRefused:         1,
 			},
-			want:   "No new access. Access already granted cannot be withdrawn and remains until it expires.",
+			want:   "No new access. Access already granted may not have ended yet.",
+			reject: []string{"Access ended."},
+		},
+		{
+			// ⭐ The case the flag exists for: zero candidates because
+			// we could not SEE the records. A failure is never an
+			// absence, and here the absence reads as success.
+			name: "records unreadable — zero candidates is not zero tokens",
+			notice: ShareWithdrawalNotice{
+				PolicyWritten:     true,
+				RecordsUnreadable: true,
+			},
+			want:   "No new access. Access already granted may not have ended yet.",
 			reject: []string{"Access ended."},
 		},
 	}
@@ -246,5 +277,116 @@ func TestShareRecord_GroupMembershipIsASnapshot(t *testing.T) {
 	if !grouped.HasGroupDerivedMembers() {
 		t.Error("§3.2: an audience with a group-derived member must report it so the UI can surface " +
 			"the join-side gap — a later joiner receives nothing until the share is re-authored")
+	}
+}
+
+// TestShareGrants_TheDefaultOperationsAreMatchable is the arm for the
+// defect that made this helper authorize nothing.
+//
+// ⛔ **The default was `{"tree:get", "content:get"}` in the OPERATIONS
+// dimension.** `handlers` and `operations` are separate grant dimensions
+// (ENTITY-CORE-PROTOCOL §3.6, which APP-CONVENTION-SHARE §1.1's table
+// points at), and the operations matcher compares for equality unless the
+// pattern ends `/*` — so a `handler:op` pair equals no operation that
+// exists and the grant admitted nothing at all.
+//
+// ⭐ **It is checked against the KERNEL's matcher, not against a string**,
+// because the defect was precisely a belief about what the kernel does
+// with that string. An arm asserting `operations == ["get"]` would pass
+// for `["tree:get"]` tomorrow if someone "restored" it.
+//
+// Tier: unit, against the kernel's own scope matcher.
+func TestShareGrants_TheDefaultOperationsAreMatchable(t *testing.T) {
+	grants, err := ShareGrants(PrefixTarget("albums/summer/"), nil)
+	if err != nil {
+		t.Fatalf("ShareGrants: %v", err)
+	}
+	if len(grants) != 1 {
+		t.Fatalf("expected one grant entry, got %d", len(grants))
+	}
+	g := grants[0]
+
+	// Driven through the KERNEL's own four-dimensional check, with one
+	// peer-id for local and granter so PR-8 canonicalization lines the
+	// bare pattern up with the bare path. The operation is the only
+	// thing that varies between the two calls, so the difference
+	// isolates the operations dimension whatever the others do.
+	const peerID = crypto.PeerID("2KTestPeerIdentifierForScopeChecks")
+	cap := types.CapabilityTokenData{Grants: grants}
+	const path = "albums/summer/photo.jpg"
+
+	if !capability.CheckPathPermission("get", path, cap, "system/tree", peerID, peerID) {
+		t.Errorf("⛔ the default share grant does not admit `get` on %s: operations=%v resources=%v.\n"+
+			"  A `handler:op` pair in the operations dimension authorizes NOTHING — it does not\n"+
+			"  scope the handler, and this is checked through the kernel's own matcher because\n"+
+			"  the defect was a belief about what the kernel does with that string.",
+			path, g.Operations.Include, g.Resources.Include)
+	}
+	// And it must not quietly admit a write.
+	if capability.CheckPathPermission("write", path, cap, "system/tree", peerID, peerID) {
+		t.Errorf("the default share grant admits `write`; §1 makes handing out write an explicit "+
+			"act by the caller: operations=%v", g.Operations.Include)
+	}
+
+	// A caller passing the old pair form is refused rather than silently
+	// handed a dead grant.
+	if _, err := ShareGrants(PrefixTarget("albums/summer/"), []string{"tree:get"}); err == nil {
+		t.Error("a `handler:op` pair was accepted as an operation; it produces a grant that " +
+			"admits nothing and reads like a scoping")
+	}
+}
+
+// TestShareGrants_ABlobShareNamesTheBlobAndNotTheTree pins the resource
+// narrowing, and the reason the old wildcard was defended.
+//
+// ⛔ The old code set `resource = "*"` for `system/tree` **and**
+// `system/content`, with the comment *"the resource dimension cannot name
+// a hash"*. `EXTENSION-CONTENT` §6.4.2 binds every ingested hash at
+// `{namespace}/{hex(H)}`, which is a path like any other — so the
+// sentence was false and the wildcard it justified handed out the whole
+// tree from a gesture meaning *share this one blob*.
+func TestShareGrants_ABlobShareNamesTheBlobAndNotTheTree(t *testing.T) {
+	raw := make([]byte, 33)
+	raw[1] = 0x5A
+	h, err := hash.FromBytes(raw)
+	if err != nil {
+		t.Fatalf("construct a blob hash: %v", err)
+	}
+
+	grants, err := ShareGrants(BlobTarget(h), nil)
+	if err != nil {
+		t.Fatalf("ShareGrants(blob): %v", err)
+	}
+	g := grants[0]
+
+	for _, r := range g.Resources.Include {
+		if r == "*" {
+			t.Fatalf("⛔ a blob share still grants `*`: resources=%v — that is the whole tree and "+
+				"every bound hash on this peer", g.Resources.Include)
+		}
+	}
+	want := DefaultContentNamespace + "/" + hex.EncodeToString(h.Bytes())
+	if len(g.Resources.Include) != 1 || g.Resources.Include[0] != want {
+		t.Errorf("blob share resource = %v, want exactly [%s] — §6.4.2's binding IS the resource",
+			g.Resources.Include, want)
+	}
+	for _, hd := range g.Handlers.Include {
+		if hd == "system/tree" {
+			t.Errorf("a blob share grants `system/tree`: handlers=%v. Sharing bytes the holder "+
+				"already names gives no reason to enumerate anything", g.Handlers.Include)
+		}
+	}
+
+	// A blob held in another namespace: the grant must follow it, because
+	// a grant naming the wrong namespace authorizes nothing and the
+	// per-leaf check reports that as `not held`, never as a refusal.
+	other, err := ShareGrantsInNamespace(BlobTarget(h), nil, "app/workbench/files/content/f1")
+	if err != nil {
+		t.Fatalf("ShareGrantsInNamespace: %v", err)
+	}
+	wantOther := "app/workbench/files/content/f1/" + hex.EncodeToString(h.Bytes())
+	if other[0].Resources.Include[0] != wantOther {
+		t.Errorf("namespaced blob share resource = %v, want [%s]",
+			other[0].Resources.Include, wantOther)
 	}
 }

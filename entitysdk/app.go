@@ -15,6 +15,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/tree"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/attestation"
+	extcapability "go.entitychurch.org/entity-core-go/ext/capability"
 	"go.entitychurch.org/entity-core-go/ext/clock"
 	"go.entitychurch.org/entity-core-go/ext/compute"
 	"go.entitychurch.org/entity-core-go/ext/content"
@@ -250,6 +251,12 @@ type builtOptions struct {
 	subEvents chan store.TreeChangeEvent
 	subCancel context.CancelFunc
 	subCtx    context.Context
+
+	// capabilityHandler is non-nil when the capability extension is
+	// enabled. SetupAuthority must run after peer.New() so request and
+	// delegate can sign what they mint; revoke needs only the handler
+	// to be ready.
+	capabilityHandler *extcapability.Handler
 
 	// roleHandler is non-nil when the role extension is enabled.
 	// SetupStore + SetupAuthority must be called after peer.New() so
@@ -554,6 +561,28 @@ func buildPeerOptions(cfg PeerConfig) (*builtOptions, error) {
 		opts = append(opts,
 			peer.WithHandler("system/content", content.NewHandler()),
 		)
+	}
+	// V7 §6.2's capability operations. ⛔ **Unwired until 2026-11-23**, so
+	// `revoke` — the only road to a revocation marker, and step 2 of
+	// APP-CONVENTION-SHARE §3.1's two-operation MUST — answered 404 on
+	// every peer this SDK built. See [CapabilityConfig] for why that was
+	// invisible: the connect-time grant filter drops entries naming an
+	// unregistered handler, so no grant ever referenced it and nothing
+	// failed loudly.
+	if cfg.Extensions.Capability == nil || !cfg.Extensions.Capability.Disabled {
+		capH := extcapability.NewHandler()
+		if cfg.DebugLog != nil {
+			// This sink takes a printf-shaped func rather than a Logger.
+			// It reports v7.65 §3.6 rule-3 lazy-canonicalization mints —
+			// a Base58 `peer_pattern` minted while the peer's public key
+			// is still unknown — which is exactly the event that makes a
+			// policy entry match later than a reader expects.
+			capH.SetDebugLog(cfg.DebugLog.Printf)
+		}
+		opts = append(opts,
+			peer.WithHandler("system/capability", capH),
+		)
+		built.capabilityHandler = capH
 	}
 	// EXTENSION-REGISTRY name-resolution substrate (GUIDE-RESOLUTION §4,
 	// the `name → peer_id` rung). Opt-in (default OFF) at the SDK tier:
@@ -896,6 +925,14 @@ func assembleAppPeer(bo *builtOptions) (*AppPeer, error) {
 	// peer. Mirrors entity-peer/main.go:237.
 	if bo.handlersHandler != nil {
 		bo.handlersHandler.SetupAuthority(p.Keypair(), p.Identity())
+	}
+
+	// The capability handler signs the tokens request/delegate mint, and
+	// refuses every operation with 503 service_unavailable until this
+	// runs — revoke included, which is why it is not conditional on
+	// anything the caller asked for.
+	if bo.capabilityHandler != nil {
+		bo.capabilityHandler.SetupAuthority(p.Keypair(), p.Identity())
 	}
 
 	// History recorder needs the peer-id, identity hash, and

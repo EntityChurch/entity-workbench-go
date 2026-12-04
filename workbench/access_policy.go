@@ -369,25 +369,76 @@ func SaveAccessPolicy(st *Store, peerID string, grants []types.GrantEntry, notes
 	return nil
 }
 
-// LoadAccessPolicy reads one peer's policy.
+// LoadAccessPolicy reads one peer's policy, for a caller that only needs
+// to know what is authorized.
+//
+// ⚠ **`false` here means "nothing usable", and it does NOT mean the entry
+// is absent** — a bound entry of the wrong type, or one that will not
+// decode, answers `false` too. That is tolerable for a reader that
+// displays or unions grants and intolerable for one that is about to
+// WRITE the entry, because `configure` overwrites: a write over grants we
+// cannot see removes them without revoking them (APP-CONVENTION-SHARE
+// §3.1 Am. 2, MUST NOT). **Any caller on the withdrawal path uses
+// [ReadAccessPolicy] instead**, which separates the three answers.
 func LoadAccessPolicy(st *Store, peerID string) (AccessPolicy, bool) {
-	if st == nil || peerID == "" {
+	pol, present, err := ReadAccessPolicy(st, peerID)
+	if err != nil || !present {
 		return AccessPolicy{}, false
 	}
-	ent, ok := st.Get(AccessPolicyPrefix + peerID)
-	if !ok || ent.Type != types.TypeCapPolicyEntry {
-		return AccessPolicy{}, false
+	return pol, true
+}
+
+// ReadAccessPolicy reads one peer's policy as three distinguishable
+// answers: present and readable, absent, or **unreadable**.
+//
+// ⛔ **The third answer is the point, and a `(T, bool)` cannot carry it**
+// — D29, the same rule `Store.Remove` carries its error for. The two
+// callers that need it need it for opposite reasons:
+//
+//   - a **withdrawal** MUST NOT write an entry it could not read
+//     (Amendment 2). `configure` replaces, so writing over an unreadable
+//     entry silently removes grants without revoking them, and the member
+//     keeps every token minted from them. *Could not read* and *nothing
+//     there* lead to opposite correct actions and one of them is a leak;
+//   - an **authorization surface** showing a peer's access must say
+//     "unreadable" rather than "none" (AP33), since an entry nobody can
+//     read is exactly the row an operator needs told about.
+func ReadAccessPolicy(st *Store, peerID string) (AccessPolicy, bool, error) {
+	if st == nil {
+		return AccessPolicy{}, false, fmt.Errorf("no store")
+	}
+	if peerID == "" {
+		return AccessPolicy{}, false, fmt.Errorf("access policy read needs a peer id")
+	}
+	path := AccessPolicyPrefix + peerID
+	// Has consults the location index and Get resolves content, so the
+	// pair separates "nothing is bound here" from "something is bound
+	// here and the content did not come back".
+	bound := st.Has(path)
+	ent, ok := st.Get(path)
+	if !ok {
+		if bound {
+			return AccessPolicy{}, true, fmt.Errorf(
+				"policy entry for %s is bound at %s and did not resolve", peerID, path)
+		}
+		return AccessPolicy{}, false, nil
+	}
+	if ent.Type != types.TypeCapPolicyEntry {
+		return AccessPolicy{}, true, fmt.Errorf(
+			"policy entry for %s has unexpected type %q (want %s)",
+			peerID, ent.Type, types.TypeCapPolicyEntry)
 	}
 	var d types.CapabilityPolicyEntryData
 	if err := ecf.Decode(ent.Data, &d); err != nil {
-		return AccessPolicy{}, false
+		return AccessPolicy{}, true, fmt.Errorf(
+			"policy entry for %s did not decode: %w", peerID, err)
 	}
 	return AccessPolicy{
 		PeerID:  peerID,
 		Grants:  d.Grants,
 		Notes:   d.Notes,
 		Summary: SummarizeGrants(d.Grants),
-	}, true
+	}, true, nil
 }
 
 // RemoveAccessPolicy drops one peer's policy. Reports whether something

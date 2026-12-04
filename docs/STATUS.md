@@ -1,8 +1,15 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-22 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-23 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §78 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> **STARTING WORK? Read §79 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> if nothing else:** a host can fail a **MUST** by being unable to **dispatch**, and every surface
+> above it reports the step it *can* do. `unshare` wrote the policy entry, reported success, and
+> printed a perfectly true caveat explaining why existing access continued — while the operation
+> that would have ended it answered **404, because the handler was never registered.** `unshare`
+> ends access now; **the sequenced backlog is `docs/status/HANDOFF-2026-11-23-a-…` §7.** Then §78.
+>
+> **§78.** ⛔ **Its sentence is the one to read even
 > if nothing else:** content this host holds and has not **bound** at `{namespace}/{hex(H)}` is
 > unservable to anybody, itself included — and the answer is **not** *bind everything*: a mounted
 > file's bytes MUST NOT be bound, a published root's closure MUST be, and a mirror's carried bodies
@@ -347,7 +354,62 @@ _Updated: 2026-11-22 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
 
-## §78 NEW (2026-11-22) — a binding is what makes bytes readable, 73 reds were one sentence, and the three roads want three DIFFERENT answers
+## §79 NEW (2026-11-23) — `unshare` ends access now, and what blocked it for three sessions was a handler nobody registered
+
+**Sequenced backlog: `docs/status/HANDOFF-2026-11-23-a-…` §7.**
+
+> **The sentence:** a host can fail a **MUST** by being unable to **dispatch**, not by deciding
+> wrongly — and a well-worded caveat about the step it cannot take is the most durable possible
+> cover for the step it should.
+
+**Stopping a share is two operations** (`APP-CONVENTION-SHARE` §3.1): the policy write **plus** a
+`revoke` of every root issued to that member carrying any grant the write removed. This tree did
+the first and printed a caveat about the second — *"the next handshake will not carry it; a
+connection that already holds it keeps it until it is re-established."* Every clause true, and
+**a bound nobody holds**: a token with no `expires_at` is never forced to end, so *until it is
+re-established* means *until the member chooses*.
+
+⛔ **The reason it was never built is that `system/capability` had never been registered** —
+`request`, `delegate`, `revoke` and `configure` all answered `404 no handler for path` on every
+peer this project has ever built. ⭐ **Three correct mechanisms hid it:** the connect-time grant
+filter **drops** entries naming an unregistered handler, so no grant ever referenced it; the half
+of the capability surface used daily is a **tree write** and needs no handler; and the one
+operation that needed it belonged to the feature not yet built, so **the gap and the gap's gate
+arrive together.** ⇒ **An unregistered handler is indistinguishable from a working one until
+something dispatches to it.**
+
+**What `unshare` does now:** read the member's entry → record the removed set durably → write the
+policy → revoke. The order is the spec's, and each step is where it is because `configure`
+**overwrites**: a removed set computed after the write, or from our own records rather than the
+tree, revokes nothing and **fails open**.
+
+**Measured, three conformance vectors, each falsified before it passed:** **SHARE-6** in its
+no-reconnect form — same session, same token, refused **403 `capability_revoked`**; **SHARE-11** —
+a root is revoked whole, the kept folder returns on reconnect and the withdrawn one does not;
+**SHARE-12** — a grant we hold no record of writing is still revoked. ⭐ SHARE-6's **first run is
+the falsification**: with `revoke` 404ing, the guest kept reading and the arm said so, which is how
+the unregistered handler was found at all.
+
+**The tree, `make test-each`, over `entity-core-go` `38a59717`:** nine suites PASS, two FAIL —
+`shellcmd`'s standing mirror-chain red (blocked at core-go by their own statement) plus a traced
+shutdown-drain race where `Close()` cancels instead of draining, and one `entitysdk` gate row that
+is now written. ⛔ **`make gui-build` does not build**, and it is the build rather than the code: the
+same compile succeeds under two Go versions and with the identical sources, and fails the moment
+podman's cache mounts are on the step. Narrowed to a four-line repro, cause open. **Also not run:
+`crossimpl-go`, `consume-live`.**
+
+⚠ **The watermark lesson, third instance — and the first where fetching was not the fault.** Two
+counterpart watermarks said *"nothing dated 11-22"*; there were four and three files. Yesterday's
+scans were fetched and simply **early**. ⇒ **re-enumerate the watermark's own day, every time.**
+
+**Ratchet:** **AP133** (an unregistered handler is indistinguishable from a working one), **AP134**
+(an honest caveat about a mechanism is cover for a missing one), a fourth instance of **D29** — and
+the first applied *before* the bug rather than after it — plus review question 3's new clause and a
+structural gate, `entitysdk/wired_handlers_test.go`.
+
+---
+
+## §78 (2026-11-22) — a binding is what makes bytes readable, 73 reds were one sentence, and the three roads want three DIFFERENT answers
 
 **Sequenced backlog: `docs/status/HANDOFF-2026-11-22-a-…` §6.** The tree went from **73 failures
 across three suites to 1**.

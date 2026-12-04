@@ -8,6 +8,64 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
 
 ---
 
+- **⛔ `system/capability` WAS NEVER REGISTERED BY THIS SDK, SO `revoke` ANSWERED 404 ON EVERY
+  PEER WE HAVE EVER BUILT** — including every shipped binary, from the SDK's first commit until
+  2026-11-23 (`717c3b1`). `[source]` `entitysdk/app.go` (the wiring, now there),
+  `entitysdk/config.go::CapabilityConfig`. The four operations — `request`, `delegate`, `revoke`,
+  `configure` — all returned **`404 no handler for path: system/capability`**.
+  ⚠ **Three correct mechanisms hid it, and knowing them is the transferable part:** (1) the
+  connect-time grant filter **drops** a policy entry naming a handler the peer does not register,
+  so no grant of ours ever named it and nothing was ever refused for the want of it; (2) the half
+  of the capability surface we use daily needs **no handler** — we write
+  `system/capability/policy/{peer}` as a tree write (`workbench.SaveAccessPolicy`), so the policy
+  road never goes near it; (3) the one operation that needed it belonged to the feature not yet
+  built, so the gap and the gap's gate arrive together. ⇒ **An unregistered handler is
+  indistinguishable from a working one until something dispatches to it.**
+  ✅ **Gate:** `entitysdk/wired_handlers_test.go` — the registry against a **hand-written** list of
+  what a default peer promises (a list derived from the registry would pass for an empty registry),
+  plus a dispatch arm asserting only that the answer is **not** `no handler for path`. A 400 or 503
+  is a pass: those are the handler deciding. AP133.
+
+- **THE REVOKE ROAD, END TO END, AND THE THREE THINGS THAT ARE NOT OBVIOUS.** `[source]`
+  `entitysdk/capability_withdrawal.go`, `workbench/withdrawal.go`.
+  A root this peer issued is named from **core -K §5.1's issuance records** at
+  `system/capability/issued/{hex(h)}` (`capability.IssuedRoot`), each binding resolving to the root
+  token, whose `grantee` is an **identity hash** — derive it from a peer-id with
+  `types.ComputePeerIdentityHashFromPeerID`, because the policy table is keyed by peer-id and these
+  are two spellings of one party. Then:
+  1. **The marker IS the revocation** (S-7). The handler also drops the token's storage-path
+     binding and says in its own comment that this revokes nothing on its own — a path is an index,
+     not evidence. ⇒ **There is no Level 0 substitute**; a tree write would bind a marker
+     `IsRevoked` does consult, by a road that is not the operation.
+  2. **The caller's grant must cover `system/capability/revocations/{hex(target)}`.** The target
+     travels in **params**, where dispatch's resource dimension cannot see it, so the handler
+     re-checks it itself — a grant scoped elsewhere revokes nothing and is refused 403.
+  3. **Dropping an issuance record is NOT revocation** (-K §3.2). The root is then refused for want
+     of evidence, and nothing records that anybody meant it to end.
+  ⚠ **A fresh peer already holds ~9 issuance records** (configured authority it mints at
+  construction), so any selection must filter by grantee or it will revoke the peer's own.
+
+- **SELECTING WHICH TOKENS A WITHDRAWAL ENDS: OVERLAP, NOT EQUALITY, AND THE ERROR DIRECTION IS
+  THE ARGUMENT.** `[source]` `workbench.GrantCarriesAnyOf`. A token's grant need not be byte-equal
+  to the policy entry's — it may be an **attenuation**, and under §PR-8 one authority has more than
+  one written form — so equality answers *no* for a token that plainly carries the withdrawn
+  access, and **a wrong no leaves a live token behind.** Use the kernel's own
+  `capability.PatternsOverlap`, whose error direction is specified: it *"may answer true more often
+  than §5.2, never false."* A wrong **true** over-revokes, and a root is revoked whole anyway (the
+  member recovers kept grants through `renew`/`request`), so **when the predicate is unsure it says
+  yes.** An empty `include` means *everything*; `exclude` is deliberately **not** consulted, because
+  an exclude can only narrow and narrowing is the unsafe direction here. `Peers` is not a dimension:
+  it is the network dimension and a share never populates it.
+
+- **A POLICY ENTRY HAS THREE STATES, NOT TWO, AND `configure` IS WHY IT MATTERS.** `[source]`
+  `workbench.ReadAccessPolicy` (use this), `workbench.LoadAccessPolicy` (display callers only).
+  `(AccessPolicy, bool)` collapses *absent*, *wrong type* and **bound-but-unresolvable** into one
+  answer. `configure` **replaces** an entry, so a write over grants we cannot see removes them
+  **without revoking them** and then reports the member's access ended — which is why
+  `APP-CONVENTION-SHARE` §3.1 Am. 2 makes it a **MUST NOT**: an entry that cannot be read gets no
+  step at all, not merely no narrowing step. D29's fourth instance, and the first applied before
+  the bug rather than after it.
+
 - **⛔ THE GRANT FOR A REVISION OPERATION IS NOT A REVISION GRANT — IT IS A `system/tree` `get`,
   AND THE REFUSAL NEVER SAYS SO.** `[source]` `../entity-core-go/ext/revision/admit.go`:
   `historyReadable` → `principalMayGet` → `CheckPathPermission("get", path, …, "system/tree", …)`.

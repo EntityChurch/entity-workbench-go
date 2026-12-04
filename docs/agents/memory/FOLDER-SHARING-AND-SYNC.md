@@ -163,10 +163,52 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
   syncs. **The offer is a LABEL, not an authority** — `APP-CONVENTION-SHARE` §2.2 forbids
   inferring authorization from it, so seeing an offer and still getting a 403 is the two things
   being correctly separate. **The authorization is the policy table and not `AuthorShare`'s
-  minted token**, because `ShareWithdrawalNotice` states a `request`-minted token is *not
-  recallable* — building `unshare` on it would make the verb unable to do what it is named after.
+  minted token**, and the REASON changed on 2026-11-23: it used to be that
+  `ShareWithdrawalNotice` stated a `request`-minted token was *not recallable*. **That premise is
+  gone** — core -K §5.1 records every root before it leaves the peer, so every token we issue can
+  be named and revoked, and the notice's flag for it is deleted. The policy table is still the
+  authorization because **policy is the authority and a token is one instance of it** (§3.1): the
+  entry is what `renew` and `request` mint from, and a revoke that ran before the write can be
+  undone by a renew minting from the old policy. ⇒ **`unshare` now does BOTH**, in that order —
+  see the complete-withdrawal entry below.
   **`access` marks the peer's own kernel-seeded `*:*` row**: unlabelled it reads as a wildcard
   grant to a stranger, and hidden it would conceal a real grant.
+- **⛔ `unshare` PERFORMS A TWO-OPERATION MUST, AND FOR MONTHS IT PERFORMED ONE OF THEM AND
+  PRINTED A CAVEAT ABOUT THE OTHER.** `[source]` `shellcmd/share_op.go::Unshare`,
+  `shellcmd.WithdrawDeclaredPolicy`, `workbench/withdrawal.go`, `entitysdk/capability_withdrawal.go`.
+  `APP-CONVENTION-SHARE` §3.1 (stopping-a-share, DRAFT 1 + Am. 1, 2): the policy write **plus** a
+  `revoke` of every root issued to that member carrying any grant the write removed. The order, and
+  why each step is where it is:
+  1. **Read the member's entry.** The removed set is *the entry as read immediately before the
+     write, less what the write leaves* (Am. 1) — `configure` **overwrites**, so after the write
+     that set is unrecoverable from the tree, and a host computing it from its own earlier records
+     misses every grant another author put there and **fails open**.
+  2. **Record it durably, BEFORE the write** (Am. 1, a MUST) — `app/workbench/withdrawals/{peer}`.
+     ⭐ After step 3 the policy entry is already gone, **so this record is the only thing in the
+     tree that says a member holds tokens meant to end** — which is exactly what makes an
+     interrupted withdrawal look finished. `workbench.ListIncompleteWithdrawals` is the resume
+     surface.
+  3. **The policy write.** First by rule: a revoke before it can be undone by a `renew`.
+  4. **The revoke**, selected by the grants a token CARRIES — never by re-deriving what a handshake
+     would deliver now, which would make us a second authority beside the kernel's.
+  ⚠ **An entry that cannot be READ gets no step at all** (Am. 2) — see the three-states entry in
+  `CAPABILITIES-AND-GRANTS.md`. And **emptying is a step like any other**: withdrawing the last
+  share is a write of the empty set, and planning from the write alone gives it no step, after
+  which the entry stands and the withdrawal never reports done.
+  ⚠ **The sentence is conformance surface, not wording.** *"Access ended."* is permitted only once
+  every revoke has been **answered**; one refusal, or an unreadable issuance record, forbids it.
+  `entitysdk.ShareWithdrawalNotice.UserFacingClaim()` composes it and **every renderer prints it
+  verbatim** — the shell, the console and the Avalonia panel all already did, which is the single
+  reason the correction reached all three surfaces in one commit.
+  ✅ **Measured:** `shellboot/unshare_revokes_e2e_test.go` — SHARE-6 in its **no-reconnect** form
+  (same pooled session, same token, refused `403 capability_revoked`), SHARE-11 (revoked whole, the
+  kept grant back on reconnect, the withdrawn one still refused across it), SHARE-12 (a grant we
+  hold no record of writing is still revoked, and it is the ONLY thing selecting that root).
+  Planner arms in `workbench/withdrawal_test.go`.
+  ⛔ **What it was blocked on was not a decision:** `ext/capability` was never wired, so `revoke`
+  404'd. Three sessions of a tracker row read *"not started, not blocked"* and both halves were
+  true. AP133, AP134.
+
 - **A FOLDER IS ONE OBJECT ACROSS TWO PEERS, AND DIRECTION IS A PROPERTY OF IT** (S6, AP72
   + AP67's second instance). `workbench.FolderID(owner, root)` is the same string on every
   peer that participates — derived from facts both sides already hold, so it cannot be typed

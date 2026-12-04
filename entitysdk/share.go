@@ -25,8 +25,10 @@
 package entitysdk
 
 import (
+	"encoding/hex"
 	"fmt"
 	"sort"
+	"strings"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
@@ -376,13 +378,72 @@ func (d ShareRecordData) HasGroupDerivedMembers() bool {
 //
 // Operations default to read-only; a share that hands out write is an
 // explicit act by the caller.
+//
+// ⛔ **Three defects were fixed here on 2026-11-23 and all three had
+// shipped in the exported API since this function was written.** None had
+// a caller outside tests — `AuthorShare` is the only one, and the product
+// flow authorizes through the policy table — so nothing failed. They are
+// named rather than quietly corrected because each is a different class:
+//
+//  1. **`operations` was defaulted to `{"tree:get", "content:get"}`, in
+//     the OPERATIONS dimension, which matches bare operation names.**
+//     `handlers` and `operations` are separate dimensions (protocol §3.6,
+//     which §1.1's own table points at), and `idScopeMatches` compares
+//     for equality unless the pattern ends `/*` — so
+//     `matchesIDScope("get", {include: ["tree:get"]})` is **false** and
+//     ⭐ **the default share grant authorized nothing at all.** A
+//     `handler:op` pair reads like a scoping and is a typo in a
+//     namespace that has no idea it is being addressed.
+//  2. **A blob target set `resource = "*"`** — for `system/tree` AND
+//     `system/content`, i.e. the whole tree and every bound hash, from a
+//     gesture that means *share this one blob*.
+//  3. **Its stated reason was false**, and that is the durable part: *"the
+//     resource dimension cannot name a hash"*. `EXTENSION-CONTENT` §6.4.2
+//     binds every ingested hash at `{namespace}/{hex(H)}`, **which is a
+//     path a resource pattern names like any other** — the same
+//     correction this repo made for `PublicSiteGrants` the day before.
+//     A confident architectural sentence closed the question (AP45), and
+//     the wildcard it justified outlived the fact.
+//
+// ⚠ **A blob bound in a non-default namespace needs
+// [ShareGrantsInNamespace].** The default is `system/content`, which is
+// where a published closure lives; a folder's bytes live elsewhere on
+// purpose, and granting against the wrong namespace authorizes nothing —
+// which a per-leaf check reports as *not held*, never as a refusal.
 func ShareGrants(target ShareTarget, operations []string) ([]types.GrantEntry, error) {
+	return ShareGrantsInNamespace(target, operations, DefaultContentNamespace)
+}
+
+// DefaultContentNamespace is the namespace a published closure is bound
+// in — `EXTENSION-CONTENT` §6.4's default, and the one a blob share
+// assumes unless told otherwise.
+const DefaultContentNamespace = "system/content"
+
+// ShareGrantsInNamespace is [ShareGrants] for a blob held in a namespace
+// other than the default. For a prefix target the namespace is unused.
+func ShareGrantsInNamespace(target ShareTarget, operations []string, namespace string) ([]types.GrantEntry, error) {
 	if err := target.Validate(); err != nil {
 		return nil, err
 	}
 	if len(operations) == 0 {
-		operations = []string{"tree:get", "content:get"}
+		// Read-only, as bare operation names. `get` is what both
+		// handlers call the read; `list` is deliberately NOT included —
+		// enumerating a prefix is a disclosure of its own and a share
+		// that wants it says so.
+		operations = []string{"get"}
 	}
+	for _, op := range operations {
+		if strings.Contains(op, ":") {
+			return nil, NewError(400, "share_operation_is_a_pair", fmt.Sprintf(
+				"share operation %q names a handler and an operation. `operations` is its own "+
+					"grant dimension (ENTITY-CORE-PROTOCOL §3.6) and is matched against bare "+
+					"operation names, so %q equals no operation and the grant authorizes "+
+					"NOTHING — it does not scope the handler. Pass %q and let `handlers` carry "+
+					"the rest.", op, op, op[strings.Index(op, ":")+1:]))
+		}
+	}
+
+	handlers := []string{"system/tree", "system/content"}
 	var resource string
 	switch target.Tag {
 	case ShareTargetPrefix:
@@ -391,13 +452,17 @@ func ShareGrants(target ShareTarget, operations []string) ([]types.GrantEntry, e
 			resource += "*"
 		}
 	case ShareTargetBlob:
-		// A blob share is authorized by content, not by path: the
-		// resource dimension cannot name a hash, so the grant scopes
-		// the content handler and the record's target carries the hash.
-		resource = "*"
+		// §6.4.2's binding IS the resource. One blob, one path, and no
+		// tree grant: a blob share discloses bytes the holder already
+		// names, and gives no reason to enumerate anything.
+		if strings.TrimSpace(namespace) == "" {
+			namespace = DefaultContentNamespace
+		}
+		resource = strings.TrimSuffix(namespace, "/") + "/" + hex.EncodeToString(target.Hash.Bytes())
+		handlers = []string{"system/content"}
 	}
 	return []types.GrantEntry{{
-		Handlers:   types.CapabilityScope{Include: []string{"system/tree", "system/content"}},
+		Handlers:   types.CapabilityScope{Include: handlers},
 		Resources:  types.CapabilityScope{Include: []string{resource}},
 		Operations: types.CapabilityScope{Include: operations},
 		// Peers: INTENTIONALLY OMITTED — see the doc comment. This is
@@ -497,37 +562,76 @@ func (a *AppPeer) AuthorShare(title string, target ShareTarget, audience []Audie
 // value rather than a doc comment is that the wrong sentence here is a
 // conformance failure, not a wording preference.
 //
-// A complete withdrawal is TWO operations: the policy write (which makes
-// every subsequent `request` fail subset-validation with 403
-// scope_exceeds_authority) PLUS a `revoke` of that peer's delivered
-// capability. The two mint paths then behave differently:
+// A complete withdrawal is TWO operations (§3.1, a **MUST**):
 //
-//   - `system/capability:request`-minted — NOT recallable. Returned
-//     inline with no tree write, so the granter never holds the token
-//     hash and `revoke`, which is keyed by hash, cannot name it. Bounded
-//     only by the token's own expires_at.
-//   - the §4.4 authenticate-response capability — recallable, recorded
-//     per-peer at mint time, immediate on revoke.
+//  1. **the policy write** — remove or empty the member's entry, after
+//     which every later `request` fails subset-validation 403
+//     `scope_exceeds_authority` and every later handshake delivers no
+//     grant from it;
+//  2. **the revoke** — `revoke` every root this peer issued to the
+//     member, and has not revoked, carrying any grant the write removed.
 //
-// **A conformant implementation MUST NOT present withdrawal as ending
-// existing access on the `request` path**, and MUST NOT quote a
-// withdrawal latency — nothing in §6.2 bounds a request-minted token's
-// lifetime by the policy entry's ttl_ms (it has parent: null, so §5.6
-// does not reach it), so "bounded by TTL" is a promise the substrate
-// does not keep.
+// ⛔ **This type asserted the second half was impossible on one mint
+// path, and that is no longer true. Corrected 2026-11-23.** It carried a
+// `RequestMintedOutstanding` flag whose premise was that a
+// `system/capability:request`-minted token is returned inline with no
+// tree write, so the granter never holds its hash and `revoke` — keyed by
+// hash — cannot name it. **Core post-0.8.3.33 -K §5.1 removed that
+// premise**: every root a peer signs is recorded at
+// `system/capability/issued/{hex(h)}` before it leaves the peer, so every
+// root can be named, and both mint paths revoke identically. The flag,
+// and the MUST NOT sentence it selected, are gone — keeping them would
+// have been this SDK telling a person their access could not be ended
+// while the lever to end it sat in the kernel we pin.
 //
-// **This is conformance vector SHARE-6** (§8) — both halves.
+// ⚠ **The sentences are the conformance contract, not wording** (§3.1):
+// *"Access ended"* is permitted **only once every revoke in step 2 has
+// been answered**. Until then, or if any was refused or failed, or if the
+// issuance records could not be read, a surface MAY say only *"no new
+// access"* and MUST NOT present the withdrawal as complete. Nothing here
+// quotes a withdrawal latency, and nothing may: no §6.2 clause bounds a
+// token's life by the policy entry's `ttl_ms`.
+//
+// **This is conformance vector SHARE-6** (§8) — both halves — with
+// `SHARE-11` (revoked whole, and the road back) and `SHARE-12` (a grant
+// the sharer holds no record of writing is still revoked).
 type ShareWithdrawalNotice struct {
 	// PolicyWritten reports the first half: the member's policy entry
 	// was removed or emptied, so no NEW token can be requested.
 	PolicyWritten bool
-	// DeliveredCapabilityRevoked reports the second half, and it is only
-	// possible for the §4.4 path.
-	DeliveredCapabilityRevoked bool
-	// RequestMintedOutstanding is true when tokens may exist that were
-	// minted through `capability:request` and therefore cannot be
-	// recalled at all.
-	RequestMintedOutstanding bool
+
+	// RootsCarryingWithdrawn is how many issued roots were found to
+	// carry a grant the write removed — step 2's work list.
+	RootsCarryingWithdrawn int
+
+	// RootsRevoked is how many of them answered a `revoke`. Equal to
+	// RootsCarryingWithdrawn is the only state that permits "Access
+	// ended."
+	RootsRevoked int
+
+	// RevokesRefused is how many were refused or failed. One is enough
+	// to forbid the complete sentence: the token it names is still live.
+	RevokesRefused int
+
+	// RecordsUnreadable marks that the issuance records could not be
+	// listed, or that a row listed and did not resolve.
+	//
+	// ⚠ **Its whole purpose is that zero roots to revoke has two
+	// causes** — nothing was issued, or we could not see what was. A
+	// surface that reads `RootsCarryingWithdrawn == 0` as *"nothing to
+	// revoke"* says "Access ended." on the strength of a failed read,
+	// which is the defect class arch names *a failure is never an
+	// absence*.
+	RecordsUnreadable bool
+}
+
+// Complete reports whether both operations are done and answered — the
+// only state §3.1 permits "Access ended." in.
+func (n ShareWithdrawalNotice) Complete() bool {
+	return n.PolicyWritten &&
+		n.RevokesRefused == 0 &&
+		!n.RecordsUnreadable &&
+		n.RootsRevoked == n.RootsCarryingWithdrawn
 }
 
 // UserFacingClaim returns the strongest sentence §3.1 permits for this
@@ -535,14 +639,14 @@ type ShareWithdrawalNotice struct {
 // compose its own.
 func (n ShareWithdrawalNotice) UserFacingClaim() string {
 	switch {
-	case n.RequestMintedOutstanding:
-		// The MUST NOT case. Access already requested cannot be ended.
-		return "No new access. Access already granted cannot be withdrawn and remains until it expires."
-	case n.PolicyWritten && n.DeliveredCapabilityRevoked:
-		return "Access ended."
-	case n.PolicyWritten:
-		return "No new access."
-	default:
+	case !n.PolicyWritten:
 		return "Nothing was withdrawn."
+	case n.Complete():
+		return "Access ended."
+	default:
+		// The incomplete case says the one thing that is certainly true
+		// and does not imply the rest. It deliberately does NOT name a
+		// latency or a retry window.
+		return "No new access. Access already granted may not have ended yet."
 	}
 }

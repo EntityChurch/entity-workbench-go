@@ -948,8 +948,13 @@ public sealed class SharePanel : UserControl, IPanelPreferredHeight, IDisposable
         if (dto.StillOffered is { Count: > 0 })
             lines.Add($"still shared with {dto.StillOffered.Count} other peer(s)");
         // The caveat is carried as a field precisely so a renderer cannot
-        // paraphrase it away. Withdrawal stops the NEXT handshake; it does
-        // not reach into a live connection that already holds the grant.
+        // paraphrase it away: APP-CONVENTION-SHARE §3.1 makes the sentence
+        // part of the conformance contract, and "Access ended" is
+        // permitted only once every revoke the withdrawal implied has been
+        // answered. It is computed per call and is NOT a constant — the
+        // old fixed text ("stops the NEXT handshake ... does not reach
+        // into a live connection") described a verb that performed the
+        // policy write alone, and `unshare` now revokes too.
         if (!string.IsNullOrEmpty(dto.Caveat)) lines.Add(dto.Caveat);
         SetStatus(string.Join("\n", lines), Brushes.Gainsboro);
         Refresh();

@@ -226,6 +226,12 @@ type ExtensionsConfig struct {
 	// transition log). Default: enabled.
 	History *HistoryConfig
 
+	// Capability toggles the system/capability extension — V7 §6.2
+	// request / delegate / revoke / configure. Default: enabled.
+	// **A peer with this off cannot revoke a token it issued**, so it
+	// cannot complete a withdrawal; see [CapabilityConfig].
+	Capability *CapabilityConfig
+
 	// Revision toggles the system/revision handler plus the
 	// trie-root tracker (EXTENSION-TREE §3.4.1a) and the
 	// auto-versioner (EXTENSION-REVISION §6.1). The three wire
@@ -388,6 +394,36 @@ type HandlersConfig struct{ Disabled bool }
 // recorder needs the peer-id and location-index after peer.New;
 // the SDK threads both automatically.
 type HistoryConfig struct{ Disabled bool }
+
+// CapabilityConfig toggles the `system/capability` extension — V7 §6.2's
+// `request` / `delegate` / `revoke` / `configure`. Zero value = enabled.
+//
+// ⛔ **Nothing in this SDK wired this handler until 2026-11-23, so every
+// peer it built answered `404 no handler for path: system/capability` to
+// all four operations.** The one that mattered is `revoke`: it writes the
+// revocation marker, the marker IS the revocation (S-7), and there is no
+// Level 0 substitute for it — a direct tree write would bind a marker the
+// kernel's own `IsRevoked` does consult, but by a road that is not the
+// operation, in a tree we would then be the second authority over.
+//
+// ⇒ **A peer with this disabled cannot perform a complete withdrawal**
+// (`APP-CONVENTION-SHARE` §3.1, a MUST), because step 2 has nowhere to
+// dispatch. That is why it is default-on rather than opt-in, and why the
+// gap mattered more than its age suggests: a withdrawal still reported
+// step 1 happily, so *"stop sharing"* returned success while the member's
+// token kept reading.
+//
+// core-go's own reference peer has wired it since the arch ruling on
+// advertised-but-unregistered handlers (`cmd/entity-peer/main.go`), which
+// is the same class of defect one layer down: a peer that ADVERTISES a
+// handler it does not register. Ours did not even advertise it — the
+// grant filter drops entries naming an unregistered handler at connect
+// time, so nothing ever complained.
+//
+// Authority (the peer's keypair and identity, for signing what `request`
+// and `delegate` mint) is wired post-construction via SetupAuthority;
+// until then those two answer 503 `service_unavailable`.
+type CapabilityConfig struct{ Disabled bool }
 
 // RevisionConfig toggles system/revision plus the trie-root tracker
 // (core/tree) and auto-versioner (ext/revision). Zero value =
