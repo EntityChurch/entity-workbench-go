@@ -62,7 +62,7 @@ make gui-test    # Avalonia headless UI tests
 > **Use `make test-each`, not `make test`, when you want to know where things
 > stand.** `make test` is fail-fast: it stops at the first failing package, so
 > a failure count read from it covers one package and is a lower bound.
-> `test-each` runs all ten suites regardless, prints a pass/fail table, and
+> `test-each` runs all eleven suites regardless, prints a pass/fail table, and
 > leaves per-suite logs in `.test-logs/`.
 
 `make help` lists everything.
@@ -72,7 +72,7 @@ make gui-test    # Avalonia headless UI tests
 | Need | For | Notes |
 |---|---|---|
 | `make` + `podman` | everything | The only hard requirements. `make build` / `make test` run inside a pinned `golang:1.25-bookworm` image. |
-| sibling `../entity-core-go` | everything | **Required.** Every `go.mod` resolves the kernel through a local `replace`. Without it the build dies at module resolution. See [Repository layout](#repository-layout-sibling-dependency). |
+| sibling `../entity-core-go` | everything | **Required, at its 0.11.0 release.** Every `go.mod` resolves the kernel through a local `replace`. Without it the build dies at module resolution. See [Repository layout](#repository-layout-sibling-dependency). |
 | Go toolchain (host) | optional | Enables the faster `-native` targets (`make build-native`). The Makefile pins `GOTOOLCHAIN=go1.25.1`; never set it yourself. |
 | .NET SDK | **never** | The Avalonia GUI builds entirely inside podman. Do not install dotnet on the host. |
 
@@ -195,6 +195,12 @@ entity-systems/
 └── entity-core-go/             ← required sibling (core/ + ext/)
 ```
 
+**Which kernel:** this release, 0.11.0, builds against `entity-core-go` **0.11.0**. That
+pairing matters beyond the build: 0.11.0 of both speaks a protocol version that does not
+interoperate with peers at 0.10.0 or earlier, so a 0.11.0 workbench cannot sync with, follow or
+read from a 0.10.0 one. A fresh clone of `entity-core-go`'s default branch is its newest
+release; if that has moved past 0.11.0, check out its 0.11.0 release instead.
+
 Each `go.mod` requires the kernel by its intended module path
 (`go.entitychurch.org/entity-core-go/{core,ext}`) and resolves it through a
 local `replace` to `../../entity-core-go/{core,ext}`.
@@ -222,7 +228,7 @@ per-`go.mod` `replace` directives above.
 
 ## Versioning
 
-This tree is **0.10.0**. Releases are three-field `MAJOR.MINOR.PATCH` with
+This tree is **0.11.0**. Releases are three-field `MAJOR.MINOR.PATCH` with
 `MAJOR` held at `0`, and a release is a tag — never a push, and never applied
 to a docs or tooling change. So the newest tag can lag the version the tree
 calls itself, and the top section of [`CHANGELOG.md`](CHANGELOG.md) is the

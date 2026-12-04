@@ -7,6 +7,99 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-04
+
+The theme is **a person's own folders**: a folder that lives in the peer rather than on a disk,
+kept the same between two machines, written to a disk only if you ask — and a first reader for
+**published applications**, which this product holds, verifies and serves but never runs.
+
+**This release builds against `entity-core-go` 0.11.0 and does not interoperate with a peer at
+0.10.0 or earlier**, including this project's own 0.10.0. That is not a choice made here: the
+protocol version `entity-core-go` 0.11.0 implements is a wire break with the one 0.10.0
+implemented, and every binary in this repository speaks whatever its kernel speaks. Upgrade both
+machines together.
+
+The version is a minor bump because the answer to *does it break anything?* is yes, three ways:
+the wire (above), the exported Go API of `entitysdk` (four methods re-signatured, one type's
+fields replaced), and the shape of a record this product writes into a peer's tree. *Breaking* is
+measured against the surface this project promises to keep — the shipped binaries' verbs, flags,
+exit codes and `-json` output, the exported Go API of `entitysdk`, and the on-disk and in-tree
+shapes we author for something else to read back. No verb, flag or `-json` field was removed or
+renamed. The number continues to track `entity-core-go`, as the README says it does.
+
+### Changed in ways that can break an existing caller
+
+- **Every connection is an encrypted, authenticated session, and a peer at 0.10.0 cannot reach
+  one at 0.11.0 or the reverse.** Sessions are switched on in the SDK's base options, so every
+  binary and every `entitysdk` caller gets them by default. *What to do:* upgrade both ends
+  together. A shared folder, a follow or a subscription between a 0.10.0 machine and a 0.11.0
+  one stops working until both are upgraded.
+- **A dial that knows which peer it expects should say so.** Under a session, a dial names the
+  peer it expects to reach. `AppPeer.Connect(ctx, addr)` keeps its signature and now declares
+  itself a discovery dial — it accepts whichever peer answers. *What to do:* where you know the
+  peer, call the new `AppPeer.ConnectExpecting(ctx, addr, peerID)`, which refuses any other peer.
+- **`entitysdk` methods whose signatures changed:**
+  - `Store.Remove(path)` and `Scope.Remove(relPath)` return `(bool, error)`, not `bool`. A bare
+    `false` used to mean both *nothing was bound there* and *the unbind could not be
+    established*. *What to do:* handle the error; `(false, nil)` now means only the first.
+  - `ContentClient.FetchBlobClosure(ctx, namespace, hash)` takes the content namespace the bytes
+    are bound under. A peer now serves a hash only where it is bound, so a fetch has to say where.
+    *What to do:* pass the namespace — `system/content` for a published site's closure.
+  - `RevisionClient.FindAncestor(ctx, prefix, a, b)` and `AppPeer.Diff(prefix, base, target)`
+    take the prefix whose history the versions belong to. A version a request does not carry is
+    admitted only as part of a prefix the caller may read. *What to do:* pass that prefix.
+- **`ShareWithdrawalNotice` reports a withdrawal that actually ends access.** Its
+  `DeliveredCapabilityRevoked` and `RequestMintedOutstanding` fields are gone, replaced by
+  `RootsCarryingWithdrawn`, `RootsRevoked`, `RevokesRefused`, `RecordsUnreadable` and a
+  `Complete()` method; `UserFacingClaim()` returns different sentences. *What to do:* read
+  `Complete()` for *did access end*, and the counts for why not.
+- **`unshare` now ends a peer's access when it runs**, by revoking every capability issued to
+  that peer that carried the withdrawn grant. In 0.10.0 it stopped new access only, and a peer
+  that was already connected kept reading until it reconnected. If a revocation is refused, the
+  verb says how many and does not claim the withdrawal is complete.
+- **A file under a mount is recorded as an `app/files/file` entity**, following the kernel's
+  local-files extension; `local/files/file` is now only the shape of a read or write result. A
+  program that reads a mounted folder's records out of the tree by type must accept the new one.
+- **`revision sync` asks the other peer to `pull`, as one operation**, instead of composing a
+  fetch and a merge itself. The protocol forbids the composed form, and against a 0.11.0 peer it
+  fails with `404 remote version not found`.
+- **A handler registered through `entitysdk` with no declared scope gets a grant that authorizes
+  nothing**, where before it got none and could not be called at all. See *Fixed*.
+
+### Added
+
+- **Your own folders — the `folder` verb.** A folder here belongs to the peer, not to a host
+  directory: it needs no mount and works on a peer with no filesystem. Its id is minted once and
+  never changes, so renaming it moves nothing that points at it.
+  `folder new | ls | show | write | rm [--expect <hash>] | versions` manage one;
+  `folder share | unshare | shares` and `folder follow | unfollow | follows` hold one between two
+  machines; `folder pull` and `folder fetch` bring a copy up to date, records first and then
+  each file's bytes; and `folder mirror` writes a folder's files to the disk of a mounted
+  directory, in either direction. `--expect` removes a file only if it is still the version you
+  read. A delete reaches the other machine only for a folder with versions on, and following a
+  folder turns them on.
+- **A folder's bytes are kept in a namespace of their own**, separate from the one published
+  sites are served from, so publishing a site can never grant access to a folder's contents.
+- **Sync over WebSocket.** `entity-shell -listen ws://…` brings up a WebSocket listener and
+  announces it on the local network, and the folder verbs work over it — which is what lets a
+  peer that can only dial out, such as one running in a browser, hold a folder with this one.
+  A peer that dialed in can be named by its peer-id or short alias, and `peer ls` lists it.
+- **Published applications — the `app` verb.** `app list <publisher>` reads what a publisher
+  lists; `app show <publisher> <id>` shows one release, who it is attributed to, and whether
+  this host would run it; `app payload <publisher> <id> [-out F]` resolves the payload through
+  the content namespace the catalogue declares; `app audit` checks that this peer has not
+  started listing someone else's app as its own. Attribution has three states — verified, no
+  signature reachable, and a signature that does not match these bytes — and they are never
+  collapsed into two. **This product runs no payload kind**: a release is held, shown and served,
+  never executed, and says so. `docs/architecture/DIRECTION-PAYLOAD-RUNTIME.md` explains why.
+- **`entitysdk` additions:** the application exchange types (`ReleaseData`, `CatalogData`,
+  `AdoptionData`, `DatasetIndexData` and their parts) with `ReadApplicationCatalog`,
+  `ReadApplicationRelease`, `AttributeRelease`, `ResolveApplicationPayload` and
+  `SelfListedApplications`; capability management (`ListIssuedRoots`, `RevokeCapability`,
+  `IsCapabilityRevoked`); `ConnectExpecting`, `ListenAddrForDiscovery`;
+  `RevisionClient.PullOp` and `MergeConfig`; `ContentClient.IngestEntities` and `IngestBlob`;
+  `Executor.ExecuteOnResourceContext`.
+
 ### Fixed
 
 - **A handler registered through the SDK with no declared internal scope could not be
@@ -30,13 +123,51 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   stored. A grant whose signature cannot be resolved is rejected exactly like a missing one, so
   on a peer with a persistent identity this affected grants that had been written successfully.
 
-### Known limitations unchanged from 0.10.0
 
-Both of the test failures 0.10.0 disclosed on a clean checkout are still open, and both are in
-the layer below this project rather than in it. The frozen cross-implementation federation
-fixture is still expired — repairing it needs a fresh emission from the implementation that
-produced it — and the cross-peer continuation refusal is still refused. The eight-test count in
-0.10.0's note is accurate as written.
+- **A mount could unbind every file under a folder whose directory had gone away** — an
+  unplugged drive, an unmounted share, a renamed folder — and report success. In a shared
+  folder that unbind travelled to the other machine and deleted its files too. A sweep now
+  requires positive evidence that a file is gone: if the mount's root cannot be read, nothing is
+  unbound and the sweep reports why.
+- **Following another peer's prefix failed on every advance** with `404 base_not_found`, because
+  the follow carried a grant for the revision operation and not for reading what it compares.
+- **A share grant that named a handler in the wrong field authorized nothing**, so a share
+  could be created and then deliver nothing.
+- **Publishing from a running peer now makes the published bytes fetchable.** A live publish
+  minted a signed root without binding its content where a reader asks for it, so a reader could
+  verify the root and then fetch nothing.
+- **A closed peer kept writing to its own database.** The local-network discovery watcher was
+  never stopped when a peer closed, so it kept recording what it saw; this showed up as an
+  intermittent `database is locked` on the next start of the same store.
+- **`entitysdk/go.mod` now requires `golang.org/x/text`**, which the SDK imports. It built inside
+  this repository only because the workspace supplied the module from elsewhere; a consumer
+  outside the workspace could not resolve it.
+- **The desktop app builds again.** Its container installed whatever Go the base image shipped,
+  which moved to a version this tree does not build under; the Go toolchain is now pinned in
+  one place, `toolchain.mk`, for every build path.
+- **This repository's test containers no longer relabel the parent directory.** They mounted
+  every sibling repository with a private SELinux label, which revoked any other container's
+  access to it. They now mount this repository and `entity-core-go` only, with no relabel.
+  The desktop build's cache mounts are named for this repository, so another project's build
+  can no longer share or corrupt them.
+
+### Known limitations
+
+- **Both test failures 0.10.0 disclosed on a clean checkout are closed.** The cross-implementation
+  federation fixture was replaced by a committed copy valid until 2027-10-02 (see
+  `fetch/testdata/crossimpl-rust-registry-federation-PROVENANCE.md`), and the cross-peer
+  continuation failures were tests addressing a delivery by a peer-relative path, which the
+  protocol allows and the kernel refused; this product's own code always used the fully
+  qualified form. The old fixture directory is withdrawn; `.release-removals` says where it
+  went.
+- **A folder kept in two-way sync grows its store far faster than its files.** In a measured run —
+  two peers, one folder of about a thousand small files, both sides editing — each peer's store
+  reached 1.45 GB for 169 kB of file content after 257 rounds, and each round of convergence
+  took longer than the last. The growth is in the tree index written when one side's changes are
+  merged into the other's, not in the files or their version history. Nothing in this release
+  reclaims it. Do not leave a busy two-way folder running unattended on a small disk.
+- **`-storage sqlite` without `-identity`** still writes each run under a fresh identity, so
+  nothing appears to persist. Use both together.
 
 ## [0.10.0] — 2026-09-20
 

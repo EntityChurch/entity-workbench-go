@@ -357,6 +357,12 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   Routed 2026-09-20. **The general shape worth carrying: a fixture with a TTL is a test that
   passes today and fails on a date nobody wrote down** — and the one who finds it first is
   usually a stranger who just cloned the release.
+  ✅ **Resolved 2026-11-04 — this entry is kept for its lesson, not as a current state.** The
+  fixture was replaced by `fetch/testdata/crossimpl-rust-registry-federation/`, a byte-identical
+  copy of the other implementation's now-*committed* corpus, with a 365-day TTL; **it expires
+  2027-10-02**, and its provenance file beside it says so in its first lines. The four browse
+  tests are green on it, and the old directory is gone from the tree. Before you attribute a
+  `binding freshness` red to your diff, check that date.
 - **`test-publish` and `test-fetch` are the CDN corridor's two ends**, and both joined
   `test-native` on 2026-08-19. Before that `fetch` had no target and `publish` was outside the
   sweep, which is how the two halves drifted four ways apart with every suite green (AP21/D22).

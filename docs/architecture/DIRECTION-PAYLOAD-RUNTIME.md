@@ -144,7 +144,7 @@ The reasoning, in order:
 3. `compute-program` proves the complete flow — publish, exchange, verify, resolve, run — against a
    runtime that already exists here, at a fraction of the cost and with no isolation boundary to get
    right.
-4. Publishing an application from this seat is **not yet possible**: the SDK reads payloads and has
+4. Publishing an application from this product is **not yet possible**: the SDK reads payloads and has
    no authoring path for one. It should be closed regardless of what is decided about an engine.
 
    > **Corrected 2026-11-06 — this item used to end *"that gap blocks the cheap proof"*, and it no

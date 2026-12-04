@@ -88,8 +88,20 @@ path = "docs/STATUS.md"       # declared canonical below; this says it is not a 
 # rewritten out of every declared file. Durable and edited in place, so it needs a
 # declaration; internal, so the declaration is this one and not a [[doc]]. It moves
 # to [[doc]] when the design settles and it is rewritten for a stranger.
+#
+# It lives in docs/design/, NOT docs/architecture/, and that is load-bearing: the
+# [[area]] above declares docs/architecture as publishing, which puts every prose
+# file in it on the published surface — so an internal declaration there does not
+# survive, and this file was about to publish for the first time despite saying
+# INTERNAL in its own banner. Moved 2026-12-04. Anything internal and durable
+# goes here, never under a publishing area.
+[[area]]
+path      = "docs/design"
+kind      = "reference"       # living design notes, edited in place
+publishes = false
+
 [[living]]
-path     = "docs/architecture/DIRECTION-FILES-AND-FOLDERS.md"
+path     = "docs/design/DIRECTION-FILES-AND-FOLDERS.md"
 internal = true
 
 

@@ -1,8 +1,29 @@
 # entity-workbench-go — status
 
-_Updated: 2026-12-03 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-12-04 · **this release: 0.11.0** (breaking; prepared 2026-12-04) · previous release: 0.10.0 (2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §96 first — it is the newest.**
+## Release 0.11.0 (prepared 2026-12-04)
+
+**This tree is 0.11.0.** It builds against `entity-core-go` 0.11.0,
+and like that release it **does not interoperate with peers at 0.10.0 or earlier** — upgrade
+both machines together. What changed, and what a caller must do, is in `CHANGELOG.md` under
+`[0.11.0]`; this block records the decisions behind it.
+
+| step | decision | |
+|---|---|---|
+| public surface | the shipped binaries' verbs, flags, exit codes and `-json` output; the exported Go API of `entitysdk`; the tree and on-disk shapes this product writes for something else to read. Everything else is internal. Stated in `AGENTS.md` and the README | **drafted, not decided** — unchanged from 0.10.0 |
+| breaking? | **yes**, on all three questions: four `entitysdk` methods re-signatured and one type's fields replaced; `unshare`, `revision sync` and connection behaviour changed; the wire (the kernel's protocol break) and a mounted file's record type changed. No verb, flag or `-json` field removed | **drafted, not decided** |
+| number | **0.11.0** — a minor bump, because it breaks; it continues to track `entity-core-go`, as the README says | **drafted, not decided** |
+| withdrawn | one directory, the superseded cross-implementation test fixture `fetch/testdata/crossimpl-rust-federation/`, replaced by `crossimpl-rust-registry-federation/`; recorded in `.release-removals` | decided — a deliberate removal |
+| tag | **yes, `v0.11.0`**, created by the maintainers at the cut. No published file names it | decided |
+
+**Clean-clone test, 2026-12-04:** a fresh clone of `dev` beside a fresh clone of
+`entity-core-go` at its 0.11.0 release, with empty Go module and build caches: `make doctor`,
+`make build`, `make demo` and `make lint` pass, and **`make test-each` is green, 11 of 11
+suites.** The desktop frontend, built from that clone with no layer cache, passes its headless
+suite: **231 of 231** (`make gui-test`).
+
+> **STARTING WORK? Read §96 first — it is the newest engineering entry.**
 >
 > **§96 (2026-12-03) — the kernel moved to a BREAKING cut under us and cost us nothing; arch
 > answered all four of our asks; and the race we routed is fixed, but not by the run that went
@@ -752,7 +773,7 @@ _Updated: 2026-12-03 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > bob's bytes arrive, nobody types anything, and **a delete travels on the same road**, which is
 > the live mirror road's permanent hole. `workbench/folder_follow.go`; verbs `folder follow` /
 > `unfollow` / `follows`; resumed automatically on `connect`. With §82's byte leg that is
-> **increments 1 and 2 of the main line** (`docs/architecture/DIRECTION-FILES-AND-FOLDERS.md` §10).
+> **increments 1 and 2 of the main line** (`docs/design/DIRECTION-FILES-AND-FOLDERS.md` §10).
 > ⭐ **The finding worth carrying forward, and it is routed:** we built it as a **watcher, not a
 > continuation chain**, because **a continuation cannot iterate on the caller side** — core-go's own
 > stated reason `pull` exists as one dispatched op — so the spec's recommended shape
@@ -831,7 +852,7 @@ _Updated: 2026-12-03 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > **item 1**, because a record at a path the holder has nothing at is a `404`, not a `missing`.
 > ⚠ **The drain loop is unreached at 3 MiB** — our holder includes the whole closure at any size —
 > so it is a **named hole**, not coverage.
-> ⭐ **The main line is now written down, in `docs/architecture/DIRECTION-FILES-AND-FOLDERS.md`
+> ⭐ **The main line is now written down, in `docs/design/DIRECTION-FILES-AND-FOLDERS.md`
 > §10**, because *what's next* lived in a handoff and a handoff loses to a packet every time. Order:
 > **(1) the byte leg ✅ · (2) the standing pull — subscribe to the counterpart's revision head, a
 > continuation runs the pull when it moves; NOTHING anywhere has this, core-go's 2026-11-24 review
@@ -991,7 +1012,7 @@ _Updated: 2026-12-03 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > host directory, and the layer a person browses has no folder entity at all. §65 also explains why
 > our one flat capability grant (`system/content:get`) **stays** — the specified replacement needs a
 > kernel operation that does not exist — and what is load-bearing instead. Start at
-> `docs/architecture/DIRECTION-FILES-AND-FOLDERS.md` for the analysis.
+> `docs/design/DIRECTION-FILES-AND-FOLDERS.md` for the analysis.
 >
 > §64 opens with a **data-loss defect that was live in the shipped binaries**: `mount sweep`
 > treated a root directory that was *absent* — an unplugged drive, an unmounted share — as a disk
@@ -2635,7 +2656,7 @@ the root name from `filepath.Base`; `FolderData.Path` and `.Root` are mandatory 
 the layer a person actually browses has no folder entity at all — `ExplorerEntry.IsDir` says a
 folder *"is not an entity — it is inferred from the paths beneath it."* Of six obviously-meaningful
 folder configurations, **two are expressible here.** The analysis, the composition table and the
-open questions are in `docs/architecture/DIRECTION-FILES-AND-FOLDERS.md`.
+open questions are in `docs/design/DIRECTION-FILES-AND-FOLDERS.md`.
 
 ⭐ **The encouraging half is that the vocabulary is already portable, and that is a compile rather
 than a reading.** `ext/localfiles/types.go` in the Go kernel is the only file in its package with no

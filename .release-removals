@@ -3,11 +3,21 @@
 # One path per line; `#` comments allowed. Where something moved rather than went away,
 # the entry says where to, so a reader following an old link can follow it.
 #
-# 0.10.0 removes nothing. Every document published by 0.9.0 is still published, under the
-# same path; this release adds documents and changes the content of others. The entry below
-# stands from 0.9.0 and is kept because the old path is still the one an old link names.
+# 0.10.0 removed nothing. 0.11.0 removes one test fixture directory, below. The entry
+# from 0.9.0 is kept because the old path is still the one an old link names.
 
 # Moved, not withdrawn: the rolling status log is now `docs/STATUS.md`, one level up.
 # Same document, still published. `docs/status/` holds dated working notes and is not
 # part of the published documentation set.
 docs/status/STATUS.md
+
+# Replaced in 0.11.0: the cross-implementation federation test fixture. The old copy was
+# taken from another implementation's build output, which was never itself committed
+# anywhere, so it could not be checked against a source; its name bindings also expired
+# on 2026-09-20, which turned every test standing on it red. Its replacement is
+# `fetch/testdata/crossimpl-rust-registry-federation/` — a byte-identical copy of the
+# entity-browser-rust project's committed test-vector corpus, with the same registry
+# peer-id, the same four name bindings and the same layout, valid until 2027-10-02.
+# Provenance, the expiry, and how to re-cut it:
+# `fetch/testdata/crossimpl-rust-registry-federation-PROVENANCE.md`.
+fetch/testdata/crossimpl-rust-federation
