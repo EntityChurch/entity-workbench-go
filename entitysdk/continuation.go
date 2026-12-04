@@ -185,8 +185,9 @@ func (cc *ContinuationClient) Install(ctx context.Context, installPath string, c
 }
 
 // stageDispatchCapability adds the continuation's dispatch_capability —
-// and the signature over it, when the store has one — to included,
-// unless the caller already supplied an entry for that hash.
+// its WHOLE authority chain, leaf to root, plus each link's granter
+// identity and detached signature — to included, keeping any entry the
+// caller supplied for the same hash.
 //
 // ⚠ **Resolving from the local store is a convenience of this SDK and
 // not a fallback the protocol has.** Nothing is inferred when the entity
@@ -196,31 +197,61 @@ func (cc *ContinuationClient) Install(ctx context.Context, installPath string, c
 // *this* peer's store is the one the handler would once have read; for a
 // remote target it is merely harmless, because a hash this peer holds is
 // one the remote may legitimately need carried to it.
+//
+// ⛔ **THE CHAIN, NOT THE LEAF — and the comment this replaces predicted
+// its own failure.** It read: *"Only the capability, not a signature over
+// it … If a cross-peer install later refuses for a signature rather than
+// for the cap, that is a second finding and wants its own arm."* That
+// second finding arrived on 2026-12-02, and it refuses for a **link**:
+// core-go's `d2ab6c95` (2026-11-30, `-41-B` G7 DRAFT 6 / P2, arch's
+// `-01-f` §2) made creator authority read **no store**, so
+// `install` resolves the chain out of the request's `included` and
+// nothing else (`CarriedResolver`, `ext/continuation/install.go`).
+// `CollectAuthorityChain` always walks to root with no early return, so a
+// parent we hold but do not carry is `404 chain_unreachable` — which is
+// every capability [AppPeer.MintCrossPeerChainCapability] mints, because
+// its leaf's parent is the connection grant the remote conferred.
+//
+// ⇒ **Staging the leaf alone was sufficient only while the handler could
+// read the store behind us.** Over-inclusion here is free: the bundle is
+// content-addressed, so a verifier that already holds a link dedups it.
 func (cc *ContinuationClient) stageDispatchCapability(
 	capHash hash.Hash, included map[hash.Hash]entity.Entity,
 ) map[hash.Hash]entity.Entity {
 	if capHash.IsZero() {
 		return included
 	}
-	if _, already := included[capHash]; already {
-		return included
-	}
 	capEnt, ok := cc.ap.Store().GetByHash(capHash)
 	if !ok {
 		return included
 	}
-	if included == nil {
-		included = make(map[hash.Hash]entity.Entity, 2)
-	}
-	included[capHash] = capEnt
 
-	// ⚠ **Only the capability, not a signature over it.** The chain walk
-	// reads signatures from where it reads them; `resolveCap` admits the
-	// cap alone, and carrying one entity is what the measured refusal
-	// asked for. If a cross-peer install later refuses for a signature
-	// rather than for the cap, that is a second finding and wants its own
-	// arm — there is no index from a target hash to its signature here,
-	// and guessing one would be a scan dressed as a lookup.
+	// Best-effort per link, by the bundler's own contract: a link whose
+	// signature or identity is not locally resolvable is omitted and the
+	// verifier fails closed on it. That is the right failure — it names
+	// the link that is missing instead of reporting the cap as absent.
+	bundle, err := cc.ap.BundleCrossPeerChain(capEnt)
+	if err != nil || len(bundle) == 0 {
+		// Fall back to the leaf. A single-link chain this peer granted
+		// itself is complete at the leaf, so this still satisfies a local
+		// install; a longer one is refused by hash, naming the link.
+		bundle = map[hash.Hash]entity.Entity{capHash: capEnt}
+	}
+
+	if included == nil {
+		included = make(map[hash.Hash]entity.Entity, len(bundle))
+	}
+	// ⚠ The CALLER'S entry wins, per hash — not all-or-nothing. The
+	// previous shape returned early when `included` already held the
+	// leaf, so a cross-peer caller who passed the leaf got none of its
+	// chain staged. Content-addressing makes "the caller's version" and
+	// "ours" the same bytes whenever both are present.
+	for h, ent := range bundle {
+		if _, already := included[h]; already {
+			continue
+		}
+		included[h] = ent
+	}
 	return included
 }
 

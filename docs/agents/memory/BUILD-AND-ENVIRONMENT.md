@@ -211,3 +211,41 @@ to run. ⇒ **Run `make doctor` before a sweep you intend to quote**, not only o
 a `make` wedged on a dead child never does. If a sweep of yours is interrupted — a cancelled
 command, a closed session — **check `podman ps` afterwards**, because the leftover is silent and
 outlives the session that made it.
+
+## ⛔ Soak output lives INSIDE the repo, and the repo is the container build context — 12 GB broke `gui-test` on disk, 2026-12-03
+
+**`make gui-test` failed with `no space left on device`, having run zero tests.** The error names
+the file, which is the whole diagnosis:
+
+```
+writing blob: ... unpacking failed (error: exit status 1; output:
+  write /src/entity-workbench-go/.soak-runs/overnight/b/store.db: no space left on device)
+```
+
+**The avalonia build's `COPY entity-workbench-go /src/entity-workbench-go` copies the working
+directory, and the soak harness writes into `.soak-runs/` inside it.** The 11-30 overnight run had
+left **12 GB** there — two peer stores at 5.6 and 5.7 GB, which is the W-30a accumulation finding
+sitting on disk as substrate. ⇒ **Every avalonia image build was unpacking 12 GB it has no use for**,
+which is also why that build took ~30 minutes instead of its usual few.
+
+- **`.soak-runs/` is correctly `.gitignore`d** (`.gitignore:69`), so nothing was ever committed and
+  `git status` was clean throughout. ⛔ **A clean `git status` says nothing about the build context**,
+  and that is the transferable half: the two are different questions and only one of them is checked.
+- **The final image is multi-stage and was only 985 MB** — so the waste is invisible in
+  `podman images` and shows up only as build time, build-context unpack, and disk.
+- **The fix applied:** removed `.soak-runs/overnight/{a,b}`, kept the 16 KB
+  `overnight-harvest/` (`rounds.tsv`, `samples.tsv`, `store-breakdown.txt`) — **the harvest is the
+  finding; the stores are the substrate it was read from**, and `-30-a` had already been routed and
+  answered by both arch and core-go. `gui-test` then passed **231 of 231**.
+- ⚠ **Not the only contributor, and the other one is NOT ours to clear.** `podman system df` reported
+  **135.2 GB of images, 128.8 GB (95%) reclaimable across 843 images** on a 930 GB disk at 96%.
+  **Do not prune it** — those layers are shared with two dozen sibling repos' builds, and the
+  standing lesson one section up is that we once revoked every container on this machine by treating
+  shared state as ours. The operator clears that or nobody does. `[operator, 2026-12-03]` ruled:
+  delete ours, leave podman's.
+
+> **The check this owes, and it is not written yet.** `make doctor` should fail — or at least warn —
+> when `.soak-runs/` exceeds a GB or so, because the failure it prevents surfaces as a disk error
+> inside an unrelated target, half an hour into a build, naming a path nobody was thinking about.
+> **Better still, the soak should write outside the repo**, which removes the class rather than
+> reporting it. Both are post-release.

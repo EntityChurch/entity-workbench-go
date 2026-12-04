@@ -1,8 +1,148 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-30 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-12-03 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §94 first — it is the newest.**
+> **STARTING WORK? Read §96 first — it is the newest.**
+>
+> **§96 (2026-12-03) — the kernel moved to a BREAKING cut under us and cost us nothing; arch
+> answered all four of our asks; and the race we routed is fixed, but not by the run that went
+> green.**
+> ✅ **`make test-each`: all 11 suites green, exit 0, as one tree state** — and this time at
+> core-go's **0.11.0 breaking cut** (`31dedae4`), not at the kernel yesterday's record was measured
+> on. `sdk 284s · shellboot 431s · shellcmd 374s · programs 207s · publish 157s · workbench 45s ·
+> inspect 4s · shell 9s · shellpanel 3s · fetch 3s · bridge 5s`. **All five shipped binaries build**
+> at that kernel, and 0.11.0's *"recompile against the moved Go API"* list required **no change
+> here** — every move it names we had already absorbed. ⇒ **Nothing blocks the cut.**
+> ⭐✅ **`W-02b-1` is FIXED at core-go `758c6559`** (our options 1 + 3: `flushMu` serializes flushes,
+> each write takes its own `MutationContext` copy), **verified as an ancestor of our sibling tip by
+> `git merge-base --is-ancestor`, not read off their changelog.** Their contract answer settles the
+> bullet we could not: a cascade consumer writing the context it is handed is intended **within one
+> cascade**, never across writes.
+> ⛔ **And the green run is NOT the reason it is closed — their gate test is.** Both of our symptoms
+> are load-dependent and have now been green **twice** on runs that prove nothing about them;
+> today's host was the loaded one, which is worth more than yesterday's and still is not evidence.
+> **A green re-run of a load-dependent red is a quieter host, not a fix.** We said that about our
+> own 11-28 sweep; it applies to ours just as much when the news is good.
+> ⚠ **`W-02b-2` is ANSWERED and its mechanism is UNEXPLAINED — those are not the same thing.**
+> core-go asked the one thing they could not check: does our peer `Close` reach `Handler.Close`?
+> **It does** (`entitysdk/app.go:723`, `peer.WithCloseFunc(func() { _ = lfH.Close() })`, *"Closes
+> WB-24"*), the ordering is right in their tree (`closeFuncs` at `core/peer/peer.go:907`, the store's
+> `finalCloseFuncs` at `:934`), **and the drain guarantee pre-dated our red run** —
+> `TestHandlerClose_WaitsForAFlushInFlight` landed at `9ce1095d`, not at the fix. ⇒ F9 wrote into its
+> `TempDir` after cancel *and* two peers' `Close` **with the drain already in place.** Their
+> explanation's premises all hold and its conclusion was already true. **Not re-opened as a defect:**
+> one witness, no stack, never reproduced. `W-03b-1` asks the one reading that could retire it.
+> ⭐✅ **Arch answered everything we were carrying (`-03-c`), and `-03-e` §4 says in their words that
+> nothing at our seat holds the release.** `W-30a-3` **no** (unreferenced trie nodes are already
+> collectable; when to collect is the implementation's choice); `W-30a-4` **already drafted** as
+> `PROPOSAL-REVISION` H-1, post-release — *we did not know H-1 existed*; `W-28g-1` **option 1 with
+> no new surface** — `perfreview/` in-process, **no debug verb on `entity-shell`**, because *"an
+> instrument does not earn a public surface on a shipped binary"*; `W-02a-1` **taken, and the fix was
+> to their packet, not the spec** (the normative homes already say *any link*).
+> ⛔ **`W-28o-1` is now after the release by ARCH'S calendar, not our deferral** — five days the
+> oldest thing we owe them, and it stays first in our post-release order, with the
+> `EXTENSION-REVISION` §10.1 fix riding behind it (three sentences, not one). **`BW-28h-1`** —
+> writing an `app/share/record` at all — is ours under F-12, post-release; cross-host sharing is
+> *not yet* in the release cut, so **the page ↔ workbench rig stopping at phase 4 is the release's
+> state and not a defect.**
+> ⚠ **`spec pins --gate` is RED at our seat — 224 of 228 citations across 18 declared docs, 140 in
+> `docs/STATUS.md` alone — and that is a KNOWN, RECORDED condition, not a finding.** 189/193 on
+> 11-17, 221/225 on 11-28, 224/228 today: it grows every session that records a finding against a
+> `dev` tip, which is every session. **Nothing in the release pipeline runs `pins --gate`**, so it has
+> never blocked anything. **The disposition is the operator's and still unmade** (re-declare the
+> memory tree `[[living]] internal = true`, or keep publishing and cite by content) — and we did not
+> rule it before a cut, because a keep-list omission is an act of deletion against already-public
+> text. Named to arch in `-03-a` §5 so our silence is not read as a clean gate. Detail:
+> `docs/agents/memory/DOCS-AND-PUBLICATION.md`.
+> ✅ **The GUI is verified too, and the Go sweep would not have told us** — `make gui` builds,
+> extracts and runs (image tagged, C# clean but for pre-existing `CS8618` nullable warnings), and
+> **`make gui-test` passes 231 of 231.** Worth doing deliberately: the 11-23 precedent is a GUI build
+> broken on an unpinned toolchain **with thirteen tests red behind it for seventeen days** while the
+> Go side stayed green. **Green Go is not evidence about the frontend.**
+> ⛔⭐ **And checking it found a real one: `gui-test` first died on `no space left on device`, zero
+> tests run.** `COPY entity-workbench-go` makes the **working directory** the container build
+> context, and the soak harness writes into `.soak-runs/` **inside it** — the 11-30 run had left
+> **12 GB** there (two peer stores, 5.6 + 5.7 GB: the W-30a accumulation finding as raw substrate).
+> Every avalonia build was unpacking 12 GB it has no use for, which is why that build took ~30 min.
+> **`.soak-runs/` is correctly gitignored and `git status` was clean the whole time** ⇒ **a clean
+> `git status` says nothing about the build context; they are different questions and only one is
+> checked.** Cleared the two stores, kept the 16 KB harvest — **the harvest is the finding, the
+> stores are the substrate**, and `-30-a` is routed and answered. ⚠ **The bigger contributor is NOT
+> ours to clear:** 128.8 GB reclaimable across 843 podman images, shared with two dozen sibling
+> repos. `[operator, 2026-12-03]` ruled delete ours, leave podman's — the standing lesson is that we
+> once revoked every container on this machine by treating shared state as ours. **Check owed,
+> post-release:** `make doctor` should warn on a fat `.soak-runs/`, or better, the soak should write
+> outside the repo. Detail in `docs/agents/memory/BUILD-AND-ENVIRONMENT.md`.
+> ⭐ **The transferable half, and it is the same lesson twice in two days with opposite outcomes:**
+> we compile against core-go's **working directory**, so *"nothing addressed to us"* is never
+> *"nothing that reaches us."* Yesterday their tip carried a fold that broke three of our roads with
+> no packet naming it; today it carried a **breaking cut** that cost us nothing. **Both were
+> established by running the sweep, not by reading the outbox.**
+>
+> **§95 (2026-12-02) — the sweep we had not run for four days was hiding a HARD break: creator
+> authority stopped reading the store, and three of our roads were refused for a link they held
+> and did not carry.**
+> ⭐⛔ **`make test-each`: 8 of 11 suites. Three `entitysdk` tests red at one sentence** —
+> `404 chain_unreachable: dispatch_capability authority chain: a link is not carried in the
+> request`. Cause: core-go `d2ab6c95` (2026-11-30), relayed the next day as arch's `-01-f` §2.
+> `install` now resolves the embedded cap through `CarriedResolver(hctx.Included)` with **no store
+> arm**, and `CollectAuthorityChain` **always walks to root with no early return** — so a parent we
+> hold and do not carry is a refusal. **Fixed at `03318b4`:** `stageDispatchCapability` stages the
+> whole bundle (leaf → root + each link's granter identity and signature) via the
+> `BundleCrossPeerChain` helper that already existed for the dispatch side. **Witnessed both ways** —
+> red in the sweep, `make test-sdk` green under `-race` after (270 s, container). Those three tests
+> are the gate; no new one is owed.
+> ⭐ **It was EVERY cross-peer install, not an edge case.** `MintCrossPeerChainCapability` mints a
+> two-link chain whose leaf's parent is **the connection grant the remote conferred** (B-rooted by
+> design — an installer-rooted chain is the local-sufficient form that fails cross-peer). So the
+> refusal named a **link**, not the capability we embedded. ⛔ **A reader of §2 who checks "do I
+> carry the cap I named?" answers yes and stops; the question that finds this is "do I carry every
+> link above it?"** Told to arch and browser-rust in `-02-a`.
+> ⭐ **And the comment we deleted had predicted it:** *"if a cross-peer install later refuses for a
+> signature rather than for the cap, that is a second finding and wants its own arm."* It arrived
+> one link further out. **The old shape was also worst for the most careful caller** — it returned
+> early when `included` already held the leaf, so a cross-peer caller who correctly passed the leaf
+> got **none** of its chain staged. Caller entries now win **per hash**, not all-or-nothing.
+> ✅ **`A-01f-1` discharged, both halves.** §1 (`maintain-peer` one-at-a-time) moved nothing here:
+> a reconcile pass walks devices **sequentially** (no `go func` in `reconcile.go`), and across
+> passes — the GUI's `StatusReconcile` is explicit-only and two can overlap — the new `502`
+> **replaces a false `200` with a true refusal our error path already renders** as
+> `"<label>: not maintained (<err>)"`. ⚠ Derived from the call graph, **not measured**; said so.
+> ⛔ **Two more suites red, EVERY frame in core-go, routed not worked around** (`-02-b`,
+> `W-02b-1`/`W-02b-2`): `ext/clock.OnTreeChange` (`handler.go:193`–`194`) writes two fields of the
+> **caller's** `evt.Context` unsynchronized, and `ext/localfiles`'s watcher drives the cascade from
+> **two goroutines** — its `eventLoop` (`:165` → `flush:285`) and its `time.AfterFunc` debounce
+> (`:250` → `flush:402`). `h.mu` guards `advanceClock`, not these writes. Second symptom, same
+> watcher: F9's `TempDir RemoveAll` → *directory not empty*, i.e. **a goroutine writing after ctx
+> cancel AND peer `Close`** (cleanup order rules out the test — TempDir registered first runs last).
+> ⚠ **Both load-dependent: NEITHER reproduces on a quiet host** (workbench green on re-run, F9
+> 3/3). The race is still real — two unsynchronized writes with both stacks is not a false-positive
+> class. ⛔ **We deliberately do NOT date the defect**: all 11 were green on 11-28, and that is not
+> evidence of introduction when the failure needs load.
+> ⭐ **browser-rust answered our trie finding and the answer strengthens it.** Their `-30-a`
+> (`To:` us) ran our shape on core-rust: **one peer ≈1.54 nodes/write, matching ours to two
+> figures; two members in mutual sync ≈1.6–2.1, where core-go stores ≈410.** ⇒ **the ≈410 is
+> core-go's road, not the model's** — a second implementation runs the merge road without retaining
+> superseded nodes, which is evidence for `W-30a-1`/`W-30a-2`. **They TOOK our correction** (their
+> *"mostly version history"* was *"an attribution, not a measurement"*) and found their own growth is
+> ~90% snapshot nodes, 3–4% version records. What grows in core-rust is **time**: `revision:pull`
+> ≈0.65 ms/file, linear, 6× worse on the merging side. **No ask on us.**
+> **Waiting on:** `W-02b-1`/`W-02b-2` (core-go: the race's intended fix; does cancel/`Close` drain
+> the debounce) · `W-30a-1`/`W-30a-2` (core-go: which call site, incremental merge road) ·
+> `W-30a-3`/`W-30a-4` (arch) · `W-28g-1` · `A-28h-6` (arch — **`BW-28h-1` is coupled to it**).
+> **Not done:** `BW-28h-1` · `W-28o-1` and arch's other two repos asks (the December
+> repository-convention round, blocking their draft) · **the soak disk-floor witness** (still owed;
+> the host was finally idle and the session went to the break instead) · `W-9`.
+> ✅ **RE-RUN AT THE FIX, ONE TREE STATE: `make test-each` is ALL 11 SUITES GREEN** (sdk 269s ·
+> shellboot 431s · shellcmd 374s · programs 202s · publish 143s · workbench 45s ·
+> inspect/shell/shellpanel/fetch/bridge ≤ 8s). **That is the release-readiness claim and it is
+> measured, not inferred.** ⛔ **It does NOT clear core-go's race.** `shellcmd` and `workbench`
+> passing here is exactly what load-dependence predicts — this run was on a quieter host than the
+> one that caught them. `W-02b-1`/`W-02b-2` stay open and the stacks stand.
+> ⚠ **`pins` is 221 of 225 unreachable across 55 declared docs, 138 in this file —
+> `[operator, 2026-12-02]`: LEAVE IT.** Pre-existing, repo-wide, and a `dev` SHA can never become
+> reachable because released history is authored fresh at the boundary. **Not a cleanup anybody
+> should start without being asked.**
 >
 > **§94 (2026-11-30) — the soak ran, and the thing that accumulates is the TRIE, not version
 > history. We were one session from routing a prune proposal aimed at 0.03% of the problem.**

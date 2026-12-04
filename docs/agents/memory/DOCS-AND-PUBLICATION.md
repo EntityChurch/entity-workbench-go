@@ -78,6 +78,17 @@ direction of travel is the point — the corpus grows every session that records
 next reader does not spend a measurement establishing that the count moved.** The disposition below
 is still the operator's and is still unmade.
 
+⚠ **Re-measured 2026-12-03, at the release boundary: 224 of 228, across 18 declared documents, with
+`docs/STATUS.md` alone carrying 140.** Run as the pre-cut check this entry's last line asks for.
+**`--gate` exits 1**; reader mode still exits 0. The five next-largest after `STATUS.md` are
+`DISCIPLINE-CHARTER` 33, `MODEL-AVALONIA-RUNTIME` 14, `TESTING-AND-SWEEPS` 14,
+`DIAGNOSTIC-DIRECTION` 4, `GUIDE-AVALONIA-PANEL-PATTERNS` 3. ⇒ **Still not a new finding, still not
+a regression, and deliberately NOT ruled before the cut** — option 1 is a release-surface act and
+the operator is the cut gate. **Named to arch in
+`ROUTING-2026-12-03-a-entity-system-architecture-ALL-FOUR-OF-OUR-ASKS-ARE-ANSWERED-NOTHING-IS-OWED-BEFORE-THE-CUT-AND-THE-SWEEP-IS-RE-MEASURED-GREEN-AT-THE-0-11-0-KERNEL`
+§5**, so that a seat reading our silence does not read it as a clean gate — which is the one thing
+this condition is good at looking like.
+
 **What this is and is not.** It is not a gate failure: `pins` exits 0 in reader mode and nothing
 runs it with `--gate`. It is not new, either — the two newest additions to
 `docs/agents/memory/SDK-AND-STORE.md` are 1 of the 189, and the pattern predates them by months.
