@@ -101,12 +101,18 @@ import (
 // policy entry becomes authority, so one written mid-connection changes
 // nothing until they reconnect.
 func FolderPullSenderGrants(folderIDs []string) []types.GrantEntry {
-	var res []string
+	var res, contentRes []string
 	for _, id := range folderIDs {
 		if err := filesplane.ValidateFolderID(id); err != nil {
 			continue
 		}
 		res = append(res, filesplane.ContentPrefix(id)+"*")
+		// Both spellings, for the two checks the third entry's comment
+		// explains: the bare namespace is the dispatch's resource target,
+		// the subtree form is `-L`'s per-leaf check at
+		// `{namespace}/{hex(H)}`.
+		ns := filesplane.ContentNamespace(id)
+		contentRes = append(contentRes, ns, ns+"/*")
 	}
 	if len(res) == 0 {
 		return nil
@@ -131,9 +137,32 @@ func FolderPullSenderGrants(folderIDs []string) []types.GrantEntry {
 			Resources:  types.CapabilityScope{Include: res},
 		},
 		{
-			// F-14's second leg, and **two resource patterns for one
-			// operation**, which is not redundancy — they are two different
-			// checks on the same call:
+			// F-14's second leg, **scoped to this folder's own content
+			// namespace** (`W-21s-1`, answered 2026-11-22). It read
+			// `system/content` + `system/content/*` until then, which is
+			// *every blob bound in the published namespace on this peer* —
+			// other folders' bytes and anything else ingested there. Arch
+			// named it: `A4-2` makes a grant over `system/content/*` for
+			// another person a **MUST NOT**, because `content:get`'s resource
+			// is a namespace and F-12's *"`system/content` `get` over the
+			// folder's prefix"* names a grant that cannot be written. The fix
+			// had to be on the WRITE side first —
+			// `filesplane.ContentNamespace(id)`, where `WriteFilesFile` now
+			// ingests — and this entry follows it.
+			//
+			// ⚠ **Measured, and by a test rather than by a verb.** F-14's byte
+			// leg is `ContentClient.FetchBlobClosure` and the two-peer arms
+			// drive it explicitly after the pull
+			// (`files_pull_twopeer_test.go`, `files_pull_grants_twopeer_test.go`
+			// — which has a negative half per entry). **No shipped verb runs
+			// it**: a pull converges the RECORDS, and `files_file.go`'s
+			// *listed-but-no-bytes* arm is where a reader lands today. So this
+			// entry is exercised and the road it authorizes is not yet reachable
+			// by a person — two different facts, and the second one is a row in
+			// the handoff, not a caveat on the grant.
+			//
+			// **Two resource patterns for one operation**, which is not
+			// redundancy — they are two different checks on the same call:
 			//
 			//   - `system/content` is the DISPATCH's resource target (§6.3
 			//     requires `get` to name a namespace; the hashes travel in
@@ -153,7 +182,7 @@ func FolderPullSenderGrants(folderIDs []string) []types.GrantEntry {
 			// both roads.
 			Handlers:   types.CapabilityScope{Include: []string{"system/content"}},
 			Operations: types.CapabilityScope{Include: []string{"get"}},
-			Resources:  types.CapabilityScope{Include: []string{"system/content", "system/content/*"}},
+			Resources:  types.CapabilityScope{Include: contentRes},
 		},
 	}
 }

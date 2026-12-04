@@ -191,6 +191,48 @@ func (s *PeerSource) Root(ctx context.Context) (entity.Entity, string, error) {
 // names a path in the publisher's own namespace and the other names a path
 // in somebody else's that the publisher may hold a copy of.
 func (s *PeerSource) Leaf(ctx context.Context, treePath string) (hash.Hash, string, error) {
+	ent, locator, err := s.LeafEntity(ctx, treePath)
+	if err != nil {
+		return hash.Hash{}, locator, err
+	}
+	h, err := recomputeServedHash(ent)
+	if err != nil {
+		return hash.Hash{}, locator, fmt.Errorf("%s: %w", locator, err)
+	}
+	return h, locator, nil
+}
+
+// LeafEntity implements [fetch.LeafEntitySource]: the entity the
+// publisher binds at a tree path, in ONE hop.
+//
+// ⭐ **This method is `Leaf` without the throwing-away.** A dispatched
+// `system/tree:get` answers with the bound entity; `Leaf` recomputes its
+// hash, discards the body, and the consumer then asks for that hash
+// through `system/content:get`. Until core-go implemented the
+// `EXTENSION-CONTENT` §6.4.1 namespace consult, the second hop quietly
+// worked for any hash the peer held, so the cost was one round trip and
+// the discipline was worth it (`fetch.Consumer.leafAt` argued exactly
+// that, and the argument was sound).
+//
+// ⛔ **It is no longer a cost question.** A signature lives at V7 §3.5's
+// `system/signature/{hex}`, which is not a content namespace, so nothing
+// binds it at `{namespace}/{hex(H)}` and the second hop is refused
+// *exactly as a hash not held* — including for a reader on this same
+// peer. 26 `publish` failures were that one sentence, and the entity was
+// in the first response every time. (core-go confirmed the one-hop road
+// in `ROUTING-2026-11-21-b-…` §5 as `K-21b-3`: `mode: "entity"` answers
+// the entity bound at a path, gated by `get` on that path. ⚠ They have
+// not driven it at `system/signature/{hex}`; this tree now does.)
+//
+// The verification is unchanged and it is above the seam:
+// `fetch.verifyEntity` recomputes the hash from these bytes and rejects a
+// self-claimed one that disagrees. What the vanished hop was adding on
+// THIS transport was a second request for bytes whose hash had been
+// derived from the first — never an independent statement about them.
+// (On the HTTP transport it IS independent: a leaf URL serves an
+// Amendment 6 pointer and the content URL serves the body, so that road
+// keeps both hops and this interface is deliberately optional.)
+func (s *PeerSource) LeafEntity(ctx context.Context, treePath string) (entity.Entity, string, error) {
 	locator := s.Locator(treePath)
 	var (
 		ent   entity.Entity
@@ -203,16 +245,12 @@ func (s *PeerSource) Leaf(ctx context.Context, treePath string) (hash.Hash, stri
 		ent, found, err = s.ap.Get("/" + s.peerID + "/" + treePath)
 	}
 	if err != nil {
-		return hash.Hash{}, locator, fmt.Errorf("tree:get %s: %w", locator, err)
+		return entity.Entity{}, locator, fmt.Errorf("tree:get %s: %w", locator, err)
 	}
 	if !found {
-		return hash.Hash{}, locator, fmt.Errorf("%s: nothing bound at this path", locator)
+		return entity.Entity{}, locator, fmt.Errorf("%s: nothing bound at this path", locator)
 	}
-	h, err := recomputeServedHash(ent)
-	if err != nil {
-		return hash.Hash{}, locator, fmt.Errorf("%s: %w", locator, err)
-	}
-	return h, locator, nil
+	return ent, locator, nil
 }
 
 // Blob implements [fetch.Source]: a cross-peer `system/content:get`.

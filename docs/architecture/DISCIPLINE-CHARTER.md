@@ -81,7 +81,7 @@ L0-L3's actual behavior gets documented forensically.
 
 ---
 
-## 2. The 27 disciplines
+## 2. The 28 disciplines
 
 D1-D11 are inherited verbatim from the entity-OS discipline charter
 (originating in godot-entity-core-rust, ratified by egui-entity-core-rust).
@@ -650,9 +650,79 @@ read path and every derived index a store serves, and restart-cover each.
 
 ---
 
+**D30 — A FIXTURE'S PROPERTIES ARE PART OF THE CLAIM. NAME THE PROPERTY
+THAT WOULD MAKE THE ARM VACUOUS, AND VARY IT.**
+A test says what it asserts and *implies* what it covers, and the implied
+half is carried by the fixture: its grants, its sizes, its names, its
+counts. When a corpus is uniform in a property the code branches on, the
+branch is deleted from the suite — **and the suite is green, which is the
+evidence everybody reads.**
+
+*Earned on three instances, in three unrelated mechanisms, none of which
+shares a cause with another.*
+
+**The wildcard — authorization deleted** (`-20-c`, 2026-11-21). Every
+cross-peer folder measurement this repo had published was taken under
+`OpenAccessGrants()`. The fixture's own comment said authorization was
+out of scope, which was true when written and expired when the feature
+shipped. Architecture ratified the rule at the check-set level in
+`-21-s` §5 and recorded a **second instance from another seat** —
+core-go's relay rig ran every row under `--open-access` — so the rule
+is ours and the record says so.
+
+**The size — a protocol leg deleted** (AP131, 2026-11-22). `local/files:read`
+carries a file's chunks inline at ≤ 64 KiB, every fixture file here is a
+line of text, and the byte road's second hop therefore **never dispatched
+once** while 21 suites went green on it.
+
+**The name — the subject deleted** (AP131, same hour). The arm written to
+fix the size problem used `big.bin`; `*.bin` is in the product's own
+default mount exclude list, so the file was never ingested, nothing was
+ever fetched, and the **negative** arm passed with no relation to the
+grant in its name.
+
+*Why it is a discipline and not three notes:* the three mechanisms have
+nothing in common — a capability wildcard, an inline-include threshold, a
+filename glob — and the failure is identical in all three: **a green row
+that measures the absence of an opportunity rather than the presence of a
+boundary.** AP128 is the same family one level up (a control arm green
+because the thing it controls for was broken), and the fact that it did
+not prevent any of these three is the argument for stating the rule about
+**fixtures** rather than about control arms.
+
+*How:*
+- **Write the vacuity sentence before the assertion.** *"This arm would
+  pass for the wrong reason if ___"* — then make the fixture violate the
+  blank. If you cannot complete the sentence, you do not yet know what
+  the arm covers.
+- **A negative arm is paired with a positive one over the same
+  mechanism** (AP128), and the pair is what catches a vacuous fixture:
+  today the positive arm's failure is the only reason the `.bin`
+  exclusion was found.
+- **Assert the REFUSAL, not the absence** (AP130/D27 applied to
+  fixtures). *The file did not arrive* is satisfied by a dozen causes; `403
+  capability_denied: local/files:get-request … insufficient capability for
+  handler scope` is satisfied by one.
+- **When a threshold appears in a spec section you are implementing, grep
+  the corpus for a fixture on the other side of it.** The number in
+  §4.3 was readable the whole time; nothing in this tree was ever above
+  it.
+
+*Enforcement:* `shellboot/mount_byte_road_largefile_test.go` — a 3 MiB
+file under the shipped grant set, paired with a one-operation-short
+negative arm that asserts the 403 text, with the fixture's name and size
+both explained in the header. ⚠ **No gate can ask whether a corpus is
+uniform in a property that matters**; the review question in §3 is where
+this is enforced, and it is now one of them.
+
+
+---
+
 ## 3. The ten review questions (run on every diff)
 
 Short enough to run on every change. Six inherited, four substrate-native.
+Question 7 carries three sub-questions and question 3 two; the count is of
+questions, not of things to check.
 
 1. **Which layer is this?** L8 / L7 / L6 / L5 / L4 / L3 / L2 / L1 / L0.
 2. **What kernel service does this consume / reimplement?** If we
@@ -679,6 +749,13 @@ Short enough to run on every change. Six inherited, four substrate-native.
    mechanism is broken, so pair it with a positive arm over the same
    mechanism or it is measuring existence rather than the property.
    (AP128)
+   **And: what property of the FIXTURE would make this arm vacuous?**
+   Complete the sentence *"this would pass for the wrong reason if ___"*
+   and then make the fixture violate the blank. Three mechanisms have
+   deleted themselves from this suite through a uniform fixture — a
+   wildcard grant (authorization), a corpus entirely under 64 KiB (a
+   protocol leg), a filename the product excludes by default (the
+   subject) — and all three read as green. (D30, AP131)
 8. **Can this block or crash the UI thread?** If so, does it kill the
    dispatcher? (D13)
 9. **What persists, where, with what wipe-and-rebuild story?** (D17)
@@ -701,7 +778,7 @@ Short enough to run on every change. Six inherited, four substrate-native.
 
 ---
 
-## 4. The anti-pattern catalog (AP1-AP130)
+## 4. The anti-pattern catalog (AP1-AP132)
 
 Each a real defect that shipped or a claim that was routed, diagnosed, and
 is now pinned by a regression test.
@@ -1081,6 +1158,25 @@ and the floor fires if the walk loses the tree.
 | AP128 | `shellboot/flow_e2e_test.go::TestFlow_ShareAloneDeliversNothing` — written as a control arm, green from then until 2026-11-19 for the wrong reason, found when the mechanism it was controlling for started working | ⛔ **A CONTROL ARM CAN PASS BECAUSE THE THING IT CONTROLS FOR IS BROKEN, AND THAT IS INDISTINGUISHABLE FROM PASSING CORRECTLY.** The arm asserted *a sync without `accept` delivers nothing*, and its premise was that `accept` supplies a receiver-side half. It was green because **cross-peer delivery was broken for as long as the code existed** (`docs/STATUS.md` §73). When delivery was fixed the arm went red, and the ruling was that **its premise had been wrong, not the new behaviour**: a subscriber's own `Sync` mints a delivery token whose grantee is the publisher on the subscriber's own handler, and `EXTENSION-SUBSCRIPTION` §1.2 makes that the receiver-side authorization by construction. ⭐ **The reusable test is not *is this test green* but *could this test be green for a reason other than the one it names*** — a negative arm over a multi-step mechanism must be paired with a positive arm over the same mechanism, or it is measuring the mechanism's existence rather than the property. The replacement pair does that: the control is now *a share nobody acted on* (and asserts the offer IS visible, so it cannot pass on a share that never happened), beside `TestFlow_SyncWithoutAcceptStillDelivers`, which pins the new truth with the receiver policy row asserted **absent** so it cannot be measuring `accept` by another name. ⚠ **And the ruling kept the grant**: `accept`'s policy row is the operator-visible standing authorization that `access` lists, which a delivery token in the capability tree is not — *redundant for the mechanism* is not *redundant for the person*. | D19, D23, D27 |
 | AP129 | `shellcmd/cmd_revision_follow.go::installFollowChain` — from the chain's first commit until 2026-11-21, plus two `entitysdk` tests red for a day, all three found in one session while fixing what looked like three unrelated bugs | ⛔⭐ **A GRANT FOR AN OPERATION IS NOT A GRANT OF WHAT THAT OPERATION READS — AND WHEN THE READ IS IN ANOTHER EXTENSION'S FRAME, THE REFUSAL NAMES NEITHER.** Every REVISION operation that takes a version, snapshot or base admits it through `principalMayGet`, which is a **`system/tree` `get`** (`../entity-core-go/ext/revision/admit.go`), and `newPathReader` applies the same check **per leaf** to decide what is served. So a cross-peer capability naming `{system/revision: fetch-diff}` — the obvious grant, the one the operation's own name asks for — passes `check_caller_path` and then fails the admission of everything it names. `installFollowChain` minted exactly that, on `*`, and `revision follow` answered **404 `base_not_found` on every advance of a followed prefix**, forwarded by the chain's `tree:merge` as a 400 into a `chain-error-lost` marker nobody watches. ⚠ **The second failure mode is a 200 and the refusal recommends it**: `base_not_found`'s message says *"caller may retry with base unset (full closure)"*, and with the base unset the same short grant answers **200 with the envelope's `included` emptied leaf by leaf** — a follower mirrors nothing and every surface reports healthy. ⭐ **Three sites, one sentence, and all three read as their own bug**: the shipped follow chain, `TestTreeFollowSinceWiring_RevisionFetchDiff`, `TestContinuationMergeMode_MultiFieldFlatAssembly`. The generalisation is AP126's, one layer out: *the capability layer was correct throughout* — what was wrong was a belief about which handler's grant a composed operation consumes. ⇒ **When you write a grant for an operation, read the handler's admission path and list every frame it checks in, then grant each.** And a grant set written against a kernel that did not yet check reads as correct forever: ours was correct the day it was written. | D19, D24, D29 |
 | AP130 | every assertion in this tree that printed a status or an entity TYPE and discarded the `system/protocol/error` beside it — two in `entitysdk`, each costing about a day, 2026-11-21 | ⛔ **A STATUS IS NOT A DIAGNOSIS, AND THE KERNEL ALREADY WROTE ONE.** `subscribe: status=500` and `delivery wraps unexpected type: system/protocol/error` were the entire output of two reds; both had the error entity **in hand**, carrying the code and the sentence naming the cause. One of them carried into a handoff as *"probably a stale rig — unverified, and that claim needs checking before it is believed"*; rendering the refusal answered it in one run (`500: subscribe: no caller capability in the request context`) and the other in the next (`version_not_found: base version not found`). **Both were fixed the same hour the message was readable.** ⇒ **Assert on the status; REPORT the refusal.** The cost is a four-line helper, and the thing it buys is that a failing run is the finding rather than the start of an investigation into kernel source. ⚠ Note which way the error pointed: in both cases the refusal named a cause **in our own call**, so the day lost was spent suspecting the substrate. | D19, D27 |
+
+| AP131 | `shellboot/mount_byte_road_largefile_test.go` as first written, plus every delivery fixture in this tree since the first one — found 2026-11-22, within an hour, in two different shapes | ⛔⭐ **A FIXTURE'S PROPERTIES ARE UNSTATED CLAIMS ABOUT WHAT THE SUITE COVERS, AND BOTH OF TODAY'S WERE FALSE.** (1) **Size.** `local/files:read` carries a file's chunks inline when it is ≤ 64 KiB (`EXTENSION-CONTENT` §4.3), and every fixture file in this repository is a line of text — so when the mount byte road landed, **21 red suites went green with hop 2 (`get-request`) never dispatching once.** The tell was in the green: `policy_probe_test.go` hand-copies the sender grant set, its own header says a drift from the product *is* the finding, and it passed with no `get-request` in it. *A grant never exercised and a grant not needed look identical from a test table.* (2) **Name.** The arm written to fix (1) used `big.bin`; `*.bin` is in `shellcmd.defaultMountExclude`, which every mount applies by default and correctly. So the sender's watcher never bound the file, nothing was ever fetched, and **the NEGATIVE arm passed for a reason with no connection to the grant it named.** It was the positive arm failing that exposed it — a negative arm alone would have read as a boundary holding, forever. ⭐ **Same family as the wildcard rule** (`-20-c`, ratified at the check-set level by architecture in `-21-s` §5 with a second instance from core-go's relay rig): a wildcard grant deletes the authorization stage, a uniform size deletes a protocol leg, an excluded name deletes the subject. **Three shapes, one sentence, no overlap in mechanism** — which is what promoted **D30**. ⇒ **Name the property of your fixture that would make the arm vacuous, and vary it.** | D30, D19, D23 |
+| AP132 | `fetch/consume.go::leafAt`'s doc comment (2026-09 → 2026-11-22) and `shellboot/share_scope_probe_test.go`'s header (2026-11-03 → 2026-11-22) — two files, same shape, found in the same session as each other | ⛔⭐ **A JUDGEMENT ABOUT ANOTHER TREE IS A DATED OBSERVATION, AND BOTH OF THESE WERE FILED AS PROPERTIES OF OURS.** (1) `leafAt` resolved a tree leaf in **two hops** — path → hash, then hash → body — and its comment argued the choice explicitly and well: *"[Consumer.Blob] is the only door into the content store … Two leaves are resolved per navigation, so the cost is two dispatches; the alternative costs a trust argument."* The stake was right and **the price was a fact about core-go**: once they implemented `EXTENSION-CONTENT` §6.4.1's namespace consult, the by-hash hop for a signature at V7 §3.5's `system/signature/{hex}` — not a content namespace, therefore bound nowhere — stopped costing a round trip and started costing **the whole road**, 26 `publish` failures deep, with the entity sitting in the first response every time. (2) The share-scope probe's header said `local/files:get-request` was a road *"which core-go does not implement either"*, so *"both roads are blocked"* — **written nine days AFTER they shipped it** (`f1b94788`), in a commit citing our own packet as what asked for it. Nothing here called it for two weeks. ⇒ **A trade-off's cheap side and a sibling's gap are both dated. Write the date and the tree, or write the test that fails when it changes** — and when a trade-off's price is *"only a round trip"*, the thing to re-check on a substrate move is the trade-off, not just the code. ⭐ Both were corrected **in place rather than deleted**, because in each case what the paragraph got wrong is the useful part. | D28, D12, D19 |
+
+*Enforcement (AP131):* `shellboot/mount_byte_road_largefile_test.go` — a 3 MiB
+multi-chunk file under the SHIPPED grant set, paired with a negative arm that drops
+one operation from one entry and **asserts the 403 text** rather than the file's
+absence. The fixture is named `.dat` and the header says why. ⚠ **No gate can ask
+whether a corpus is uniform in a property that matters** — what is checkable is the
+pairing: a negative arm over a multi-step mechanism needs a positive arm over the
+same mechanism (AP128's rule) *and* a stated vacuity property. The review question
+is in §4.
+
+*Enforcement (AP132):* none, and that is the finding — a comment cannot be gated.
+What is checkable is the shape it hides: `workbench/blob_resolve_outbound_scope_test.go`
+fails if the byte road's declared authority narrows, and `publish`'s suite fails if a
+minted root's closure is not made addressable. ⇒ **When a comment argues a trade-off
+whose cheaper side is somebody else's behaviour, land the arm that fails when they
+change it.**
 
 *Enforcement (AP126):* `workbench/blob_resolve_routing_test.go` — three arms.
 `TestBlobResolveMountsAreKeyedOnTheSourcePeer` asserts that a prefix routes for the

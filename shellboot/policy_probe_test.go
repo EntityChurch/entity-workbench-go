@@ -57,8 +57,23 @@ func TestProbe_PolicyTableAuthorizesSync_NoOpenAccess(t *testing.T) {
 			Resources:  types.CapabilityScope{Include: []string{"system/content"}},
 		},
 		{
+			// ⛔ **`get-request` was added here on 2026-11-22, and this probe
+			// was GREEN without it.** The copy said `read` alone — what
+			// `SyncSenderGrants` shipped until the mount byte road landed —
+			// and this file's header says a drift between the copy and the
+			// product is itself the finding. It was, and the suite could not
+			// see it: the fixture below is a few dozen bytes, so `read`
+			// carries the chunks inline (CONTENT §4.3, ≤ 64 KiB) and hop 2
+			// never dispatches. **The drift was real and the fixture was too
+			// small to expose it.**
+			//
+			// `mount_byte_road_largefile_test.go` is the arm that does: a
+			// 3 MiB file, and a negative half that drops exactly this
+			// operation and asserts the 403. **Do not "simplify" these
+			// probes by sharing `SyncSenderGrants`** — the copy is the
+			// point, and keeping it current is what it costs.
 			Handlers:   types.CapabilityScope{Include: []string{"local/files"}},
-			Operations: types.CapabilityScope{Include: []string{"read"}},
+			Operations: types.CapabilityScope{Include: []string{"read", "get-request"}},
 			Resources:  types.CapabilityScope{Include: []string{"*"}},
 		},
 		{
@@ -280,8 +295,10 @@ func TestProbe_PolicyWrittenAfterConnect(t *testing.T) {
 			Resources:  types.CapabilityScope{Include: []string{"system/content"}},
 		},
 		{
+			// Both operations, same reason as the copy in
+			// TestProbe_PolicyTableAuthorizesSync_NoOpenAccess above.
 			Handlers:   types.CapabilityScope{Include: []string{"local/files"}},
-			Operations: types.CapabilityScope{Include: []string{"read"}},
+			Operations: types.CapabilityScope{Include: []string{"read", "get-request"}},
 			Resources:  types.CapabilityScope{Include: []string{"*"}},
 		},
 		{

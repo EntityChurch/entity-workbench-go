@@ -1,8 +1,16 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-21 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-22 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §77 first — it is the newest.** ⛔ **Its item 1 is the one to read even if
+> **STARTING WORK? Read §78 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> if nothing else:** content this host holds and has not **bound** at `{namespace}/{hex(H)}` is
+> unservable to anybody, itself included — and the answer is **not** *bind everything*: a mounted
+> file's bytes MUST NOT be bound, a published root's closure MUST be, and a mirror's carried bodies
+> are bound by the gather. **73 failures across three suites were that one sentence; the tree is
+> now at 1.** Two shipped bugs came out of it, both grants that read as correct. **The sequenced
+> backlog is `docs/status/HANDOFF-2026-11-22-a-…` §6.** Then §77.
+>
+> **§77.** ⛔ **Its item 1 is the one to read even if
 > nothing else:** the grant for a REVISION operation is **not** a REVISION grant — every version,
 > snapshot and base it names is admitted in the `system/tree` `get` frame, so the obvious grant
 > passes the operation's own check and then fails the admission of everything it reads. Three
@@ -11,7 +19,9 @@ _Updated: 2026-11-21 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > grants **works**, and the grant set is now in the tree. ⛔ **The largest red is not ours to fix
 > alone** — every by-hash read road is gated by a content-namespace binding this host
 > writes on one road only — **73 failures across three suites, one family**, and the publish
-> corridor's half is ours to build. **The sequenced backlog is `docs/status/HANDOFF-2026-11-21-a-…` §6.**
+> corridor's half is ours to build. ⚠ **That last sentence is corrected by §78: all 73 were
+> ours**, two of them shipped product bugs, and the one road that was not ours (the mount byte
+> road) had been built at core-go two weeks earlier. **The sequenced backlog is `docs/status/HANDOFF-2026-11-21-a-…` §6.**
 > Then §76.
 >
 > **§76.** ⛔ **Its item 1 is the one to read even if
@@ -336,6 +346,53 @@ _Updated: 2026-11-21 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > project's own state lives in `docs/status/`, which publishes nothing: dated snapshots,
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
+
+## §78 NEW (2026-11-22) — a binding is what makes bytes readable, 73 reds were one sentence, and the three roads want three DIFFERENT answers
+
+**Sequenced backlog: `docs/status/HANDOFF-2026-11-22-a-…` §6.** The tree went from **73 failures
+across three suites to 1**.
+
+> **The sentence:** content a host holds and has not bound at `{namespace}/{hex(H)}` is unservable
+> to anybody — **including itself**. `EXTENSION-CONTENT` §6.4.2 binds each *ingested* hash there;
+> §6.4.1's namespace-scoped topology makes `system/content:get` serve a hash only when it is bound
+> under the namespace the caller named. **The store is where bytes live; the binding is what makes
+> them addressable.**
+
+⭐ **And the answer is NOT "bind everything."** Three roads, three different right answers, and
+getting one wrong is how a person's files become hash-addressable to strangers:
+
+| road | answer |
+|---|---|
+| a mounted file's bytes | **MUST NOT be bound** — read through the folder (`local/files:read`, then `local/files:get-request`) |
+| a published root's closure | **MUST be bound**, by the publishing act |
+| a mirror's carried bodies | **bound**, by the gather |
+
+**What closed:** `shellboot` 25 → **0**, `publish` 26 → **0**, `shellcmd` 22 → **1**, `entitysdk`
+2 → **0**, `workbench` 8 → **0** (and those eight were core-go's self-grant deletion meeting a
+stale harness, not our diff — verified by stashing it). `make reachability` ok at 34 subjects;
+`make demo` green on the shipped binary. **Not run: the GUI, `crossimpl-go`, `consume-live`** — the
+cross-impl corridor is **unknown, not healthy**.
+
+**Two shipped bugs found and fixed**, both of them grants that read as correct:
+`workbench.PublicSiteGrants` named `system/content` without `system/content/*`, so **a public site
+nobody we granted could read** — the per-leaf check refuses every hash and answers it as *not
+held*, never 403. And a live publish never made its own closure addressable, so every live walk
+died at depth 0 blaming the origin for not serving nodes it held and had not published.
+
+⛔ **One exposure closed that nobody had chosen.** The old byte road ingested what it fetched, and
+an ingest writes the binding — so **every mounted file a peer received used to become
+hash-addressable on the receiver**, servable to anyone that receiver had granted `content:get`.
+
+⚠ **The watermark lesson, second instance:** yesterday's scan was taken at an **unfetched** tip and
+said *"nothing names us"*. Their remote held 21 files that day, and the nineteenth answered the ask
+blocking 26 failures. Both trackers now record the tip **and** the word *fetched*.
+
+**Ratchet:** **AP131** (a fixture's size and name are unstated claims), **AP132** (a judgement
+about another tree is a dated observation), **D30** (a fixture's properties are part of the
+claim — earned on three mechanisms with nothing in common). Review question 7 gains the vacuity
+sentence.
+
+---
 
 ## §77 NEW (2026-11-21) — a grant for an operation is not a grant of what it reads, and the kernel moved twice while we worked
 

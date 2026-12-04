@@ -450,3 +450,26 @@ session back to reading kernel source.
 
 ⇒ and the standing line, earned again: **a clean outbox scan answers *what am I owed*, not *what
 moved under me*.** 29 core-go packets across this window, not one naming us, and two suites went red.
+
+## ⛔ Two fixture properties that delete a code path from this suite (2026-11-22)
+
+- **≤ 64 KiB.** `local/files:read` includes a file's chunks inline at or below
+  `types.MinChunkSize` (CONTENT §4.3). Every fixture file in this repo is a line of text, so the
+  whole `get-request` leg of the mount byte road was unexercised while 21 suites went green on
+  it. **Any delivery arm that matters needs a fixture above the threshold**
+  (`shellboot/mount_byte_road_largefile_test.go`, 3 MiB).
+- **`*.bin` (and `*.exe *.so *.o *.a *.class *.pyc`, `.git`, `node_modules`, `target`, `dist`,
+  `build`, `vendor`, `.venv`, `__pycache__`).** `shellcmd.defaultMountExclude` is applied by
+  **every** mount unless the caller passes `-exclude`. A fixture with one of those names is never
+  ingested, so a sync arm over it measures nothing — and a NEGATIVE arm passes. Use `.dat` or
+  `.txt`. Cost: one debugging round, caught only because the positive arm failed beside it.
+
+⇒ **D30**, and the review question in the charter's §3: *what property of the fixture would make
+this arm vacuous?*
+
+## Keep the whole output of a suite you are about to read
+
+`make test-shellcmd 2>&1 | tail -30` discards the `--- FAIL` list and keeps the final log lines,
+which are kernel trace, so a 6-minute run produces no usable information and has to be repeated.
+`make test-each` writes `.test-logs/<suite>.log` for exactly this reason — **prefer it**, or
+`grep -E '^--- FAIL|^ok|^FAIL'` rather than `tail`.

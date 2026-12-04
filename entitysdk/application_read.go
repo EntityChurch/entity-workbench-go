@@ -333,7 +333,15 @@ func (a *AppPeer) ResolveApplicationPayload(ctx context.Context, cat Catalog, he
 				payload, nsKey, cat.Data.ContentNamespace))
 	}
 
-	if err := a.ContentAt(cat.Publisher).FetchBlobClosure(ctx, payload); err != nil {
+	// ⭐ **The namespace the catalog DECLARED, not the default.** This call
+	// passed no namespace until 2026-11-22 and the helper hard-coded
+	// `system/content` — eight lines below a check that resolves the
+	// binding under `cat.Data.ContentNamespace`. So the code verified the
+	// payload was bound where the catalog said, then fetched it from
+	// somewhere else, and the two agreed only because every publisher used
+	// the default. A declared field read by one check and ignored by the
+	// next is the quiet half of AP125's shape.
+	if err := a.ContentAt(cat.Publisher).FetchBlobClosure(ctx, cat.Data.ContentNamespace, payload); err != nil {
 		return PayloadBlob{}, WrapError(StatusOf(err), "payload_fetch_failed",
 			fmt.Sprintf("fetch the payload closure for %s from %s", payload, cat.Publisher), err)
 	}

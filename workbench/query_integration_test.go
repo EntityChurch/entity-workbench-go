@@ -3,35 +3,32 @@ package workbench
 import (
 	"testing"
 
-	"go.entitychurch.org/entity-core-go/core/peer"
-	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
-	"go.entitychurch.org/entity-core-go/ext/query"
+
+	"entity-workbench-go/entitysdk"
 )
 
-// TestQueryIntegration_RealPeer tests query through a real peer with
-// the query handler registered — same setup as console/main.go.
+// TestQueryIntegration_RealPeer tests query through a peer assembled the
+// way the application assembles one.
+//
+// ⚠ **"Real peer" used to mean `peer.New` plus a hand-wired query
+// maintainer**, which is not the peer any binary here builds: it carries
+// no peer-owner self-capability. See `query_model_test.go::testQueryModel`
+// for what that cost once core-go deleted the default self-grant — eight
+// green-to-red tests that all read as a broken index while the product
+// road was fine.
 func TestQueryIntegration_RealPeer(t *testing.T) {
-	cs := store.NewMemoryContentStore()
-	qm := query.NewIndexMaintainer(cs)
-	qh := query.NewHandler(qm.TypeIndex(), qm.ReverseHashIndex(), qm.PathLinkIndex(), cs)
-
-	p, err := peer.New(
-		peer.WithStore(cs),
-		peer.WithNamedSyncHook("query", qm.OnTreeChange),
-		peer.WithHandler("system/query", qh),
-	)
+	ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{})
 	if err != nil {
-		t.Fatalf("peer: %v", err)
+		t.Fatalf("CreatePeer: %v", err)
 	}
-	defer p.Close()
+	defer ap.Close()
 
-	ex := NewExecutor(p.Registry(), p.Store(), p.LocationIndex(), p.PeerID())
-	st := NewStore(p.Store(), p.LocationIndex())
-	pc := NewPeerContext(ex, st)
+	ex := ap.Executor()
+	st := ap.Store()
 
-	// Seed via Level 0 store — writes fire emits so the query
-	// extension sees them.
+	// Seeded through the L1 store, which routes through the notifying
+	// index, so the query extension's sync hook sees each write.
 	if _, err := st.Put("test/alpha", "doc/paper", map[string]string{"title": "Alpha"}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -69,9 +66,8 @@ func TestQueryIntegration_RealPeer(t *testing.T) {
 		t.Fatalf("count = %d, want 2", count)
 	}
 
-	// QueryModel on real peer
-	_ = pc // cache removed
-	m := NewQueryModel(pc)
+	// QueryModel on the same peer
+	m := NewQueryModel(NewPeerContext(ex, st))
 	m.TypeFilter = "doc/paper"
 	m.Execute()
 	if m.LastError != "" {

@@ -94,7 +94,13 @@ func grantsFor(scope grantScope, prefix string) []types.GrantEntry {
 		{
 			Handlers:   types.CapabilityScope{Include: []string{"system/content"}},
 			Operations: types.CapabilityScope{Include: []string{"get"}},
-			Resources:  types.CapabilityScope{Include: []string{"system/content"}},
+			// Both patterns: the bare form is the dispatch's resource
+			// target, `system/content/*` is `-L`'s per-leaf check at
+			// `{namespace}/{hex(H)}`. One without the other refuses every
+			// hash and reports it as not held.
+			Resources: types.CapabilityScope{Include: []string{
+				"system/content", "system/content/*",
+			}},
 		},
 	}
 }

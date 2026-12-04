@@ -182,6 +182,117 @@ func (cc *ContentClient) Get(ctx context.Context, hashes []hash.Hash) (ContentGe
 	}, nil
 }
 
+// IngestEntities makes entities SERVABLE BY HASH under this client's
+// namespace, and that is the only thing it is for.
+//
+// # What it buys, stated as the fact it is
+//
+// `EXTENSION-CONTENT` §6.4.2 binds each ingested hash into the tree at
+// `{namespace}/{hex(H)}`, and §6.4.1's namespace-scoped topology — a
+// **MUST for any multi-party deployment** — makes `system/content:get`
+// serve a hash **only** when it is bound under the namespace the caller
+// named. ⇒ An entity in the store with no such binding is *not held* to
+// every reader there is, **including a reader on this same peer**. The
+// store is where bytes live; the binding is what makes them addressable.
+//
+// ⛔ **This is the sentence 73 test failures across three suites turned
+// out to be**, and it is why this method exists rather than a `Store.Put`:
+// the mount road (a folder's bytes, which must NOT be bound here —
+// DOMAIN-LOCAL-FILES §3.2 item 4), the publish corridor (a signed root's
+// closure, which MUST), and the feed rows were one cause wearing five
+// messages.
+//
+// `root` may be the zero entity, in which case only `included` is
+// ingested. The returned hash is the root's, zero when there is no root.
+//
+// **Batched, because one envelope is one frame.** A large site's closure
+// is hundreds of entities and `get-request`-style frame budgets apply to
+// any dispatch that could leave the process; the batch size is a
+// conservative count rather than a measured byte budget, since the
+// alternative is an encoder-sized guess at where the limit is.
+func (cc *ContentClient) IngestEntities(
+	ctx context.Context,
+	root entity.Entity,
+	included []entity.Entity,
+) (hash.Hash, int, error) {
+	const batch = 128
+
+	// ⚠ **EVERY envelope carries a root, and an envelope with only
+	// `included` is refused** — `400 invalid_params: could not decode
+	// envelope`, because the handler's decode arm tests
+	// `env.Root.Type == ""` and treats it as a malformed envelope rather
+	// than as an empty-rooted one (`ext/content/handler.go`
+	// `ingestEnvelope`). So a batch's first entity is its root. That is
+	// not a workaround: the §6.3 result carries `root_hash` and the root
+	// back for chain composition, so an envelope without one has nothing
+	// to answer with.
+	all := included
+	if root.Type != "" {
+		all = append([]entity.Entity{root}, included...)
+	}
+	if len(all) == 0 {
+		return hash.Hash{}, 0, nil
+	}
+
+	var rootHash hash.Hash
+	count := 0
+	for i := 0; i < len(all); i += batch {
+		end := i + batch
+		if end > len(all) {
+			end = len(all)
+		}
+		env := entity.Envelope{Root: all[i]}
+		if end > i+1 {
+			env.Included = make(map[hash.Hash]entity.Entity, end-i-1)
+			for _, e := range all[i+1 : end] {
+				env.Included[e.ContentHash] = e
+			}
+		}
+		h, n, err := cc.ingestEnvelope(ctx, env)
+		if err != nil {
+			return rootHash, count, err
+		}
+		if i == 0 && root.Type != "" {
+			rootHash = h
+		}
+		count += n
+	}
+	return rootHash, count, nil
+}
+
+func (cc *ContentClient) ingestEnvelope(ctx context.Context, env entity.Envelope) (hash.Hash, int, error) {
+	envRaw, err := ecf.Encode(env)
+	if err != nil {
+		return hash.Hash{}, 0, WrapError(500, "encode_envelope", "encode ingest envelope", err)
+	}
+	raw := cbor.RawMessage(envRaw)
+	paramEnt, err := types.ContentIngestRequestData{Envelope: &raw}.ToEntity()
+	if err != nil {
+		return hash.Hash{}, 0, WrapError(500, "encode_request", "encode ContentIngestRequest", err)
+	}
+	// The resource target IS the namespace the bindings are written
+	// under, and it must be the one a reader names on its `get`. See
+	// IngestBlob for the same line and the same reason.
+	resource := &types.ResourceTarget{Targets: []string{"system/content"}}
+	resp, err := cc.ap.executor.ExecuteOnResource(cc.contentURI, "ingest", paramEnt, resource)
+	if err != nil {
+		return hash.Hash{}, 0, err
+	}
+	if resp == nil {
+		return hash.Hash{}, 0, NewError(500, "no_response",
+			fmt.Sprintf("%s:ingest: no response", cc.contentURI))
+	}
+	if resp.Status >= 400 {
+		return hash.Hash{}, 0, NewError(resp.Status, "ingest_failed",
+			fmt.Sprintf("%s:ingest returned %d", cc.contentURI, resp.Status))
+	}
+	var result types.ContentIngestResultData
+	if err := ecf.Decode(resp.Entity().Data, &result); err != nil {
+		return hash.Hash{}, 0, WrapError(500, "decode_result", "decode ContentIngestResult", err)
+	}
+	return result.RootHash, int(result.IngestedCount), nil
+}
+
 // FetchBlobClosure drives content.EnsureClosure against the target
 // peer's system/content handler. Returns nil when the blob and all its
 // chunks are present locally; returns an *Error with the partial-sync
@@ -195,13 +306,27 @@ func (cc *ContentClient) Get(ctx context.Context, hashes []hash.Hash) (ContentGe
 //
 // Idempotent + resumable: chunks already in the local content store
 // are skipped (the receiver checks local presence before requesting).
-func (cc *ContentClient) FetchBlobClosure(ctx context.Context, blobHash hash.Hash) error {
+// ⚠ **`namespace` became a parameter on 2026-11-22**, for the same reason
+// [ContentClient.IngestBlob]'s did: under `EXTENSION-CONTENT` §6.4.1 the
+// namespace is what `get` is authorized and resolved against, so a fetcher
+// has to name the one the publisher bound into. `system/content` is the
+// published default; a folder's bytes live in
+// `filesplane.ContentNamespace(id)`. Hard-coding the default here made the
+// folder road fetch from the namespace a public-site grant covers — which
+// worked only because everything was bound there.
+func (cc *ContentClient) FetchBlobClosure(ctx context.Context, namespace string, blobHash hash.Hash) error {
+	if namespace == "" {
+		return NewError(400, "namespace_required",
+			"a closure fetch names the namespace the publisher bound these hashes in "+
+				"(CONTENT §6.4.1): `system/content` for published content, "+
+				"`filesplane.ContentNamespace(id)` for one folder's bytes")
+	}
 	disp := &executorDispatcher{
 		executor:   cc.ap.executor,
 		contentURI: cc.contentURI,
 		cs:         cc.ap.peer.Store(),
 	}
-	if err := content.EnsureClosure(ctx, disp, blobHash, "system/content"); err != nil {
+	if err := content.EnsureClosure(ctx, disp, blobHash, namespace); err != nil {
 		var se *content.StatusError
 		if errors.As(err, &se) {
 			return NewError(se.Status, se.Code,
@@ -310,13 +435,33 @@ func decodeBlob(ent entity.Entity, out *types.ContentBlobData) error {
 // and deliberately did **not** add an L0 helper that writes the binding,
 // because that would bypass the tree handler's own effects — which means
 // *dispatch* is the only road to a bound hash, and this method is it.
+// ⚠ **`namespace` became a parameter on 2026-11-22 and there is no
+// one-argument form on purpose.** It used to be hard-coded to
+// `"system/content"`, which is the canonical default and therefore the
+// right answer for anything PUBLISHED and the wrong answer for anything
+// else: a public-site grant has to name `system/content` and
+// `system/content/*` to work at all (`-L`'s per-leaf check), so every hash
+// bound in the default namespace is reachable by whoever holds that grant.
+// A folder's bytes belong in a namespace of their own
+// (`filesplane.ContentNamespace`), and making the caller say which keeps
+// *published* and *private* from sharing one boundary. Arch's `W-21s-1`;
+// core-go's no-alias rename of `StoreBlob` is the precedent for breaking
+// the signature rather than adding a defaulted sibling.
 func (cc *ContentClient) IngestBlob(
 	ctx context.Context,
+	namespace string,
 	data []byte,
 	ranges []chunker.ChunkRange,
 	chunking uint64,
 	chunkSize uint64,
 ) (hash.Hash, error) {
+	if namespace == "" {
+		return hash.Hash{}, NewError(400, "namespace_required",
+			"ingest needs the namespace to bind under: it is the authorization "+
+				"boundary for the bytes (CONTENT §6.4.1) and the name a reader must "+
+				"supply on `get`. `system/content` is the published default; a folder's "+
+				"bytes take `filesplane.ContentNamespace(id)`.")
+	}
 	blobEnt, chunkEnts, err := content.BuildBlob(data, ranges, chunking, chunkSize)
 	if err != nil {
 		return hash.Hash{}, WrapError(500, "build_blob", "build blob + chunks", err)
@@ -339,11 +484,11 @@ func (cc *ContentClient) IngestBlob(
 
 	// The resource target IS the namespace the binding is written under
 	// — `ExtractResourcePath` on the handler side — so it has to match
-	// what Get asks for. Both are "system/content", the §6.4.2 canonical
-	// default namespace. An EMPTY resource would short-circuit the
-	// binding entirely and leave the legacy flat-KV topology, which is
-	// the silent half-ingest this method exists to prevent.
-	resource := &types.ResourceTarget{Targets: []string{"system/content"}}
+	// what Get asks for. An EMPTY resource would short-circuit the binding
+	// entirely and leave the legacy flat-KV topology, which is the silent
+	// half-ingest this method exists to prevent; the guard above refuses
+	// an empty namespace for the same reason.
+	resource := &types.ResourceTarget{Targets: []string{namespace}}
 	resp, err := cc.ap.executor.ExecuteOnResource(cc.contentURI, "ingest", paramEnt, resource)
 	if err != nil {
 		return hash.Hash{}, err

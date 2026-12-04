@@ -383,6 +383,52 @@ func FolderPath(id string) string { return ContentPrefix(id) + FolderRecordName 
 // matches a sibling folder whose ID shares a leading substring.
 func ContentPrefix(id string) string { return Prefix + id + "/" }
 
+// ContentNamespace is the `system/content` NAMESPACE one folder's bytes are
+// ingested into — the resource target of the `ingest` that binds each hash
+// at `{namespace}/{hex(H)}` per `EXTENSION-CONTENT` §6.4.2, and the one a
+// reader of that folder names on its `get`.
+//
+// # Why it is outside `system/content/`, which is the whole point
+//
+// §6.4.1's namespace-scoped topology makes the namespace the authorization
+// boundary for bytes, and a boundary is only a boundary if a grant can name
+// one side without naming the other. **`system/content` is where PUBLISHED
+// closures are bound** — it has to be, because it is the canonical default
+// and therefore the only namespace a stranger's conforming consumer knows
+// how to ask for. And a public-site grant needs `system/content/*` as well
+// as the bare form, because `-L`'s per-leaf check runs at
+// `{namespace}/{hex(H)}`.
+//
+// ⛔ **So a folder namespace nested under `system/content/` would be
+// covered by every public-site grant we write.** `system/content/*` is a
+// subtree pattern; `system/content/files/{id}/00ab…` is inside it.
+// Publishing a site would hand every peer that can dial us by-hash access
+// to every mounted-free folder's bytes. That is not a hypothetical: the
+// bare-namespace-only grant this repo shipped until 2026-11-22 authorized
+// nothing at all, and the moment it was fixed to work it would have
+// authorized this too.
+//
+// ⇒ **The folder bytes live in the application's own subtree**, and the two
+// namespaces are siblings rather than parent and child. Arch asked for
+// exactly this as `W-21s-1` — *bind a shared folder's bytes in a namespace
+// of their own, and narrow the grant to it* — under
+// `PROPOSAL-APP-CONVENTION-FILES` Amendment 4 to DRAFT 6, whose `A4-2` says
+// a grant over `system/content/*` **MUST NOT** be written for another
+// person.
+//
+// ⚠ **Nothing requires a namespace to sit under `system/content/`.** The
+// namespace is the dispatch's resource target, read by the handler as
+// `hctx.ExtractResourcePath()` and used verbatim in the binding path
+// (`content.BindingPath`); core-go's `system/content` is a default, not a
+// root. A reader of a folder names this path the same way it would name any
+// other.
+func ContentNamespace(id string) string { return ContentNamespacePrefix + id }
+
+// ContentNamespacePrefix is the parent of every folder's content namespace.
+// Exported so a grant writer can say *"this folder and no other"* and a
+// reader of the tree can tell these bindings from anything else.
+const ContentNamespacePrefix = "app/workbench/files/content/"
+
 // ErrReservedName is the sentinel for a file path that would collide with
 // the folder record's reserved name.
 var ErrReservedName = errors.New("filesplane: reserved name")

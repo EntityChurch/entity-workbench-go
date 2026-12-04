@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,14 +47,28 @@ type SignedRoot struct {
 	// TrieRoot is the CHAMP trie root the published root commits to.
 	TrieRoot hash.Hash
 	// ClosureSize is how many distinct hashes the §6.5.3 publish-side
-	// closure obligation contributed to the emitted content set (trie
-	// root + interior nodes + leaf-bound hashes).
+	// closure obligation contributed (trie root + interior nodes +
+	// leaf-bound hashes).
 	//
-	// Static projection only. A live read pulls the closure a node at a
-	// time over `system/content:get`, so nothing collects it publisher-side
-	// and this stays zero — which is a real difference between the two
-	// projections rather than a gap in the reporting.
+	// ⚠ **It said "static projection only … a live read pulls the closure
+	// a node at a time, so nothing collects it publisher-side and this
+	// stays zero", and that was the defect rather than a difference.**
+	// Pulling a node at a time is what a READER does; it says nothing
+	// about whether the nodes are fetchable, and under
+	// `EXTENSION-CONTENT` §6.4.1 they were not. The closure is now
+	// collected on both roads because the publishing act binds it — see
+	// [bindClosureAddressable].
 	ClosureSize int
+
+	// Addressable is how many of those entities this publish BOUND at
+	// `{namespace}/{hex(H)}`, which is the only thing that makes one
+	// fetchable by hash (`EXTENSION-CONTENT` §6.4.2).
+	//
+	// It is reported separately from ClosureSize because the two answer
+	// different questions — *what does the root commit to* and *what can
+	// a reader get* — and for three weeks they had different answers
+	// while only the first was printed.
+	Addressable int
 
 	// Bindings is how many tree bindings the root commits to. It is the
 	// number [prepareMint] refuses on when it is zero, carried out so a
@@ -189,6 +204,64 @@ func mintSignedRoot(ap *entitysdk.AppPeer, prefix string, entries []store.Locati
 	// The self-tag is core-go's too: a RootTracker in this process must
 	// skip our writes, or binding the published-root under a tracked
 	// prefix advances the tracked root, which republishes, forever.
+	sr := SignedRoot{
+		Root:        rootEnt,
+		Signature:   sigEnt,
+		Data:        data,
+		TrieRoot:    trieRoot,
+		PriorPrefix: prev.Prefix,
+	}
+
+	// ⭐ MAKE THE CLOSURE ADDRESSABLE, BEFORE THE HEAD IS VISIBLE.
+	//
+	// A live consumer walks the trie by HASH: `system/tree:get` for the
+	// key, then `system/content:get` for each CHAMP node and each bound
+	// body. Under `EXTENSION-CONTENT` §6.4.1's namespace-scoped topology
+	// — a MUST for any multi-party deployment — `get` serves a hash only
+	// when it is bound at `{namespace}/{hex(H)}`, and `tree.BuildTrie`
+	// writes its nodes to the STORE, which is not that.
+	//
+	// ⛔ **So until 2026-11-22 a live publish advertised a root whose
+	// closure nothing could fetch** — 25 `publish` failures reading *"the
+	// signed root commits to CHAMP node X at depth 0, and this origin
+	// does not serve it (§6.5.3 makes the closure of `root_hash` a
+	// publish-side MUST)"*. The refusal was right and the accusation was
+	// backwards: the origin HELD every node and had published none of
+	// them. §6.5.3 is a MUST about addressability, and the static road
+	// was discharging it by writing files while the live road discharged
+	// it with nothing.
+	//
+	// **This is what publication IS**, in arch's words for the folder
+	// case (`DOMAIN-LOCAL-FILES` v1.6 DRAFT 4 §3.4): the explicit act
+	// that makes bytes hash-addressable. The mount road is the same
+	// sentence read the other way — a mounted file's chunks MUST NOT be
+	// bound here (§3.2 item 4), because nobody published them.
+	//
+	// ⚠ **In `mintSignedRoot` and not in [MintRoot], deliberately.**
+	// `MintRoot` is the live road and [Publish] is the static one, and
+	// both call this function — which is the whole reason it exists
+	// (`live_and_static_test.go`: a second way to produce the artifact the
+	// trust argument hangs off is the thing that must not exist). Putting
+	// it on the live entry point alone would mean a peer that ran
+	// `Publish` served a directory and refused its own live readers, and
+	// `TestLiveAndStatic_SameSiteSameBytesDifferentLocators` is the arm
+	// that reads both roads out of one act.
+	//
+	// Ordered before the two bindings below for the reason their own
+	// comment gives: the published-root binding is what makes a head
+	// visible, and a consumer that sees a head whose closure is not yet
+	// addressable gets a mid-walk 404 on a root that is about to be fine.
+	closure, err := collectClosure(cs, entries, Opts{})
+	if err != nil {
+		return SignedRoot{}, err
+	}
+	addSignedRootClosure(cs, &sr, closure)
+	published, err := bindClosureAddressable(ap, closure, rootEnt.ContentHash, sigEnt.ContentHash)
+	if err != nil {
+		return SignedRoot{}, err
+	}
+	sr.Addressable = published
+
 	ctx := &store.MutationContext{
 		AuthorHash:     ap.RawPeer().Identity().ContentHash,
 		HandlerPattern: publishedroot.PublisherHandlerPattern,
@@ -201,13 +274,68 @@ func mintSignedRoot(ap *entitysdk.AppPeer, prefix string, entries []store.Locati
 		return SignedRoot{}, err
 	}
 
-	return SignedRoot{
-		Root:        rootEnt,
-		Signature:   sigEnt,
-		Data:        data,
-		TrieRoot:    trieRoot,
-		PriorPrefix: prev.Prefix,
-	}, nil
+	return sr, nil
+}
+
+// bindClosureAddressable dispatches `system/content:ingest` for every
+// entity in a published root's closure, which binds each one at
+// `{namespace}/{hex(H))}` per `EXTENSION-CONTENT` §6.4.2 and is what
+// makes it fetchable by hash.
+//
+// **Dispatched, never an L0 store write, and core-go closed that door
+// deliberately.** We asked them for a helper that writes the binding
+// directly (`K-20b-1` option (a)); they declined it, because an L0 tree
+// write skips the tree handler's own effects — history and subscriptions
+// — which is a quieter version of the same trap. `content.StoreBlob` is
+// store-only and says so in its doc now; `system/content:ingest` is the
+// road to content a peer will serve.
+//
+// Idempotent: re-publishing re-binds the same paths to the same hashes.
+func bindClosureAddressable(ap *entitysdk.AppPeer, closure map[hash.Hash]entity.Entity, byPath ...hash.Hash) (int, error) {
+	if len(closure) == 0 {
+		return 0, nil
+	}
+	// ⛔ **The two entities that are reachable BY PATH are not bound here,
+	// and that is a ruling** (arch `ROUTING-2026-11-22-c-entity-workbench-go-…`
+	// answering `A-21a-3`): *"Do not bind signatures a second time in
+	// `system/content`. A second binding is a second thing to grant and
+	// revoke, and the first one is already readable to anyone whose grant
+	// covers its path."*
+	//
+	// The published-root entity sits at `system/peer/published-root` and
+	// its signature at V7 §3.5's `system/signature/{hex}`; a reader resolves
+	// both through `system/tree:get` with `mode: "entity"`, which is the
+	// one-hop road `fetch.LeafEntitySource` now takes. Everything else in
+	// the closure — the CHAMP nodes and the bound bodies — is reachable by
+	// hash and nothing else, so it must be bound.
+	//
+	// ⚠ The static emit still writes files for all of them. A file is not
+	// a tree binding and carries no grant, so the two roads differ here on
+	// purpose.
+	skip := make(map[hash.Hash]bool, len(byPath))
+	for _, h := range byPath {
+		if !h.IsZero() {
+			skip[h] = true
+		}
+	}
+	ents := make([]entity.Entity, 0, len(closure))
+	for h, ent := range closure {
+		if skip[h] {
+			continue
+		}
+		// The hash is the map's key, which is what the emit side writes
+		// its filenames from; carrying it on the entity is what lets the
+		// SDK batch by hash without recomputing every one.
+		ent.ContentHash = h
+		ents = append(ents, ent)
+	}
+	_, n, err := ap.Content().IngestEntities(context.Background(), entity.Entity{}, ents)
+	if err != nil {
+		return n, fmt.Errorf("publish: making the signed root's closure addressable "+
+			"(system/content:ingest of %d entities): %w — the root would advertise a "+
+			"closure no reader could fetch, so this refuses rather than publishing it", len(ents), err)
+	}
+	return n, nil
 }
 
 // priorPublishedRoot reads the published-root this peer already has

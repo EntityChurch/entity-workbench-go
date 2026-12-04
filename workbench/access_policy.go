@@ -261,8 +261,17 @@ func SyncSenderGrants(folders []SharedScope) []types.GrantEntry {
 			Resources:  types.CapabilityScope{Include: []string{"system/content"}},
 		},
 		{
+			// `get-request` is the BYTE grant, and it is the one that was
+			// missing for two weeks (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §3.2
+			// item 5, arch `-21-s` §1). `read` is still load-bearing: it
+			// is the subscription engine's traversal AND the only route to
+			// the blob entity, which `get-request` requires its caller to
+			// already hold. Both operations, and the negative that the
+			// resources stay scoped to the shared folder, are measured in
+			// `blob_resolve_outbound_scope_test.go`; the cross-peer half —
+			// a byte that actually arrives — is `shellboot`'s.
 			Handlers:   types.CapabilityScope{Include: []string{"local/files"}},
-			Operations: types.CapabilityScope{Include: []string{"read"}},
+			Operations: types.CapabilityScope{Include: []string{"read", "get-request"}},
 			Resources:  types.CapabilityScope{Include: fileRes},
 		},
 		{

@@ -55,19 +55,32 @@ package shellboot_test
 // (`bindHashTreePresence`) and not the get half (`handleGet` is a bare
 // store lookup with no namespace consult).
 //
-// ⚠ **And as of the 2026-11-03 `A-20` ruling, the namespace route is not the
-// fix anyway** — the draft rejects a per-folder content namespace by name and
-// prescribes `local/files:get-request` instead, which core-go does not
-// implement either. Both roads are blocked, for two different reasons. The
-// whole analysis is on
-// [TestShareScope_WeRunTheSingleTrustDomainTopology]; read it before planning
-// any work here, because the obvious remediation is the declined one.
+// ⚠ **Two sentences above were true when written and are now wrong, and
+// they are corrected here rather than deleted, because what they got wrong
+// is the useful part.** They said the per-folder namespace route was
+// declined *and* that `local/files:get-request` "core-go does not implement
+// either", so "both roads are blocked".
 //
-// So the arms below measure the boundary that is load-bearing RIGHT NOW:
-// with content-get unenforced, an unshared file is confidential because its
-// hash is undiscoverable, and the tree is what discloses hashes. Narrow the
-// tree grant and you close the disclosure path. That is a true statement
-// about this build and NOT a statement about the architecture.
+// ✅ **The `get-request` road was implemented at core-go `f1b94788` on
+// 2026-11-07** — nine days before that paragraph was last read, in a commit
+// citing this repo's own `ROUTING-2026-11-06-c` as what asked for it — and
+// this tree started calling it on 2026-11-22
+// (`workbench/mount_byte_road.go`). Arch confirmed the road and the grant
+// in `ROUTING-2026-11-21-s-entity-workbench-go-…` §1.
+//
+// ⭐ **So the lesson is not that a road was missing. It is that
+// *unimplemented at the sibling* was recorded as a property of the design
+// rather than as a dated observation of somebody else's tree** — and a
+// sibling ships daily. The declined half (a per-folder content namespace)
+// is still declined; the available half stopped being blocked and nothing
+// here noticed for two weeks.
+//
+// So the arms below measure the TREE grant, which is the disclosure
+// boundary either way: the tree is what discloses hashes, and a hash is
+// authority to nothing in both roads. That was a true statement about this
+// build when written and it is still true — but read
+// [TestShareScope_WeRunTheSingleTrustDomainTopology] for what the content
+// topology does now, not for what it could not do then.
 
 import (
 	"context"

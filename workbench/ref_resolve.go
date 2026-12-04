@@ -352,12 +352,37 @@ func bytesForHash(ctx context.Context, c *fetch.Consumer, h hash.Hash, opts RefR
 // localBytesForHash asks this peer's own content store, and answers
 // (zero, false) for every failure — a miss and a fault are the same thing
 // to a caller that is about to try somewhere else.
-func localBytesForHash(ctx context.Context, ap *entitysdk.AppPeer, h hash.Hash) (entity.Entity, bool) {
-	res, err := ap.Content().Get(ctx, []hash.Hash{h})
-	if err != nil {
+//
+// # Why this reads the store and not `system/content:get`
+//
+// ⚠ **It dispatched until 2026-11-22, and a dispatch answers a different
+// question.** `system/content:get` asks *may this hash be SERVED*, which
+// under `EXTENSION-CONTENT` §6.4.1's namespace-scoped topology means *is
+// it bound at `{namespace}/{hex(H)}`* — i.e. *have we published it*. This
+// leg asks *do we HAVE these bytes*, which is the near half of
+// [bytesForHash]'s "any reachable source" and is the whole reason this
+// row needs no link database.
+//
+// ⛔ The two diverged the moment core-go implemented the namespace
+// consult, and the shape of the divergence is the sentence this session
+// kept meeting: **content a host holds and has not bound is unservable to
+// anybody, itself included.** A reader that had fetched a document while
+// it was published, then watched the publisher unbind it, fell through
+// its own cache to the publisher's store and reported the far provenance
+// — measured by `TestRefOutcomes_TheFourLiveRowsAndTheFifthState`, which
+// asserts the provenance string and is the only reason this was visible
+// at all rather than being a silent extra round trip.
+//
+// **An L0 read, with the reason stated (D2).** The hash is re-derived
+// here, not trusted from the store's key, so this leg carries its own
+// argument: no signed root stands behind it, and the hash is the entire
+// claim. A `nil` store is the browser-with-no-peer case and is a miss.
+func localBytesForHash(_ context.Context, ap *entitysdk.AppPeer, h hash.Hash) (entity.Entity, bool) {
+	cs := ap.RawContentStore()
+	if cs == nil {
 		return entity.Entity{}, false
 	}
-	ent, ok := res.Entities[h]
+	ent, ok := cs.Get(h)
 	if !ok {
 		return entity.Entity{}, false
 	}

@@ -101,14 +101,14 @@ This repo runs the entity-OS methodology at the **Full** tier for the Avalonia/.
 — held where conformance alone can't reach a GUI. The framework is `METHODOLOGY.md` (maintained
 upstream, identical in every repo, **carried but not loaded** — open it by trigger); the charter
 below carries the local grounding, and **this repo is one of the worked instances the framework
-was reconciled from** — D1–D11 there are inherited verbatim, D12–D29 here are ours, earned on the
+was reconciled from** — D1–D11 there are inherited verbatim, D12–D30 here are ours, earned on the
 eight crash-hunt commits, two feedback episodes, the 2026-08-18 publisher/connectivity pair, the
 v1.13 adoption trio, the 2026-08-19 cross-impl consume run, the 2026-08-20 reachability audit,
 and the 2026-08-21 crash hunt that found a month-old fatal bug the moment an instrument could
 reach it.
 
 - **Disciplines** (invariants — the *what*): `docs/architecture/DISCIPLINE-CHARTER.md` —
-  D1–D29, the ten review questions, the anti-pattern catalog AP1–AP130, and the promotion
+  D1–D30, the ten review questions, the anti-pattern catalog AP1–AP132, and the promotion
   criteria (§5) that the ecosystem ladder generalizes.
 - **Substrate model** (ground truth): `docs/architecture/MODEL-AVALONIA-RUNTIME.md` — what
   the Avalonia/.NET/Skia/X11 runtime actually does (stack diagram, lifecycle matrix, the

@@ -593,7 +593,66 @@ func WriteMirror(ctx context.Context, ap *entitysdk.AppPeer, plan MirrorPlan) (M
 		return out, fmt.Errorf("writing the mirror head: %w", err)
 	}
 	out.HeadPath, out.HeadHash = headPath, h
+
+	// ⭐ MAKE WHAT WE REPUBLISH FETCHABLE. A mirror exists to be read by a
+	// third party, and a third party reads a body by HASH: `system/tree:get`
+	// at the mirror coordinate, then `system/content:get` for the bytes.
+	// Under `EXTENSION-CONTENT` §6.4.1's namespace-scoped topology that
+	// second read serves a hash only when it is bound at
+	// `{namespace}/{hex(H)}` — and `PutObtainedEntity` binds a TREE path,
+	// which is a different thing.
+	//
+	// ⛔ **Measured before this existed:** `TestGatherReach_WhatAThird
+	// PartyCanReachThroughAMirror` got through both of its first two legs
+	// — the head committed at the derived coordinate, three entries named,
+	// every one referencing the author — and then *"LEG 3: B does not serve
+	// mirrored entry ecf-sha256:…"* for every body. The mirror was
+	// structurally perfect and carried nothing anybody could read.
+	//
+	// **The carried bytes, the pages and the head, because all three are
+	// things we intend somebody else to read.** The carried entities are
+	// the author's and we are republishing them on purpose (§2.3 rule 2 is
+	// about presenting them honestly, not about hiding them); the pages and
+	// head are ours. Nothing a gather does not write is touched.
+	//
+	// Ordered after every tree binding for the reason `publish`'s mint
+	// states: addressability before the pointer that makes a thing
+	// reachable is the safe order, and here the tree writes above are not
+	// a published head — `FeedMirrorTreePath` is reachable only to a reader
+	// that already has our root, which a later mint re-cuts.
+	if err := gatherAddressable(ap, plan, headEnt); err != nil {
+		return out, err
+	}
 	return out, nil
+}
+
+// gatherAddressable binds everything this mirror write authored or
+// carried at `{namespace}/{hex(H)}`, which is what makes it fetchable by
+// hash (`EXTENSION-CONTENT` §6.4.2).
+//
+// A failure is returned rather than logged: a mirror whose bodies cannot
+// be fetched is the exact shape of `FEED-R4`'s *present as unattributed*
+// seen from the other side — a reader finds the entries named, finds
+// nothing behind them, and has no way to tell that from the author
+// withholding.
+func gatherAddressable(ap *entitysdk.AppPeer, plan MirrorPlan, headEnt entity.Entity) error {
+	ents := make([]entity.Entity, 0, len(plan.Carried)+len(plan.Pages)+1)
+	for _, c := range plan.Carried {
+		ents = append(ents, c.Entity)
+	}
+	for _, pg := range plan.Pages {
+		if ent, err := pg.ToEntity(); err == nil {
+			ents = append(ents, ent)
+		}
+	}
+	ents = append(ents, headEnt)
+	if _, _, err := ap.Content().IngestEntities(context.Background(), entity.Entity{}, ents); err != nil {
+		return fmt.Errorf("making this mirror's %d entities fetchable by hash "+
+			"(system/content:ingest): %w — the mirror would name entries no reader "+
+			"could fetch, which is indistinguishable from the author withholding them",
+			len(ents), err)
+	}
+	return nil
 }
 
 // GatherTimeline reads one author's published feed through the verifying

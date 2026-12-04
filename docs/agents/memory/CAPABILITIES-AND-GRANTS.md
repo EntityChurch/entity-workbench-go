@@ -339,3 +339,54 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
   `system/signature:keep`; there is no signature extension in the Go kernel, so there is no handler
   to route to and the binding is direct. Expect that to change, and keep the write in one helper so
   it is one edit when it does.
+
+## ⭐ The one sentence 73 failures across three suites turned out to be (2026-11-22)
+
+> **Content this host holds and has not bound at `{namespace}/{hex(H)}` is unservable to
+> anybody, ITSELF INCLUDED.**
+
+`EXTENSION-CONTENT` §6.4.2 binds each *ingested* hash into the tree at that path; §6.4.1's
+namespace-scoped topology — **a MUST for any multi-party deployment** — makes `system/content:get`
+serve a hash **only** when it is bound under the namespace the caller named. core-go implemented
+that consult in November; before it, any hash the peer held was served, so every road in this
+tree was built on the flat behaviour. **The store is where bytes live. The binding is what makes
+them addressable.** One cause, five messages (`blob … not delivered`, `did not materialize`,
+`never reached`, `precondition: the seed never arrived`, `this peer does not hold …`) — count the
+cause, not the rows.
+
+**It decomposes into three roads with three different right answers, and that is the part worth
+carrying:**
+
+| road | answer | why |
+|---|---|---|
+| a mounted file's bytes | **MUST NOT be bound.** Read through the folder: `local/files:read` then `local/files:get-request` | `DOMAIN-LOCAL-FILES` v1.6 DRAFT 4 §3.2 — the folder grant IS the byte grant; a content namespace would give one fact two authorities |
+| a published root's closure | **MUST be bound**, by the publishing act | §6.5.3 makes the closure of `root_hash` a publish-side MUST, and *publication is the explicit act that makes bytes hash-addressable* (§3.4's words for the folder case) |
+| a mirror's carried bodies | **bound**, by the gather | a mirror exists to be read by a third party, and a third party reads by hash |
+
+⇒ **Before adding any by-hash read, ask which of the three it is.** The question is not *do we
+hold it* but *did anybody publish it*.
+
+## ⛔ `system/content:get` needs TWO resource patterns, and one of them refuses silently
+
+- `system/content` — the **dispatch's** resource target (§6.3: `get` names a namespace, the
+  hashes travel in params). Dimension 3 matches exactly, and `system/content/*` does **not**
+  self-match the bare prefix.
+- `system/content/*` — **`-L`'s per-leaf check**: `getAdmitted` asks `check_caller_path` for `get`
+  on `{namespace}/{hex(H)}` in the content frame, so a grant naming only the namespace is refused
+  **every single hash**.
+
+⚠ **And the refusal is answered as a hash NOT HELD, never as a 403.** So the symptom of a
+one-pattern grant is a reader being told *"this peer does not hold ecf-sha256:…"* about content
+the publisher is serving correctly. **Three grant sets in this repo learned this independently**
+— `files_pull_grants.go` (2026-11-21), then `public_site_grants.go` and two test harnesses
+(2026-11-22, shipped bug: a public site nobody we granted could read). If you write a
+`system/content` grant, write both patterns.
+
+## The handler's OWN outbound scope is a second gate, and it is per-operation
+
+`BlobResolveInternalScope()` carries **two `local/files` entries and they must not be merged**:
+`write`/`delete` with **no peers scope** (§5.2 Dimension 4 reads absent as *this peer only* —
+materialization lands on our disk), and `read`/`get-request` with `Peers: ["*"]` and the `/*/`
+resource spellings for a foreign peer. Merging them would hand a foreign-peer `write` and
+`delete` on every mounted file in the house to a handler that needs two reads. Gated:
+`workbench/blob_resolve_outbound_scope_test.go` (and verified non-vacuous by mutation).

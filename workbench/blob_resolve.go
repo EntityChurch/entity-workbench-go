@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -325,6 +324,33 @@ func BlobResolveInternalScope() []types.GrantEntry {
 			// comment above for why this is "*" and why that is narrow.
 			Peers: &types.CapabilityScope{Include: []string{"*"}},
 		},
+		{
+			// ⭐ The mount byte road (`mount_byte_road.go`). A mounted
+			// file's bytes are read through the SENDER'S FOLDER —
+			// `local/files:read` for the blob, then `get-request` for its
+			// chunks — because DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §3.2 item 4
+			// binds no mounted chunk under a content namespace, so the
+			// entry above cannot reach them and is correct to refuse.
+			//
+			// **This is a separate entry from the `write`/`delete` one on
+			// purpose, and the two must not be merged.** That one has no
+			// peers scope, which §5.2 Dimension 4 reads as *this peer
+			// only* — materialization lands on OUR disk. Merging would
+			// hand a foreign-peer `write` and `delete` on every mounted
+			// file in the house to a handler that needs two reads. The
+			// split is the whole safety property; `blob_resolve_outbound_
+			// scope_test.go` fails if `write` or `delete` ever acquires a
+			// peers scope.
+			Handlers:   types.CapabilityScope{Include: []string{"local/files"}},
+			Operations: types.CapabilityScope{Include: []string{"read", "get-request"}},
+			// The same three spellings, for the same PR-8 reason as above:
+			// bare names our own mount, the `/*/` forms name a foreign
+			// peer's.
+			Resources: types.CapabilityScope{Include: []string{
+				"local/files", "/*/local/files", "/*/local/files/*",
+			}},
+			Peers: &types.CapabilityScope{Include: []string{"*"}},
+		},
 	}
 }
 
@@ -616,16 +642,27 @@ func (h *BlobResolveHandler) Handle(ctx context.Context, req *handler.Request) (
 				targetTreePath, ConflictBurstLimit, ConflictBurstWindow))
 	}
 
-	// Fetch the blob closure cross-peer via system/content:get. Per
-	// SDK-EXTENSION-OPERATIONS v0.8 §11 + PROPOSAL-CONTENT-MATERIALIZATION
-	// v2 closure-think reframe: content.EnsureClosure is the cap-checked
-	// sequencer; content.AtPeer aims dispatch at the source peer while
-	// the cap-check still flows through the inner HandlerContext
-	// dispatcher. 503 retry semantics + §7.4 sender batching are inside
-	// EnsureClosure now (was previously workbench-side defense-in-depth).
+	// Fetch the blob closure cross-peer through the SENDER'S FOLDER, which
+	// is `local/files:read` then `local/files:get-request` — not
+	// `system/content:get`. `mount_byte_road.go` carries the ruling
+	// (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §3.2) and the measurement.
+	//
+	// **This was `content.EnsureClosure(…, "system/content")` until
+	// 2026-11-22, and that road does not exist for a mounted file**: §3.2
+	// item 4 binds no mounted chunk under a content namespace, so every
+	// delivery in this tree failed with `404 … blob not delivered` once
+	// core-go implemented the namespace consult on `get`. The refusal was
+	// correct and the caller was wrong.
+	//
+	// The resource is `relativeURI` — the path on the SENDER — because
+	// `get-request`'s membership check is against the sender's own record
+	// for its own path. `targetTreePath` is ours and would 404 there
+	// whenever the two mounts are named differently.
+	var supplied []entity.Entity
 	if !file.Content.IsZero() {
-		disp := content.AtPeer(hctx, crypto.PeerID(sourcePeerID))
-		if err := content.EnsureClosure(ctx, disp, file.Content, "system/content"); err != nil {
+		var err error
+		supplied, err = fetchMountedBlob(ctx, hctx, sourcePeerID, relativeURI, file.Content)
+		if err != nil {
 			// Map to chain-visible status. 503 stays 503 (caller's chain-
 			// retry path on next subscription event); other failures
 			// surface as 503 blob_pending_sync too — local-files chain
@@ -646,9 +683,25 @@ func (h *BlobResolveHandler) Handle(ctx context.Context, req *handler.Request) (
 
 	// Materialize via local local/files:write content-mode. Dispatcher
 	// applies the handler's internal-scope grant on local/files:write.
-	// No bytes traverse the wire — the blob is now in the local
-	// content store from the fetch above. targetTreePath was computed
-	// above for the F9 idempotency check.
+	// No bytes traverse the wire — the blob is in the local content store
+	// from the fetch above. targetTreePath was computed above for the F9
+	// idempotency check.
+	//
+	// ⛔ **And the blob being in the store is not enough.** `A-67` §15.5
+	// admits the hash a content-mode write names only if it is bound at
+	// `{namespace}/{hex(H)}` or **supplied in the request's `included`** —
+	// *"that this peer HOLDS a hash admits it for no one"* — so the write
+	// carries what the fetch obtained. Binding instead is the road §3.2
+	// item 4 forbids for a mounted file. Without this the write answers
+	// `404 content_not_found: blob not found in content store` about a blob
+	// sitting in the store it just looked in.
+	//
+	// ⚠ **`included` on a LOCAL sub-dispatch has one channel and it is the
+	// caller's own map** (`core/protocol/local.go`: a child context
+	// inherits `callerCtx.Included`; `handler.WithIncludedChain` documents
+	// itself as having no effect on local dispatch). So this augments our
+	// own request's map and restores it — contained to this delivery, and
+	// routed to core-go as an option that has no local form.
 	contentHash := file.Content
 	writeReq := localfiles.WriteRequestData{
 		Content:    &contentHash,
@@ -670,8 +723,10 @@ func (h *BlobResolveHandler) Handle(ctx context.Context, req *handler.Request) (
 	// watching (`pending_writes.go`, arch DRAFT 3 §8). Both arms below are a
 	// refusal — a dispatch that errored and a response that came back 4xx/5xx
 	// — and only one of them used to be reachable in the shapes we tested.
+	restoreIncluded := carryInIncluded(hctx, supplied)
 	writeResp, err := hctx.Execute(ctx, "local/files", "write", writeReqEnt,
 		handler.WithResource(&types.ResourceTarget{Targets: []string{targetTreePath}}))
+	restoreIncluded()
 	if err != nil {
 		h.recordPendingWrite(hctx, targetTreePath, targetPrefix, sourcePeerID,
 			file.Content, mineHash, "dispatch failed: "+err.Error())
@@ -842,8 +897,26 @@ func (h *BlobResolveHandler) writeKeepBothSibling(ctx context.Context,
 	if err != nil {
 		return ""
 	}
+	// ⛔ **The sibling write supplies its bytes too, and this one is the
+	// easy site to miss**: the blob is OUR OWN previous content, local by
+	// construction, which is exactly the reasoning `A-67` §15.5 refuses —
+	// *"that this peer HOLDS a hash admits it for no one."* The main
+	// materialization write was fixed when the admission landed; this one
+	// swallows its refusal and returns "", so the symptom was
+	// `keep-both is declared and no sibling was recorded` with no error
+	// anywhere. ⚠ A best-effort path that discards a status is where an
+	// admission change hides.
+	blob, ok := localBlobClosure(hctx.Store, mine)
+	if !ok {
+		// The replaced version's own closure is incomplete locally, so
+		// there is nothing to supply and nothing to write. Reported as
+		// "could not", which is what the caller records.
+		return ""
+	}
+	restore := carryInIncluded(hctx, suppliedSet(hctx.Store, mine, blob))
 	resp, err := hctx.Execute(ctx, "local/files", "write", ent,
 		handler.WithResource(&types.ResourceTarget{Targets: []string{sibling}}))
+	restore()
 	if err != nil || resp == nil || resp.Status >= 400 {
 		return ""
 	}
@@ -1080,4 +1153,33 @@ func ackEntity(status uint, fields map[string]interface{}) (*handler.Response, e
 		return handler.NewErrorResponse(500, "build_ack", "build ack entity: "+err.Error())
 	}
 	return &handler.Response{Status: status, Result: ent}, nil
+}
+
+// carryInIncluded puts entities where a LOCAL sub-dispatch can see them,
+// and returns the function that puts the context back.
+//
+// A child handler context inherits `callerCtx.Included` by reference
+// (`core/protocol/local.go`), and that inheritance is the only channel a
+// local dispatch has: `handler.WithIncludedChain` is explicitly cross-peer
+// only. So supplying entities to a local handler means adding them to our
+// own request's map — which is why this is a named function with a restore
+// rather than three lines inline: it is a borrow, and the next reader
+// should see the return.
+//
+// Nothing is added when there is nothing to supply, and an absent map is
+// created rather than written through.
+func carryInIncluded(hctx *handler.HandlerContext, ents []entity.Entity) func() {
+	if hctx == nil || len(ents) == 0 {
+		return func() {}
+	}
+	prev := hctx.Included
+	merged := make(map[hash.Hash]entity.Entity, len(prev)+len(ents))
+	for h, e := range prev {
+		merged[h] = e
+	}
+	for _, e := range ents {
+		merged[e.ContentHash] = e
+	}
+	hctx.Included = merged
+	return func() { hctx.Included = prev }
 }

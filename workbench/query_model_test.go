@@ -3,50 +3,60 @@ package workbench
 import (
 	"testing"
 
-	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/store"
-	"go.entitychurch.org/entity-core-go/ext/query"
+
+	"entity-workbench-go/entitysdk"
 )
 
 func testQueryModel(t *testing.T) (*QueryModel, store.ContentStore, store.LocationIndex) {
 	t.Helper()
 
-	// Use a real peer so namespaced paths, query handler, and sync hooks
-	// all work the same as in the actual application.
-	cs := store.NewMemoryContentStore()
-	qm := query.NewIndexMaintainer(cs)
-	qh := query.NewHandler(qm.TypeIndex(), qm.ReverseHashIndex(), qm.PathLinkIndex(), cs)
-
-	p, err := peer.New(
-		peer.WithStore(cs),
-		peer.WithNamedSyncHook("query", qm.OnTreeChange),
-		peer.WithHandler("system/query", qh),
-	)
+	// ⚠ **This used to hand-build the peer** — `peer.New` + a
+	// `query.NewIndexMaintainer` + `NewExecutor(...)` — with the comment
+	// *"use a real peer so namespaced paths, query handler and sync hooks
+	// all work the same as in the actual application."* The intent was
+	// right and the construction diverged from the application in the one
+	// way that mattered: `entitysdk.CreatePeer` mints a **peer-owner
+	// self-capability** and stamps it on every dispatch
+	// (`app.go::mintOwnerSelfCap`), and a hand-built executor carries
+	// none.
+	//
+	// ⛔ That was invisible until core-go deleted the default self-grant
+	// (`4467dab5`) and made an absent principal DENY (`4414afcd`). Then
+	// `system/query:find` answered **200 with an empty match set** — not a
+	// 403 — so eight tests here reported *"got 0 matches, want 2"* and
+	// read exactly like a broken index. The product road was fine
+	// throughout; the harness was testing a peer this application never
+	// builds.
+	//
+	// ⇒ Build the peer the way the application builds it. The query
+	// maintainer, its sync hook and the handler are all wired by
+	// `CreatePeer`.
+	ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("CreatePeer: %v", err)
 	}
-	t.Cleanup(func() { p.Close() })
+	t.Cleanup(func() { _ = ap.Close() })
 
-	ex := NewExecutor(p.Registry(), p.Store(), p.LocationIndex(), p.PeerID())
-	st := NewStore(p.Store(), p.LocationIndex())
-	pc := NewPeerContext(ex, st)
+	st := ap.Store()
+	pc := NewPeerContext(ap.Executor(), st)
 
-	// Seed test data via the peer's Level 0 store — writes route
-	// through the notifying index so the query extension's sync
-	// hook fires and sees the new entities.
-	if _, err := st.Put("test/alpha", "doc/paper", map[string]string{"title": "Alpha"}); err != nil {
-		t.Fatal(err)
+	// Seeded through the L1 store, which routes through the notifying
+	// index, so the query extension's sync hook sees each write.
+	for _, seed := range []struct {
+		path, typ, key, val string
+	}{
+		{"test/alpha", "doc/paper", "title", "Alpha"},
+		{"test/beta", "doc/paper", "title", "Beta"},
+		{"other/gamma", "test/config", "key", "val"},
+	} {
+		if _, err := st.Put(seed.path, seed.typ, map[string]string{seed.key: seed.val}); err != nil {
+			t.Fatalf("seed %s: %v", seed.path, err)
+		}
 	}
-	if _, err := st.Put("test/beta", "doc/paper", map[string]string{"title": "Beta"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Put("other/gamma", "test/config", map[string]string{"key": "val"}); err != nil {
-		t.Fatal(err)
-	}
-	_ = pc // cache removed
 
 	m := NewQueryModel(pc)
-	return m, cs, p.LocationIndex()
+	return m, ap.RawContentStore(), ap.RawLocationIndex()
 }
 
 func TestQueryModel_EmptyQuery_ReturnsAll(t *testing.T) {

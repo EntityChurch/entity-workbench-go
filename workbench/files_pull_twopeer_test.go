@@ -152,7 +152,7 @@ func TestFilesFolderPull_TwoPeer_RecordAndFileArriveAtTheNewAddress(t *testing.T
 
 	// Now run the second leg explicitly, which is the road F-14 names:
 	// reach the bytes by hash from a peer that holds them.
-	if err := bob.ContentAt(alice.PeerID()).FetchBlobClosure(ctx, arrivedFile.Content); err != nil {
+	if err := bob.ContentAt(alice.PeerID()).FetchBlobClosure(ctx, filesplane.ContentNamespace(folder.ID), arrivedFile.Content); err != nil {
 		t.Fatalf("bob's second leg for blob %s: %v", arrivedFile.Content, err)
 	}
 	if !bob.Store().ContentStore().Has(arrivedFile.Content) {

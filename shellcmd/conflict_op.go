@@ -12,6 +12,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
@@ -297,8 +298,26 @@ func (ws *ShellWorkspace) writeSibling(c workbench.ConflictData) (string, error)
 	if err != nil {
 		return "", err
 	}
-	resp, err := ws.Local.Peer.Executor().ExecuteOnResource("local/files", "write", ent,
-		&types.ResourceTarget{Targets: []string{sibling}})
+	// ⛔ **The write SUPPLIES the bytes it names.** `A-67` §15.5 admits a
+	// content-mode write's hash only if it is bound at
+	// `{namespace}/{hex(H)}` or carried in the request — *"that this peer
+	// HOLDS a hash admits it for no one"* — and this blob is held, local,
+	// and bound nowhere: it is the version a delivery replaced. Third site
+	// of the same shape in this tree, and the one with a person waiting on
+	// the answer, so the missing-supply case is an error rather than a
+	// silent "".
+	supply, ok := workbench.LocalBlobSupply(ws.Local.Peer.RawContentStore(), h)
+	if !ok {
+		return "", fmt.Errorf(
+			"the replaced version %s is not fully present locally, so it cannot be written "+
+				"back to %s — the chain's retention may have passed it", h, sibling)
+	}
+	included := make(map[hash.Hash]entity.Entity, len(supply))
+	for _, e := range supply {
+		included[e.ContentHash] = e
+	}
+	resp, err := ws.Local.Peer.Executor().ExecuteWithIncluded("local/files", "write", ent,
+		&types.ResourceTarget{Targets: []string{sibling}}, included)
 	if err != nil {
 		return "", fmt.Errorf("write %s: %w", sibling, err)
 	}

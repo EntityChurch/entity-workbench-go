@@ -2,6 +2,7 @@ package shellcmd
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -139,8 +140,43 @@ func TestInstallRevisionMirrorChain_DeliversIntoPublisherNamespace(t *testing.T)
 		for _, e := range got {
 			paths = append(paths, e.Path)
 		}
-		t.Fatalf("mirror at %s holds %d entries %v after 20s, want the seed + the post-install commit",
-			target, len(got), paths)
+		// ⭐ REPORT THE REFUSAL, NOT THE ABSENCE (AP130, D27). The chain
+		// fails into `system/runtime/chain-errors/lost/…` markers that
+		// nothing watches, so *0 entries* used to be the entire output of
+		// a failure whose cause was bound in the follower's own tree the
+		// whole time. `DeliveryFailures` is the reader that exists for it.
+		for _, e := range follower.RawLocationIndex().List("system/inbox/follow-errors/") {
+			if ent, ok := follower.RawContentStore().Get(e.Hash); ok {
+				t.Logf("FOLLOW-ERROR %s: type=%s data=%s", e.Path, ent.Type, string(ent.Data))
+			} else {
+				t.Logf("FOLLOW-ERROR %s: (entity not in store)", e.Path)
+			}
+		}
+		rep := DeliveryFailures(follower.Store())
+		var why string
+		if !rep.Observable {
+			why = "\n  the chain-error subtree could not be read, which is not the same as no failures"
+		} else if rep.Total == 0 {
+			why = "\n  and NO chain-error marker was bound. ⛔ **That is not evidence the chain did " +
+				"not run, and on 2026-11-22 it was actively misleading**: a continuation step " +
+				"that sets OnError records NOTHING when its own forward dispatch is refused " +
+				"(`ext/continuation/advance.go`: the OnError branch tests the INCOMING " +
+				"delivery's status, and the lost-error marker is bound only `if cont.OnError " +
+				"== nil`). Both of this chain's steps set OnError, so a 403 from tree:merge " +
+				"was invisible in both namespaces.\n" +
+				"  To see it: give both peers a `DebugLog` (PeerConfig) and read " +
+				"`inbox: advance at …: advanced=true/false` — `advanced=false` is answered as " +
+				"200 by the kernel, so it is indistinguishable from success at the delivery " +
+				"layer. Then drop the merge step's OnError and the marker appears with the " +
+				"refusal in it. Routed to core-go."
+		} else {
+			why = fmt.Sprintf("\n  %d chain-error marker(s); the most recent:", rep.Total)
+			for _, f := range rep.Recent {
+				why += fmt.Sprintf("\n    status=%d code=%q target=%s", f.Status, f.Code, f.TargetURI)
+			}
+		}
+		t.Fatalf("mirror at %s holds %d entries %v after 20s, want the seed + the post-install commit%s",
+			target, len(got), paths, why)
 	}
 
 	// The negative half: nothing landed in the follower's own

@@ -419,3 +419,58 @@ The CDN corridor and the live road: minting a signed root, the transport ladder,
   the tripwire that logs the agreement, and the delegation owes a round-trip measurement against
   **both** live joins before `fetch.contentURL` becomes a call. Cross-impl gate:
   `fetch/testdata/crossimpl-rust-site/` (their bytes, frozen, provenance in its README).
+
+## ⭐ A live publish had to make its own closure addressable, and did not (2026-11-22)
+
+**The publishing act now binds the root's closure**, in `publish/signed_root.go::mintSignedRoot`
+→ `bindClosureAddressable` → `entitysdk.ContentClient.IngestEntities`. Before it, `tree.BuildTrie`
+wrote the CHAMP nodes to the **store**, nothing bound them under a content namespace, and every
+live walk died at depth 0:
+
+```
+tree/incomplete-walk: the signed root commits to CHAMP node ecf-sha256:… at depth 0, and this
+origin does not serve it (§6.5.3 makes the closure of `root_hash` a publish-side MUST)
+```
+
+⚠ **The refusal was right and the accusation was backwards**: the origin held every node and had
+published none of them. The static road had been discharging §6.5.3 by writing files; the live
+road discharged it with nothing. **In `mintSignedRoot` and not in `MintRoot`** so both roads get
+one act — `TestLiveAndStatic_SameSiteSameBytesDifferentLocators` reads both out of one publish.
+
+`SignedRoot.Addressable` is the count that answers *what can a reader get*, beside `ClosureSize`'s
+*what does the root commit to*. For three weeks those had different answers and only the second
+was printed.
+
+**A gather is the same act for a mirror:** `workbench/feed_gather.go::gatherAddressable` binds the
+carried bodies, the pages and the head. Without it `TestGatherReach_WhatAThirdPartyCanReach
+ThroughAMirror` passed both of its first two legs — head at the derived coordinate, three entries
+named, all referencing the author — and then served none of the bodies. A structurally perfect
+mirror carrying nothing readable.
+
+## ⭐ A tree leaf resolves in ONE hop on a dispatched source
+
+`fetch.LeafEntitySource` (optional interface) + `Consumer.leafAt` + `Consumer.admitLeaf`.
+`PeerSource.LeafEntity` returns the entity `system/tree:get` already answered with, instead of
+recomputing its hash, discarding the body and asking for it again by hash.
+
+**Why it had to change, and it was not performance.** A signature lives at V7 §3.5's
+`system/signature/{hex}`, which is **not a content namespace**, so the by-hash hop is refused as a
+hash not held — for a stranger and for this peer's own reader alike. That was all 26 `publish`
+failures of 2026-11-21, and the entity was in the first response every time. core-go confirmed the
+one-hop road as `K-21b-3` (`mode: "entity"`, gated by `get` on the path) and noted they had **not**
+driven it at `system/signature/{hex}`; this tree now does.
+
+⚠ **`HTTPSource` does NOT implement it and must not.** On HTTP the two hops are two independent
+statements — an Amendment 6 pointer artifact and a body artifact — and the second checked against
+the first is a real check. On a dispatch the hash is derived from the body, so the second request
+asks for bytes whose name came from the bytes. `admitLeaf` keeps the door single: same
+`verifyEntity`, same `Cache` fill.
+
+## The near leg of a ref read is an L0 store read, not `content:get`
+
+`workbench/ref_resolve.go::localBytesForHash` reads `RawContentStore()` and re-derives the hash.
+It dispatched until 2026-11-22, and **a dispatch answers a different question**: `content:get`
+asks *may this hash be served* (= *have we published it*), this leg asks *do we have the bytes*.
+The two diverged the moment the namespace consult landed, and the symptom was a reader falling
+through its own cache to the publisher's store — caught only because
+`TestRefOutcomes_TheFourLiveRowsAndTheFifthState` asserts the **provenance string**.

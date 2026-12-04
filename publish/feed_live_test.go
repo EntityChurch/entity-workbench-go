@@ -102,9 +102,18 @@ func readPublishedGrants(prefix string) []types.GrantEntry {
 			}},
 		},
 		{
+			// Both patterns, same reason `workbench.PublicSiteGrants` and
+			// `workbench.FolderPullSenderGrants` carry both: the bare form
+			// is the dispatch's resource target and `system/content/*` is
+			// `-L`'s per-leaf check at `{namespace}/{hex(H)}`. With only
+			// the bare form every hash is refused — and answered as a hash
+			// not held, which is what made this harness blame the
+			// publisher.
 			Handlers:   types.CapabilityScope{Include: []string{"system/content"}},
 			Operations: types.CapabilityScope{Include: []string{"get"}},
-			Resources:  types.CapabilityScope{Include: []string{"system/content"}},
+			Resources: types.CapabilityScope{Include: []string{
+				"system/content", "system/content/*",
+			}},
 		},
 	}
 }

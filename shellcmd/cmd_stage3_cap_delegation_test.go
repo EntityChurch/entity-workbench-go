@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,14 +60,15 @@ func TestStage3_CapDelegation_Positive(t *testing.T) {
 			Operations: types.CapabilityScope{Include: []string{"*"}},
 			Resources:  types.CapabilityScope{Include: []string{"*"}},
 		},
-		{
-			Handlers:   types.CapabilityScope{Include: []string{"system/content"}},
-			Operations: types.CapabilityScope{Include: []string{"get"}},
-			Resources:  types.CapabilityScope{Include: []string{"system/content"}},
-		},
+		// ⭐ **`get-request` is the byte grant now, and `system/content:get`
+		// is not in this set at all.** A mounted file's chunks are bound in
+		// no content namespace (DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §3.2 item 4),
+		// so `content:get` cannot serve them and is not what authorizes a
+		// delivery. Keeping it here would make the positive arm pass with a
+		// grant the road never consults.
 		{
 			Handlers:   types.CapabilityScope{Include: []string{"local/files"}},
-			Operations: types.CapabilityScope{Include: []string{"read"}},
+			Operations: types.CapabilityScope{Include: []string{"read", "get-request"}},
 			Resources:  types.CapabilityScope{Include: []string{"*"}},
 		},
 		{
@@ -81,24 +83,39 @@ func TestStage3_CapDelegation_Positive(t *testing.T) {
 	}
 }
 
-// TestStage3_CapDelegation_Negative_NoContentGrant complements the
-// positive variant: omit `system/content:get` from alice's connection
-// grants, expect the chain to fail at materialize (bob's blob-resolve
-// calls EnsureClosure which dispatches system/content:get cross-peer
-// to alice; alice's cap-check should reject with 403 because nothing
-// in her grant set authorizes content:get for bob).
+// TestStage3_CapDelegation_Negative_NoByteGrant complements the positive
+// variant: omit the operation that carries the BYTES from alice's
+// connection grants and expect the chain to stall at materialize.
 //
-// This is the negative validation that proves the positive test
-// actually exercises the cap-check path. If both positive and
-// negative pass alice's check, the path is being bypassed somewhere.
-func TestStage3_CapDelegation_Negative_NoContentGrant(t *testing.T) {
+// ⚠ **It dropped `system/content:get` until 2026-11-22, and on that day it
+// started passing the wrong way round** — materialization converged without
+// it and the arm's own message said *"cap-check is being bypassed"*, which
+// would have been a frightening and completely wrong conclusion. Nothing
+// was bypassed: the byte road moved. A mounted file's chunks are bound in
+// no content namespace (§3.2 item 4), so `content:get` never served them
+// and dropping it stopped meaning anything. The operation that carries a
+// mounted file's bytes is `local/files:get-request`.
+//
+// ⭐ The lesson is not about this test. **A negative arm names an
+// operation, and an operation is a fact about the road at the time the arm
+// was written** — when the road moves, a negative arm keeps passing until
+// the road moves far enough to make it pass for free, and then it accuses
+// the capability layer. (AP132's shape: a dated fact filed as a property.)
+//
+// `TestStage3_CapDelegation_Positive` is the pair, and the ≤ 64 KiB fixture
+// here means `get-request` is reached only because
+// `shellboot/mount_byte_road_largefile_test.go` drives the inline case too
+// — read D30 before trusting either arm alone.
+func TestStage3_CapDelegation_Negative_NoByteGrant(t *testing.T) {
 	scopedGrants := []types.GrantEntry{
 		{
 			Handlers:   types.CapabilityScope{Include: []string{"system/subscription"}},
 			Operations: types.CapabilityScope{Include: []string{"*"}},
 			Resources:  types.CapabilityScope{Include: []string{"*"}},
 		},
-		// system/content:get DELIBERATELY ABSENT.
+		// `local/files:get-request` DELIBERATELY ABSENT — `read` is kept,
+		// because without it the traversal fails and this arm would be
+		// measuring the wrong refusal.
 		{
 			Handlers:   types.CapabilityScope{Include: []string{"local/files"}},
 			Operations: types.CapabilityScope{Include: []string{"read"}},
@@ -112,7 +129,12 @@ func TestStage3_CapDelegation_Negative_NoContentGrant(t *testing.T) {
 	}
 	err := runCapDelegatedSyncCase(t, scopedGrants)
 	if err == nil {
-		t.Fatal("expected materialization to FAIL without system/content:get grant on alice's side; got success — cap-check is being bypassed")
+		t.Fatal("expected materialization to FAIL without `local/files:get-request` on alice's " +
+			"side; got success.\n" +
+			"  Either the bytes came by a road this grant set does not scope — find it — or the\n" +
+			"  fixture is small enough that `read`'s inline include (CONTENT §4.3, ≤ 64 KiB)\n" +
+			"  carried them, in which case this arm cannot measure the byte grant and the\n" +
+			"  multi-chunk arm in shellboot is the one that can.")
 	}
 	t.Logf("negative case correctly stalled: %v", err)
 }
@@ -223,7 +245,20 @@ func runCapDelegatedSyncCase(t *testing.T, aliceGrants []types.GrantEntry) error
 	}
 
 	// Alice writes the file. Standard case 1.5 flow from here.
-	mdContent := "# Cap delegation variant\n\nUnder restricted alice grants.\n"
+	// ⛔ **ABOVE 64 KiB ON PURPOSE, and the pair is worthless below it.**
+	// `local/files:read` carries a file's chunks inline at or under
+	// `types.MinChunkSize` (CONTENT §4.3), so with the 57-byte body this
+	// used to carry, BOTH arms passed on `read` alone: the positive one
+	// never reached `get-request` and the negative one could not withhold
+	// it. The first draft of the re-pointed negative arm said so out loud
+	// and failed, which is how this line came to exist. (D30.)
+	//
+	// The body is a repeated line rather than random bytes: it has to
+	// compare byte-for-byte at the far end, and a failure message that can
+	// print the first difference is worth more than chunk-boundary variety
+	// a 1 MiB FastCDC target does not need here.
+	mdContent := "# Cap delegation variant\n\nUnder restricted alice grants.\n" +
+		strings.Repeat("the byte road carries this line, and it is over the inline threshold.\n", 1200)
 	mdPath := filepath.Join(aliceDir, "hello.md")
 	if err := os.WriteFile(mdPath, []byte(mdContent), 0600); err != nil {
 		return fmt.Errorf("alice write file: %w", err)

@@ -475,8 +475,26 @@ func buildPeerOptions(cfg PeerConfig) (*builtOptions, error) {
 		// per-subscription handlers at system/inbox/{id} which take
 		// precedence via longest-prefix match; the stock handler here
 		// covers anything else (plain mailbox behavior).
+		// ⭐ **The inbox handler's debug log is wired, and until 2026-11-22
+		// nothing in this tree called `SetDebugLog` on it.** It is the only
+		// component that reports whether a delivered event ADVANCED the
+		// continuation at its path — `inbox: advance at %s: status=%d
+		// advanced=%v` — and `advanced=false` is answered as **200** by the
+		// kernel (`ext/continuation/advance.go::advancementNotFound`), so a
+		// continuation that is never found is indistinguishable at the
+		// delivery layer from one that ran.
+		//
+		// That cost a long trace on a standing-chain failure whose whole
+		// visible output was *"the mirror holds 0 entries"*: the chain's
+		// own OnError namespaces were empty, because nothing had failed —
+		// a step had simply not fired. One line of this log is the
+		// discriminator, and it was unreachable from every binary we ship.
+		inboxHandler := inbox.NewHandler()
+		if cfg.DebugLog != nil {
+			inboxHandler.SetDebugLog(cfg.DebugLog)
+		}
 		opts = append(opts,
-			peer.WithHandler("system/inbox", inbox.NewHandler()),
+			peer.WithHandler("system/inbox", inboxHandler),
 			peer.WithHandler("system/subscription", subscription.NewHandler(engine)),
 			peer.WithNamedSyncHook("subscription/notification", engine.OnTreeChange),
 			peer.WithCloseFunc(cancelEngine),

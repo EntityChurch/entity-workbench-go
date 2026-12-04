@@ -597,26 +597,86 @@ func (c *Consumer) Blob(ctx context.Context, h hash.Hash) (entity.Entity, error)
 // an invariant pointer, not a trie key), so the consumer needs both
 // resolution paths, not one.
 //
-// **Two hops even when the transport already had the entity.** A
+// # One hop where the transport has one, two where it has two
+//
+// ⚠ **This comment used to argue for two hops ALWAYS, and the argument
+// was right about the stake and wrong about the price.** It read: *"a
 // dispatched read hands back the body at the path and this asks for it
-// again by hash, which is one extra round trip per leaf on that
-// transport. That is deliberate: [Consumer.Blob] is the only door into
-// the content store and the only place the cache is filled, both past
-// [verifyEntity], and short-circuiting it for one Source would put bytes
-// in front of the caller that a different amount of code had checked.
-// Two leaves are resolved per navigation, so the cost is two dispatches;
-// the alternative costs a trust argument.
+// again by hash … that is deliberate: [Consumer.Blob] is the only door
+// into the content store and the only place the cache is filled, both
+// past [verifyEntity] … Two leaves are resolved per navigation, so the
+// cost is two dispatches; the alternative costs a trust argument."*
+//
+// ⛔ The cost was not two dispatches. It was **the whole road**: a
+// signature lives at V7 §3.5's `system/signature/{hex}`, which is not a
+// content namespace, so under `EXTENSION-CONTENT` §6.4.1 the by-hash hop
+// is refused as a hash not held — 26 `publish` failures, one message, and
+// the entity sitting in the first response each time. A deliberate
+// trade-off is only as good as its cheaper side.
+//
+// ⭐ **So the trust argument got made rather than avoided, and the door
+// stayed single.** [Consumer.admitLeaf] is that door for the one-hop
+// road: same [verifyEntity], same [Cache] fill, one function each side.
+// What the vanished hop was contributing on a dispatched transport was a
+// second request for bytes whose hash had been derived from the first —
+// never an independent statement about them. On HTTP it IS independent (a
+// pointer artifact and a body artifact), so [LeafEntitySource] is
+// optional and `HTTPSource` keeps both hops.
 //
 // The locator is returned on the failure paths too, because the caller's
 // error message names where it looked and a failed lookup is exactly
 // when that matters.
 func (c *Consumer) leafAt(ctx context.Context, treePath string) (entity.Entity, string, error) {
+	if es, ok := c.src.(LeafEntitySource); ok {
+		served, locator, err := es.LeafEntity(ctx, treePath)
+		if err != nil {
+			return entity.Entity{}, locator, err
+		}
+		ent, err := c.admitLeaf(served)
+		return ent, locator, err
+	}
 	h, locator, err := c.src.Leaf(ctx, treePath)
 	if err != nil {
 		return entity.Entity{}, locator, err
 	}
 	ent, err := c.Blob(ctx, h)
 	return ent, locator, err
+}
+
+// admitLeaf is the one-hop door: nothing reaches a caller or the cache
+// without passing [verifyEntity], exactly as on the by-hash road.
+//
+// **The hash here is DERIVED, not asserted**, and that is the one real
+// difference between the two roads. [Consumer.Blob] checks served bytes
+// against a hash some other artifact named; this checks them against
+// themselves and rejects an entity whose own `content_hash` field
+// disagrees with its bytes — which is the lie a transport could actually
+// tell on this road.
+//
+// **What makes that sufficient for the signature road is that the
+// signature is self-verifying, and it is the only thing read this way.**
+// The hash the signature is checked OVER is the one
+// `publishedroot.Check` recomputed for the root, and the key is the one
+// the publisher's own peer-id carries. A host that substitutes a
+// signature gets `signature_invalid`; the most it can do is withhold,
+// which is `FEED-R4`'s *present as unattributed*. **An entity admitted
+// here is not thereby vouched for by anything** — do not grow a general
+// "fetch me any path" on this door, which is the warning
+// [Consumer.SignatureOver] already carries for the same reason.
+func (c *Consumer) admitLeaf(served entity.Entity) (entity.Entity, error) {
+	if served.Type == "" {
+		return entity.Entity{}, fmt.Errorf("fetch: the entity bound at this path carries no type")
+	}
+	derived, err := hash.Compute(served.Type, served.Data)
+	if err != nil {
+		return entity.Entity{}, fmt.Errorf("fetch: recompute the served entity's hash: %w", err)
+	}
+	ent, err := verifyEntity(served, derived)
+	if err != nil {
+		return entity.Entity{}, err
+	}
+	c.Cache.PutBlob(derived, ent)
+	return ent, nil
 }
 
 // SignatureOver resolves and verifies this publisher's detached §5.2

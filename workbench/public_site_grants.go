@@ -137,9 +137,36 @@ func PublicSiteGrants(publishedPrefix string) ([]types.GrantEntry, error) {
 			}},
 		},
 		{
+			// **TWO PATTERNS FOR ONE OPERATION, and it is not
+			// redundancy** — they are two different checks on the same
+			// call, and this entry had only the first one until
+			// 2026-11-22:
+			//
+			//   - `system/content` is the DISPATCH's resource target
+			//     (§6.3 requires `get` to name a namespace; the hashes
+			//     travel in params). Dimension 3 matches the target
+			//     exactly, and `system/content/*` does not self-match the
+			//     bare prefix.
+			//   - `system/content/*` is the per-leaf check `-L` added:
+			//     `getAdmitted` asks `check_caller_path` for `get` on
+			//     `{namespace}/{hex(H)}` in the content frame, so a grant
+			//     naming only the namespace is refused **every single
+			//     hash**.
+			//
+			// ⛔ **And the refusal is answered as a hash NOT HELD, never
+			// as a 403.** So the shipped symptom of this was a reader
+			// being told *"this peer does not hold ecf-sha256:… — a
+			// published-root whose signature cannot be reached is
+			// unverifiable"* about a site the publisher was serving
+			// correctly, with every byte in its store and the authority
+			// one pattern short. `files_pull_grants.go` carries the same
+			// pair with the same reasoning; this entry is the third road
+			// to learn it, and the first two learned it the same way.
 			Handlers:   types.CapabilityScope{Include: []string{"system/content"}},
 			Operations: types.CapabilityScope{Include: []string{"get"}},
-			Resources:  types.CapabilityScope{Include: []string{"system/content"}},
+			Resources: types.CapabilityScope{Include: []string{
+				"system/content", "system/content/*",
+			}},
 		},
 	}, nil
 }

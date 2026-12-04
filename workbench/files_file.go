@@ -155,9 +155,23 @@ func WriteFilesFile(ap *entitysdk.AppPeer, folderID, rel string, body []byte, op
 
 // writeFilesFileRecord ingests the bytes and binds the record.
 func writeFilesFileRecord(ap *entitysdk.AppPeer, st *Store, path, boundRel string, body []byte, opts FilesFileWriteOptions, note string) (FilesFileWrite, error) {
+	// ⭐ **THE FOLDER'S OWN NAMESPACE, not the published default.** The
+	// namespace is the authorization boundary for these bytes (CONTENT
+	// §6.4.1), and `system/content` is where published closures live —
+	// which means every public-site grant names it and its subtree. A
+	// folder's files are not published by being written, so they are bound
+	// where a grant can name this folder and nothing else
+	// (`filesplane.ContentNamespace`, arch `W-21s-1`, FILES Am. 4 `A4-2`).
+	folderID, ok := filesplane.FolderIDFromPath(path)
+	if !ok {
+		return FilesFileWrite{}, fmt.Errorf(
+			"cannot derive the folder id from %q, so there is no namespace to bind its "+
+				"bytes in — refusing rather than ingesting into the published default", path)
+	}
 	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
 	blobHash, err := ap.Content().IngestBlob(
-		context.Background(), body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
+		context.Background(), filesplane.ContentNamespace(folderID),
+		body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {
 		return FilesFileWrite{}, fmt.Errorf("ingest blob for %s: %w", path, err)
 	}

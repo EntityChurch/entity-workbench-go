@@ -174,7 +174,7 @@ func TestFilesFolderPull_ScopedGrants_ConvergesAndBytesArrive(t *testing.T) {
 	// needs `system/content/*` as well as the bare namespace, because
 	// `-L` checks the caller's `get` on `{namespace}/{hex(H)}` per hash
 	// and answers a refusal as `missing`.
-	if err := bob.ContentAt(alice.PeerID()).FetchBlobClosure(ctx, arrivedFile.Content); err != nil {
+	if err := bob.ContentAt(alice.PeerID()).FetchBlobClosure(ctx, filesplane.ContentNamespace(folderID), arrivedFile.Content); err != nil {
 		t.Fatalf("byte leg for %s under the scoped grant: %v", arrivedFile.Content, err)
 	}
 	if !bob.Store().ContentStore().Has(arrivedFile.Content) {
@@ -288,7 +288,7 @@ func TestFilesFolderPull_ScopedGrants_EachEntryIsLoadBearing(t *testing.T) {
 			if fileHere {
 				if ent, ok := bob.Store().Get(write.Path); ok {
 					if fd, derr := filesplane.FileDataFromEntity(ent); derr == nil {
-						byteErr = bob.ContentAt(alice.PeerID()).FetchBlobClosure(ctx, fd.Content)
+						byteErr = bob.ContentAt(alice.PeerID()).FetchBlobClosure(ctx, filesplane.ContentNamespace(folderID), fd.Content)
 					}
 				}
 			}

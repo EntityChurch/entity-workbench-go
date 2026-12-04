@@ -166,6 +166,46 @@ type Source interface {
 	Blob(ctx context.Context, h hash.Hash) (ent entity.Entity, locator string, err error)
 }
 
+// LeafEntitySource is a [Source] whose transport answers a tree path with
+// the BOUND ENTITY, in one hop, with no by-hash read in between.
+//
+// # Why it is optional, and why that is not a hedge
+//
+// The two transports differ in what a leaf read actually is, and the
+// difference is not an implementation detail:
+//
+//   - **HTTP** serves an Amendment 6 pointer at a leaf URL — the bound
+//     hash, deliberately NOT the dereferenced entity — and the body at
+//     the content URL. Two artifacts, two statements, and the second
+//     checked against the first is a real check. `HTTPSource` does not
+//     implement this interface and must not.
+//   - **A dispatch** serves the bound entity at the path
+//     (`system/tree:get` `mode: "entity"`). There is no pointer to crack:
+//     the hash is RECOMPUTED from the body, so asking for that hash
+//     afterwards requests bytes whose name was derived from the bytes.
+//
+// ⛔ **And on that transport the second hop does not merely cost a round
+// trip — it cannot succeed.** `system/signature/{hex}` is V7 §3.5's fixed
+// location and is not a content namespace, so nothing binds the signature
+// at `{namespace}/{hex(H)}`, and under `EXTENSION-CONTENT` §6.4.1's
+// namespace-scoped topology `system/content:get` refuses it as a hash not
+// held — for a stranger and for this peer's own reader alike. Every
+// `publish` failure on 2026-11-21 was that one refusal.
+//
+// **A Source that implements this does not thereby verify anything.** The
+// entity comes back as served; [Consumer.leafAt] recomputes its hash and
+// runs the same [verifyEntity] the by-hash door runs, and that door stays
+// the only place [Cache] is filled.
+type LeafEntitySource interface {
+	// LeafEntity returns the entity bound at a tree path, as served.
+	//
+	// Same path contract as [Source.Leaf], including the already-absolute
+	// pass-through: `ENTITY-CORE-PROTOCOL` §1.4 forbids re-qualifying an
+	// absolute path, and doing it anyway is the cohort's most-recurring
+	// cross-impl bug.
+	LeafEntity(ctx context.Context, treePath string) (ent entity.Entity, locator string, err error)
+}
+
 // HTTPSource reads a publisher's bytes over HTTP, out of the layout that
 // publisher advertised.
 //

@@ -95,6 +95,29 @@ func TestPullOpCarriesThePerCallRule(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	// ⚠ **The remote has to DECODE as a peer-id**, and this fixture said
+	// `"a-peer-we-never-connected-to"` until 2026-11-22. core-go's pull
+	// validates in the order prefix → remote → rule → capability →
+	// outbound (`ext/revision/pull.go`), and at `3bc8863a` the remote
+	// check became *"remote must be a peer-id: … does not decode as one"*
+	// — so every arm here was answered `invalid_params` by the wrong
+	// check, and the test reported that the RULE was unchecked. The
+	// property it asserts is intact; the fixture was measuring the gate
+	// before it.
+	//
+	// A second peer's id, never dialled: valid to parse, unreachable to
+	// reach, which is what makes the *"a bad rule must not cost a round
+	// trip"* claim meaningful. (D30 — a fixture's properties are part of
+	// the claim.)
+	unreachable, err := entitysdk.CreatePeer(entitysdk.PeerConfig{})
+	if err != nil {
+		t.Fatalf("CreatePeer (the peer we will never dial): %v", err)
+	}
+	unreachableID := unreachable.PeerID()
+	if err := unreachable.Close(); err != nil {
+		t.Fatalf("closing it: %v", err)
+	}
+
 	bad := []struct {
 		what               string
 		strategy, deletion string
@@ -106,7 +129,7 @@ func TestPullOpCarriesThePerCallRule(t *testing.T) {
 	for _, c := range bad {
 		_, err := ap.Revision().PullOp(ctx, types.RevisionPullParamsData{
 			Prefix:             "files/abc/",
-			Remote:             "a-peer-we-never-connected-to",
+			Remote:             unreachableID,
 			Strategy:           c.strategy,
 			DeletionResolution: c.deletion,
 		})
@@ -129,7 +152,7 @@ func TestPullOpCarriesThePerCallRule(t *testing.T) {
 	// not connected.
 	_, err = ap.Revision().PullOp(ctx, types.RevisionPullParamsData{
 		Prefix:             "files/abc/",
-		Remote:             "a-peer-we-never-connected-to",
+		Remote:             unreachableID,
 		Strategy:           "three-way",
 		DeletionResolution: "three-way-fallthrough",
 	})

@@ -11,6 +11,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/localfiles"
@@ -185,18 +186,62 @@ func TestStage3_Case1_SubstrateExplicit(t *testing.T) {
 		t.Logf("note: bob already had the blob (unexpected for case 1; sync may have leaked through connection handshake)")
 	}
 
-	// --- Bob pulls the blob closure via ContentClient against alice.
-	//     This is the §7.2 algorithm: get blob manifest → identify
-	//     missing chunks → batch-fetch → done.
-	if err := bob.ContentAt(aliceID).FetchBlobClosure(ctx, file.Content); err != nil {
-		t.Fatalf("bob FetchBlobClosure(alice, %s): %v", file.Content.String(), err)
+	// --- ⛔ THE CONTROL FOR §3.2 ITEM 4: by hash, a mounted file's bytes
+	//     are NOT served, and that is the ruling rather than a gap.
+	//
+	// This test drove `ContentAt(alice).FetchBlobClosure(file.Content)`
+	// here until 2026-11-22 and asserted it SUCCEEDED — the §7.2 algorithm
+	// over `system/content:get`. `DOMAIN-LOCAL-FILES` v1.6 DRAFT 4 §3.2
+	// item 4 says no mounted chunk is bound under a content namespace
+	// except by publication, so under `EXTENSION-CONTENT` §6.4.1's
+	// namespace-scoped topology that road cannot serve them — and the
+	// refusal is *not held*, because by hash they are not.
+	//
+	// ⭐ So the call stays, inverted. **A test that asserted the removed
+	// behaviour becomes the control that the behaviour is removed**, which
+	// is worth more than deleting it: if `content:get` ever serves a
+	// mounted blob again, somebody has bound a person's files into the
+	// shared content namespace and this line is the one that says so.
+	if err := bob.ContentAt(aliceID).FetchBlobClosure(ctx, "system/content", file.Content); err == nil {
+		t.Fatalf("system/content:get SERVED a mounted file's blob %s.\n"+
+			"  §3.2 item 4: no mounted chunk is bound under a content namespace except by\n"+
+			"  publication, so this must be the not-held answer. A success means a mount's\n"+
+			"  bytes are hash-addressable — which is the 2026-11-20 exposure, reverted.",
+			file.Content)
+	} else {
+		t.Logf("by hash, correctly not served: %v", err)
 	}
 
-	// --- Post-fetch: bob's content store NOW has the blob.
-	if _, hadBlob := bobCS.Get(file.Content); !hadBlob {
-		t.Fatalf("after FetchBlobClosure, bob's content store does not have blob %s", file.Content.String())
+	// --- The road that DOES serve them: through alice's folder.
+	//     `local/files:read` answers the file entity and carries the blob
+	//     in `Included` always (CONTENT §4.3), plus the chunks inline when
+	//     the file is ≤ 64 KiB — which this fixture is. A bigger file takes
+	//     a second hop, `local/files:get-request {blob_hash, hashes}`;
+	//     `shellboot/mount_byte_road_largefile_test.go` is the arm for it,
+	//     and `workbench/mount_byte_road.go` is the client both roads use
+	//     in production.
+	readParams, err := entity.NewEntity("primitive/any", cbor.RawMessage{0xa0})
+	if err != nil {
+		t.Fatalf("build empty read params: %v", err)
 	}
-	t.Logf("bob's content store has the blob after FetchBlobClosure")
+	readResp, err := bob.Executor().ExecuteOnResource(
+		"entity://"+aliceID+"/local/files", "read", readParams,
+		&types.ResourceTarget{Targets: []string{wantSourcePath}})
+	if err != nil {
+		t.Fatalf("bob local/files:read at alice's %s: %v", wantSourcePath, err)
+	}
+	if readResp.Status != 200 {
+		t.Fatalf("bob local/files:read at alice's %s: status %d", wantSourcePath, readResp.Status)
+	}
+	supplied := make(map[hash.Hash]entity.Entity, len(readResp.Included))
+	for h, ent := range readResp.Included {
+		supplied[h] = ent
+	}
+	if _, ok := supplied[file.Content]; !ok {
+		t.Fatalf("local/files:read carried %d entities and not the blob %s the file entity names",
+			len(supplied), file.Content)
+	}
+	t.Logf("through the folder: read carried the blob and %d entities in all", len(supplied))
 
 	// --- Bob materializes to disk via local/files:write content-mode.
 	//     This is the L10-clean materialization trigger per arch's
@@ -214,8 +259,15 @@ func TestStage3_Case1_SubstrateExplicit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build write request entity: %v", err)
 	}
+	// ⛔ **The write SUPPLIES the bytes it names.** `A-67` §15.5 admits a
+	// content-mode write's hash only if it is bound at
+	// `{namespace}/{hex(H)}` or carried in this request's `included` —
+	// *"that this peer HOLDS a hash admits it for no one"* — and binding is
+	// the road §3.2 item 4 forbids here. Without the supplied set this
+	// answers `404 content_not_found` about a blob in the store it just
+	// looked in, which is what `workbench/blob_resolve.go` now does too.
 	resource := &types.ResourceTarget{Targets: []string{bobFileTreePath}}
-	writeResp, err := bob.Executor().ExecuteOnResource("local/files", "write", writeReqEnt, resource)
+	writeResp, err := bob.Executor().ExecuteWithIncluded("local/files", "write", writeReqEnt, resource, supplied)
 	if err != nil {
 		t.Fatalf("bob local/files:write: %v", err)
 	}
@@ -241,6 +293,10 @@ func TestStage3_Case1_SubstrateExplicit(t *testing.T) {
 	//     the same blob hash (the L10 substrate property — the
 	//     blob_hash is computed identically because the bytes are
 	//     identical, and FastCDC is determined).
+	// ⚠ Bob holds the blob because the admitted supply was PERSISTED by the
+	// write (§15.5: "only once every hash is admitted is each supplied
+	// entity persisted"), not because a by-hash fetch put it there — that
+	// road is the one refused above.
 	aliceCS := alice.RawContentStore()
 	aliceBlob, aliceHas := aliceCS.Get(file.Content)
 	bobBlob, bobHas := bobCS.Get(file.Content)

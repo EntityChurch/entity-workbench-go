@@ -37,7 +37,10 @@ func TestContentClient_LocalGet_HappyPath(t *testing.T) {
 	// to any counterpart. The assertions below are exactly the ones that
 	// then failed, which makes this the arm that keeps the two halves of
 	// CONTENT §6.4.1 together.
-	blobHash, err := cc.IngestBlob(context.Background(), body, ranges,
+	// The published default: this test is about the ingest/get pair in the
+	// canonical namespace. A folder's bytes take their own
+	// (`filesplane.ContentNamespace`) — see the method's doc.
+	blobHash, err := cc.IngestBlob(context.Background(), "system/content", body, ranges,
 		types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {
 		t.Fatalf("IngestBlob: %v", err)
@@ -128,7 +131,7 @@ func TestContentClient_FetchBlobClosure_LocalNoOp(t *testing.T) {
 		t.Fatalf("IngestBlob: %v", err)
 	}
 
-	if err := ap.Content().FetchBlobClosure(context.Background(), blobHash); err != nil {
+	if err := ap.Content().FetchBlobClosure(context.Background(), "system/content", blobHash); err != nil {
 		t.Errorf("FetchBlobClosure should be no-op when blob+chunks are local: %v", err)
 	}
 }

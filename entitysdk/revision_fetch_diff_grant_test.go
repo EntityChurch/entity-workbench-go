@@ -144,11 +144,31 @@ func includedCount(t *testing.T, resultEnt entity.Entity) int {
 	return len(env.Included)
 }
 
-// TestRevisionFetchDiff_RevisionOnlyGrantIsRefusedWithABaseAndEmptyWithout
-// is the negative half, and it pins BOTH shapes so that a kernel change to
-// either one is visible here rather than in a mirror that quietly stops
-// mirroring.
-func TestRevisionFetchDiff_RevisionOnlyGrantIsRefusedWithABaseAndEmptyWithout(t *testing.T) {
+// TestRevisionFetchDiff_RevisionOnlyGrantIsRefusedBothWays is the
+// negative half, and ⭐ **this test changed shape on 2026-11-22 because the
+// kernel fixed what it was pinning — which is exactly what it was built
+// for.**
+//
+// As written on 2026-11-21 it pinned BOTH shapes of a short grant: `404
+// base_not_found` with a base, and — the dangerous one — **`200` with the
+// closure emptied leaf by leaf** without one, which is the retry
+// `base_not_found`'s own message recommended. A follower that did as it was
+// told merged an empty source, converged to nothing, and reported a healthy
+// mirror.
+//
+// We routed that as `K-21b-1`/`-2`. core-go answered at **`31fe7fa0`**, and
+// it was an inconsistency rather than a wording problem: under `-L`
+// Amendment 5 item 2 a history is readable only with `get` on the prefix
+// itself, go applied that on the with-base road and **not** on the no-base
+// one. Now `fetch`, `fetch-diff` and `log` all answer **403** to a caller
+// without it, and `base_not_found` no longer recommends the retry.
+//
+// ⇒ **Both arms assert a refusal now, and the no-base arm asserts that it
+// is a REFUSAL rather than an empty success** — which is the property worth
+// keeping, because the failure it replaces was silent convergence. If this
+// arm ever goes back to 200, a follower has started mirroring nothing again
+// and this is the test that says so.
+func TestRevisionFetchDiff_RevisionOnlyGrantIsRefusedBothWays(t *testing.T) {
 	alice, bob, ctx := fetchDiffPeers(t, revisionOnlyGrants())
 	first := seedTwoCommits(t, ctx, alice)
 
@@ -164,21 +184,24 @@ func TestRevisionFetchDiff_RevisionOnlyGrantIsRefusedWithABaseAndEmptyWithout(t 
 		t.Logf("(a) base supplied, revision-only grant: %v", err)
 	}
 
-	// (b) The same grant, no base — the retry the refusal's own message
-	//     recommends. 200, and nothing in it.
+	// (b) The same grant, no base. ⭐ **A REFUSAL, not an empty 200.**
 	resultEnt, err := bob.RevisionAt(alice.PeerID()).FetchDiff(ctx,
 		types.RevisionFetchDiffParamsData{Prefix: fetchDiffGrantPrefix})
-	if err != nil {
-		t.Fatalf("(b) fetch-diff with no base also failed, which contradicts the refusal's "+
-			"own advice: %v", err)
+	if err == nil {
+		t.Fatalf("(b) fetch-diff with NO base succeeded under a revision-only grant, "+
+			"carrying %d entities.\n"+
+			"  Under core -L Am. 5 item 2 a history is readable only with `get` on the prefix,\n"+
+			"  and core-go made both roads agree at 31fe7fa0. A 200 here means the no-base road\n"+
+			"  has gone back to answering a caller it will serve nothing to — which converges a\n"+
+			"  follower to an empty mirror with every surface reporting success.",
+			includedCount(t, resultEnt))
 	}
-	if n := includedCount(t, resultEnt); n != 0 {
-		t.Errorf("(b) the bootstrap closure carried %d entities under a revision-only grant; "+
-			"the per-leaf tree:get filter should have emptied it. If this starts passing with "+
-			"content, the leaf filter changed and this is the test that should say so", n)
+	if code := entitysdk.CodeOf(err); code != "capability_denied" {
+		t.Errorf("(b) no base, revision-only grant: refused with %q, want capability_denied: %v\n"+
+			"  The CODE is the finding: a 403 tells a follower its grant is short, and any\n"+
+			"  not-found shape tells it the counterpart has nothing.", code, err)
 	} else {
-		t.Logf("(b) no base, revision-only grant: 200 with an EMPTY closure — a follower " +
-			"merging this mirrors nothing and reports success")
+		t.Logf("(b) no base, revision-only grant: %v", err)
 	}
 }
 

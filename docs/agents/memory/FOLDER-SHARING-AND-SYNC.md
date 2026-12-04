@@ -853,3 +853,47 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
   by a stranger. The second arm is the anti-vacuity one and it is not optional — without it the
   probe is satisfied by a receiver that refuses everything. It is also the only cross-peer test in
   this repo with **no `OpenAccess` anywhere**, which is the whole experiment (AP63).
+
+## ⭐ The mount byte road: `local/files:read` then `local/files:get-request` (2026-11-22)
+
+**A mounted file's bytes are read through the folder, and only through it** —
+`DOMAIN-LOCAL-FILES` v1.6 DRAFT 4 §3.2, a security ruling. The folder grant IS the byte grant,
+because the `local/files` handler is the only component holding both the bytes and the
+path → grant relation.
+
+**Two hops, and the first one is not optional:**
+
+1. **`local/files:read`** at the file's path on the sender → the file entity, with the **blob
+   entity always in `Included`** (CONTENT §4.3) and the chunks too when the file is ≤ 64 KiB.
+2. **`local/files:get-request {blob_hash, hashes}`** at the same path → the chunks, in
+   `system/content/content-response` shape (`{found, missing}` + `Included`), same frame budget,
+   so it drains like a closure fetch.
+
+⚠ **Hop 1 cannot be skipped.** `get-request` admits only chunks the named blob commits to, so a
+caller must hold the chunk list first — and the blob is reachable by hash **nowhere**, because
+§3.2 item 4 forbids binding a mounted chunk in a content namespace. `tree:get mode=entity`
+answers the FILE entity, which names the blob without listing its chunks. Asking the folder is
+the design.
+
+**Grants:** `SyncSenderGrants` grants `read` **and** `get-request` on the folder's file prefix
+(§3.2 item 5); the handler's own outbound scope needs a second `local/files` entry with
+`Peers: ["*"]` — see `CAPABILITIES-AND-GRANTS.md`. Client: `workbench/mount_byte_road.go`.
+Measured: `make test-shellboot` 25 FAIL → 4, 405 s against 1115 s (the suite had been spending
+its time in 30-second delivery timeouts).
+
+⛔ **The road was built at core-go `f1b94788` on 2026-11-07, in a commit citing our own
+`ROUTING-2026-11-06-c`, and nothing here called it for two weeks.** Two reasons, both worth
+knowing: landed `DOMAIN-LOCAL-FILES` v1.5 still says *"the remote peer does not need grants on
+the `local/files` handler for sync"* (§3.2 item 5 withdraws it at the fold, so the spec a reader
+reads points the wrong way), and this tree had recorded *unimplemented at the sibling* as a
+property of the design rather than as a dated observation (AP132).
+
+⚠ **`content:get` excluding mounted bytes is the intended state, not a gap**, and a per-mount
+content namespace is **rejected by name** (one fact, two authorities). The fix tried and reverted
+on 2026-11-20 — ingesting a mount's bytes into `system/content` — was right to revert, and §3.2
+item 4 is why.
+
+⚠ **Every fixture in this tree is under 64 KiB, so hop 2 is invisible to the suite unless you
+make it visible.** `shellboot/mount_byte_road_largefile_test.go` is the 3 MiB arm plus the
+one-operation-short negative half; `policy_probe_test.go` passed for weeks with no `get-request`
+in its hand-copied grant set. See D30.
