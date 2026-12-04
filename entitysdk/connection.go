@@ -30,7 +30,53 @@ type Connection = peer.Connection
 //
 // The connection is pooled by the local peer and reused for
 // subsequent operations targeting the same remote peer ID.
+//
+// # This is a DISCOVERY dial, and under a session that has to be said out loud
+//
+// `§4.7` as amended by `S-2` makes **dialing name the peer**: on a session the
+// responder's proof MUST name the peer the initiator expected, and a dial with
+// no expected peer is a *discovery dial* that has to be asked for explicitly.
+// Dialing an address and accepting whoever answers is exactly that, so this
+// function says so with [peer.AcceptAnyPeer] rather than leaving the kernel to
+// refuse the dial.
+//
+// ⚠ **It is permitted and it has a cost, which the kernel states and this
+// doc repeats rather than hides:** an active party on the path that answers the
+// dial learns the initiator's identity, because authenticate follows whatever
+// key answered. **A caller that knows which peer it wants should call
+// [AppPeer.ConnectExpecting]** — the roster, a share, a published-root read and
+// every dispatched remote op all know the peer-id, and naming it is free.
+//
+// This is not a behaviour change: before the session was switched on, this
+// dial accepted whoever answered and could not have done otherwise. What
+// changed is that the posture is now declared.
 func (a *AppPeer) Connect(ctx context.Context, addr string) (*Connection, error) {
+	return a.connect(ctx, addr, "")
+}
+
+// ConnectExpecting dials addr and requires the responder to prove it is
+// peerID (§4.7 as amended by S-2).
+//
+// **Prefer it to [AppPeer.Connect] wherever the peer is known.** The
+// difference is not cosmetic: here a party that answers the address and cannot
+// prove that identity gets nothing, and learns nothing about who dialled,
+// because this peer sends no frame until the responder's proof has verified
+// over the session.
+func (a *AppPeer) ConnectExpecting(ctx context.Context, addr, peerID string) (*Connection, error) {
+	if peerID == "" {
+		return nil, NewError(400, "invalid_peer",
+			"ConnectExpecting with no peer-id; use Connect for a discovery dial, which says so")
+	}
+	if err := crypto.PeerID(peerID).Validate(); err != nil {
+		return nil, WrapError(400, "invalid_peer",
+			"expected peer-id "+peerID+" is not a valid V7 §1.5 peer-id", err)
+	}
+	return a.connect(ctx, addr, crypto.PeerID(peerID))
+}
+
+// connect is the dial both entry points share. An empty `expect` means a
+// discovery dial.
+func (a *AppPeer) connect(ctx context.Context, addr string, expect crypto.PeerID) (*Connection, error) {
 	if addr == "" {
 		return nil, NewError(400, "invalid_address", "empty connect address")
 	}
@@ -49,6 +95,14 @@ func (a *AppPeer) Connect(ctx context.Context, addr string) (*Connection, error)
 	}
 	if err != nil {
 		return nil, WrapError(500, "transport_failed", "dial "+addr, err)
+	}
+	// Declared BEFORE PerformConnect, because the session's first act is the
+	// responder's proof and the expectation is what that proof is checked
+	// against. Setting it afterwards would be checking nothing.
+	if expect != "" {
+		conn.ExpectPeer(expect)
+	} else {
+		conn.AllowDiscovery(peer.AcceptAnyPeer)
 	}
 	if err := conn.PerformConnect(ctx); err != nil {
 		conn.Close()

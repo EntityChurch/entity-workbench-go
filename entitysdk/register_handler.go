@@ -287,7 +287,6 @@ func mintHandlerGrant(a *AppPeer, li store.LocationIndex, cs interface {
 	sigEntity, err := types.SignatureData{
 		Target:    capEntity.ContentHash,
 		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {

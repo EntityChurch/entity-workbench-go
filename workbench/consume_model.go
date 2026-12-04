@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/fetch"
@@ -328,8 +329,11 @@ func runConsume(ctx context.Context, client *http.Client, origin, peerID string,
 		return fail(rootStep, err)
 	}
 	rootStep.Status = StepOK
+	// The key type is the one the verifier derived from the publisher's
+	// peer-id, not one read off the signature — F174 deleted that member
+	// because the signature never covered it.
 	rootStep.Detail = fmt.Sprintf("%s → %s (%s)", root.ManifestURL, root.SignatureURL,
-		root.Signature.Algorithm)
+		crypto.KeyTypeString(root.SignerKeyType))
 	out.Steps = append(out.Steps, rootStep)
 
 	out.Mode = root.Mode

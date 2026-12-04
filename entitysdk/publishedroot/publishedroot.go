@@ -162,8 +162,8 @@ func VerifySignature(where string, root, sigEnt entity.Entity, pub []byte, keyTy
 //
 // **The V7 §5.2 two-hop check does not vary by what is signed.** A
 // published-root and a `system/registry/binding` are verified by the
-// identical five steps — type, decode, target-matches-the-hash-we-
-// recomputed, algorithm agrees with the key type, and the crypto — and
+// identical four steps — type, decode, target-matches-the-hash-we-
+// recomputed, and the crypto under the SIGNER's key type — and
 // the second consumer of those steps arrived the moment
 // `fetch/registry.go` had to verify a registry's signature over a name
 // binding (REGISTRY §6a.4 step 3).
@@ -187,17 +187,22 @@ func VerifySignatureOver(what, where string, signed, sigEnt entity.Entity, pub [
 		return types.SignatureData{}, newFault(403, "signature_target_mismatch",
 			fmt.Sprintf("signature at %s targets %s, not %s", where, sig.Target, signed.ContentHash))
 	}
-	sigKeyType, ok := crypto.KeyTypeByte(sig.Algorithm)
-	if !ok {
-		return types.SignatureData{}, newFault(501, "unsupported_algorithm",
-			fmt.Sprintf("signature algorithm %q is not a known key type", sig.Algorithm))
-	}
-	if sigKeyType != keyType {
-		return types.SignatureData{}, newFault(403, "signature_algorithm_mismatch",
-			fmt.Sprintf("signature algorithm %q does not match the %s signer's key type 0x%02x",
-				sig.Algorithm, what, keyType))
-	}
-	if !crypto.Verify(sigKeyType, pub, signed.ContentHash.Bytes(), sig.Signature) {
+	// **The key type comes from the signer, never from the signature.**
+	// `algorithm` was a fourth member of `system/signature` until F174
+	// (core post-`0.8.3.30` C §2 item 7a) deleted it, and the reason is
+	// that the signature never covered it: anybody holding the entity
+	// could rewrite the member, so a verifier that selected its function
+	// from it was taking an unauthenticated value's word for which
+	// function to run. The authority is the signer's key type, which the
+	// identity entity binds — and `keyType` here is exactly that, because
+	// every caller resolves it from the publisher's identity-form peer-id
+	// or identity entity before calling in.
+	//
+	// A leftover member on a received entity is MUST-ignored, which
+	// `SignatureDataFromEntity` does by dropping it at decode — so a
+	// signature authored by a publisher that has not yet caught up still
+	// verifies here, and the removal is read-compatible in that direction.
+	if !crypto.Verify(keyType, pub, signed.ContentHash.Bytes(), sig.Signature) {
 		return types.SignatureData{}, newFault(403, "signature_invalid",
 			what+" signature does not verify against the signer's key")
 	}

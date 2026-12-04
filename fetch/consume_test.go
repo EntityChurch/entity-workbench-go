@@ -115,8 +115,11 @@ func TestConsumeBrowserRustSignedRoot(t *testing.T) {
 	// The signature crossed the language boundary. Recorded loudly
 	// because it is the ADR-0012 claim: two implementations on one
 	// chain, and the reader is not the emitter's language.
-	t.Logf("verified rust signed root: peer=%s seq=%d prefix=%q root_hash=%s alg=%s",
-		root.Data.PeerID, root.Data.Seq, root.Data.Prefix, root.Data.RootHash, root.Signature.Algorithm)
+	// `key_type` and not `alg`: F174 deleted `SignatureData.algorithm`, so
+	// what is reported is the key type the verification RAN under, derived
+	// from the publisher's peer-id.
+	t.Logf("verified rust signed root: peer=%s seq=%d prefix=%q root_hash=%s key_type=0x%02x",
+		root.Data.PeerID, root.Data.Seq, root.Data.Prefix, root.Data.RootHash, root.SignerKeyType)
 	if root.Data.RootHash.IsZero() {
 		t.Fatal("their signed root commits to the zero hash")
 	}

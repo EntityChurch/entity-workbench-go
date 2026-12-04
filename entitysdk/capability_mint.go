@@ -83,7 +83,6 @@ func (a *AppPeer) MintChainCapability(grants []types.GrantEntry) (entity.Entity,
 	sigData := types.SignatureData{
 		Target:    capEnt.ContentHash,
 		Signer:    id.ContentHash,
-		Algorithm: "ed25519",
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()

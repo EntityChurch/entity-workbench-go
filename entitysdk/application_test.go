@@ -1,0 +1,537 @@
+// Go unit tier (`TESTING-STRATEGY.md` §1) — the `APP-CONVENTION-APPLICATION`
+// exchange plane's vocabulary, with no peer and no network.
+//
+// **Each test names the conformance case it drives**, from DRAFT 3 §9. Four of
+// them (`APP-4`, `APP-10`, `APP-12`, `APP-14`) are reachable from a data
+// model alone; `APP-11` is reachable because the release path carries the hash;
+// `APP-21` is **half** of a two-host check and the vector below is this seat's
+// contribution to it. `APP-8` and `APP-17` need two hosts and are not here —
+// claiming them at this tier is the overclaim the strategy doc exists to stop.
+//
+// **Every refusal test has its anti-vacuity arm**, because the cheapest way to
+// satisfy a `[MUST] refuse` is to refuse everything.
+package entitysdk
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/fxamacker/cbor/v2"
+
+	"go.entitychurch.org/entity-core-go/core/hash"
+)
+
+// mustHash is a distinct content hash per label. The label is CBOR-encoded
+// first because `hash.Compute` hashes an entity's `{type, data}` and `data`
+// must be valid CBOR — a raw string is not.
+func mustHash(t *testing.T, s string) hash.Hash {
+	t.Helper()
+	data, err := cbor.Marshal(s)
+	if err != nil {
+		t.Fatalf("encode %q: %v", s, err)
+	}
+	h, err := hash.Compute("test/blob", data)
+	if err != nil {
+		t.Fatalf("compute hash: %v", err)
+	}
+	return h
+}
+
+// goodRelease is the control: a well-formed release carrying nothing
+// optional. Every refusal arm below mutates exactly one thing from it, so a
+// failure names the field rather than the fixture.
+func goodRelease(t *testing.T) ReleaseData {
+	t.Helper()
+	return ReleaseData{
+		Publisher:   "2K42FX8pASWDrXaAVsGXMNJbAkCVBuVwXf4RuwFNnmyYis",
+		ID:          "calculator",
+		Version:     "1.0.0",
+		Name:        "Calculator",
+		PayloadKind: PayloadKindWebDocument,
+		Payload:     mustHash(t, "payload bytes"),
+	}
+}
+
+// APP-4 — a release with an unknown `payload_kind`: **held and shown**,
+// distinguished from rejected-as-malformed and from run.
+//
+// ⭐ **This is the case the draft says only a host that cannot run
+// `web-document` can perform** (§11), and it is the reason this seat is worth
+// having in the fold. The discrimination is three-way and the test asserts all
+// three legs, because a host that collapses *unknown kind* into *malformed*
+// passes any two-way version of this check.
+func TestAPP4_UnknownPayloadKindIsHeldNotRejected(t *testing.T) {
+	rel := goodRelease(t)
+	rel.PayloadKind = "quantum-hologram"
+
+	// Leg 1 — NOT malformed. R4: a host [MUST NOT] reject a release because
+	// its payload_kind is unknown.
+	if err := rel.Validate(); err != nil {
+		t.Fatalf("an unknown payload_kind made the release MALFORMED, which R4 forbids in as many "+
+			"words — the release is held and shown: %v", err)
+	}
+
+	// Leg 2 — and it round-trips, which is what *held* means: a holder keeps
+	// the bytes and can serve them onward.
+	ent, err := rel.ToEntity()
+	if err != nil {
+		t.Fatalf("encode a release of an unknown kind: %v", err)
+	}
+	back, err := ReleaseFromEntity(ent)
+	if err != nil {
+		t.Fatalf("a held release of an unknown kind must decode again: %v", err)
+	}
+	if back.PayloadKind != "quantum-hologram" {
+		t.Errorf("held release reports kind %q, want the publisher's %q — a holder that normalises an "+
+			"unknown kind has edited what it serves onward", back.PayloadKind, "quantum-hologram")
+	}
+
+	// Leg 3 — NOT run. This host runs no kinds at all, so the refusal names
+	// the kind rather than a requirement.
+	err = rel.RunRefusal(nil, nil)
+	if err == nil {
+		t.Fatal("a release of an unknown payload_kind was runnable; R4 says a host [MUST NOT] run it")
+	}
+	if code := CodeOf(err); code != "payload_kind_not_runnable" {
+		t.Errorf("refusal code %q, want payload_kind_not_runnable — the code is what tells a person "+
+			"`held, not run` from `malformed`", code)
+	}
+
+	// Anti-vacuity: the SAME host refuses a kind it does run for a different
+	// reason, so leg 3 is not just "refuses everything".
+	if err := goodRelease(t).RunRefusal([]string{PayloadKindWebDocument}, nil); err != nil {
+		t.Errorf("a host that runs web-document refused a plain web-document release: %v", err)
+	}
+}
+
+// APP-12 — a release with an unknown `requires` entry: **not run**, from run.
+//
+// And the arm that is not in the case table but is the half that bites: a
+// requirement this host UNDERSTANDS and will not provide must also refuse, and
+// with a different code. `requires` fails closed on both.
+func TestAPP12_RequiresFailsClosedBothWays(t *testing.T) {
+	runnable := []string{PayloadKindWebDocument}
+
+	unknown := goodRelease(t)
+	unknown.Requires = []string{"telepathy"}
+	err := unknown.RunRefusal(runnable, []string{RequiresEval, RequiresWasm, RequiresWorker})
+	if err == nil {
+		t.Fatal("a release requiring an unknown capability was runnable even with every KNOWN " +
+			"requirement provided; R4 fails closed")
+	}
+	if code := CodeOf(err); code != "requirement_unknown" {
+		t.Errorf("refusal code %q, want requirement_unknown", code)
+	}
+	if got := unknown.UnknownRequirements(); len(got) != 1 || got[0] != "telepathy" {
+		t.Errorf("UnknownRequirements() = %v, want [telepathy] — a host SHOULD be able to tell a "+
+			"person what it has never heard of without deciding whether it would run it", got)
+	}
+
+	known := goodRelease(t)
+	known.Requires = []string{RequiresEval}
+	err = known.RunRefusal(runnable, nil)
+	if err == nil {
+		t.Fatal("a release requiring `eval` ran on a host providing nothing; R5 forbids providing an " +
+			"entry the release did not list, and R4 forbids running one the host will not meet")
+	}
+	if code := CodeOf(err); code != "requirement_not_met" {
+		t.Errorf("refusal code %q, want requirement_not_met — `understood and refused` is a different "+
+			"report to a publisher than `never heard of`", code)
+	}
+	if got := known.UnknownRequirements(); len(got) != 0 {
+		t.Errorf("UnknownRequirements() = %v on a release requiring only known words, want none", got)
+	}
+
+	// Anti-vacuity: a provided requirement runs.
+	if err := known.RunRefusal(runnable, []string{RequiresEval}); err != nil {
+		t.Errorf("a host providing `eval` refused a release requiring exactly it: %v", err)
+	}
+}
+
+// APP-10 — R9's two arms: a `"publisher"` dataset without an index and a
+// `"source"` dataset with one are **both** refused as publisher errors.
+//
+// ⚠ **The second arm is the one an implementation gets wrong**, because it is
+// a refusal of something PRESENT rather than a check for something missing,
+// and a validator written from the first arm alone passes it.
+func TestAPP10_DatasetSupplierAndIndexAreSymmetric(t *testing.T) {
+	idx := mustHash(t, "an index")
+
+	missing := goodRelease(t)
+	missing.Datasets = []Dataset{{Name: "stations", Supplier: DatasetSupplierPublisher}}
+	if err := missing.Validate(); err == nil {
+		t.Error("a `publisher` dataset with no index was accepted; R9 REQUIRES one and without it the " +
+			"release names data no reader can fetch")
+	}
+
+	for _, supplier := range []string{DatasetSupplierSource, DatasetSupplierPerson} {
+		extra := goodRelease(t)
+		extra.Datasets = []Dataset{{Name: "stations", Supplier: supplier, Index: &idx}}
+		if err := extra.Validate(); err == nil {
+			t.Errorf("a %q dataset carrying an index was accepted; R9 forbids it, because an index "+
+				"there asserts the publisher supplied data it did not", supplier)
+		}
+	}
+
+	unknown := goodRelease(t)
+	unknown.Datasets = []Dataset{{Name: "stations", Supplier: "the-neighbours", Index: &idx}}
+	if err := unknown.Validate(); err == nil {
+		t.Error("a dataset with an unrecognised supplier was accepted; the supplier field is what " +
+			"keeps `who published this data` answerable")
+	}
+
+	// Anti-vacuity, both legal shapes.
+	ok := goodRelease(t)
+	ok.Datasets = []Dataset{
+		{Name: "stations", Supplier: DatasetSupplierPublisher, Index: &idx, Bytes: 10, RawBytes: 40},
+		{Name: "my-tracks", Supplier: DatasetSupplierPerson},
+	}
+	if err := ok.Validate(); err != nil {
+		t.Errorf("both legal dataset shapes were refused: %v", err)
+	}
+}
+
+// APP-14 — a release whose payload is inline bytes instead of a hash:
+// refused, from run.
+//
+// ⛔ **And the honest limit of this check, measured here rather than assumed.**
+// `payload` decodes through `hash.Hash`, which refuses a byte string whose
+// leading format code and length are not a real hash — so the common inline
+// shapes (text, a map, an arbitrary blob) are refused at DECODE. What no
+// reader can detect is a payload that happens to be a well-formed hash
+// encoding: it is a hash, to every implementation, and the case is
+// indistinguishable by construction rather than by anyone's oversight.
+// APP-14's discriminator is therefore weaker than it reads, and that is a
+// finding for the draft, not a gap in this code.
+func TestAPP14_InlinePayloadIsRefused(t *testing.T) {
+	zero := goodRelease(t)
+	zero.Payload = hash.Hash{}
+	if err := zero.Validate(); err == nil {
+		t.Error("a release with no payload hash was accepted; R3 makes the payload a content-hash")
+	}
+
+	// The decode arm: a release whose `payload` is a text string rather than
+	// a hash. Hand-encoded, because this struct cannot express it.
+	raw := map[string]any{
+		"publisher":    "2K42FX8pASWDrXaAVsGXMNJbAkCVBuVwXf4RuwFNnmyYis",
+		"id":           "calculator",
+		"version":      "1.0.0",
+		"name":         "Calculator",
+		"payload_kind": PayloadKindWebDocument,
+		"payload":      "<!doctype html><title>inline</title>",
+	}
+	ent, err := encodeAsEntity(TypeApplicationRelease, raw)
+	if err != nil {
+		t.Fatalf("hand-encode a release with an inline payload: %v", err)
+	}
+	if _, err := ReleaseFromEntity(ent); err == nil {
+		t.Error("a release whose payload is an inline document was decoded as a release; R3 makes the " +
+			"payload a hash, and an inline payload exceeds a frame and defeats dedup")
+	}
+
+	// Anti-vacuity: the control decodes.
+	good, err := goodRelease(t).ToEntity()
+	if err != nil {
+		t.Fatalf("encode the control release: %v", err)
+	}
+	if _, err := ReleaseFromEntity(good); err != nil {
+		t.Errorf("the control release did not decode: %v", err)
+	}
+}
+
+// APP-11 — a publisher rebinding different bytes at an existing release path
+// is **detected**, from accepted.
+//
+// The mechanism is §3's path, not a rule anyone has to remember: the hex
+// segment IS the release's own hash, so bytes that do not hash to it are at
+// the wrong address. This test pins that the key we author is the key a
+// detector checks against.
+func TestAPP11_ReleasePathCarriesItsOwnHash(t *testing.T) {
+	rel := goodRelease(t)
+	ent, err := rel.ToEntity()
+	if err != nil {
+		t.Fatalf("encode release: %v", err)
+	}
+
+	key := ApplicationReleaseKey(rel.ID, ent.ContentHash)
+	if !strings.HasPrefix(key, ApplicationReleasePrefix+"calculator/") {
+		t.Errorf("release key %q is not under %q", key, ApplicationReleasePrefix+"calculator/")
+	}
+
+	// A different release — one byte of version changed — must not land at
+	// the same key. That is the whole of R2's detectability.
+	other := rel
+	other.Version = "1.0.1"
+	otherEnt, err := other.ToEntity()
+	if err != nil {
+		t.Fatalf("encode the second release: %v", err)
+	}
+	otherKey := ApplicationReleaseKey(other.ID, otherEnt.ContentHash)
+	if otherKey == key {
+		t.Error("two different releases of one app share a path; R2's detectability depends on the hex " +
+			"segment being the release's own hash")
+	}
+
+	// And the peer-qualified form is the bare key with a peer in front —
+	// pinned because the bare key is the cross-impl comparand and the peer
+	// segment is whoever holds the bytes.
+	want := "/" + rel.Publisher + "/" + key
+	if got := ApplicationReleaseTreePath(rel.Publisher, rel.ID, ent.ContentHash); got != want {
+		t.Errorf("tree path %q, want %q", got, want)
+	}
+}
+
+// APP-21 (half) — R12's key segment for one release, computed by one host.
+//
+// ⭐ **The draft says outright that the vector is exchanged and pinned by the
+// two hosts, not authored in the spec** (§9). So this is OUR half, stated so
+// `entity-browser-rust` can compute the same inputs and compare: the key is
+// `{id}-{h}` where `h` is the first 8 bytes of SHA-256 over the UTF-8 bytes of
+// the release's `publisher` field, as the canonical Base58 text.
+//
+// The vector is in this test rather than in a fixture file because a vector
+// nobody runs is a vector nobody notices moving.
+func TestAPP21_PrivateStateKeyVector(t *testing.T) {
+	const publisher = "2K42FX8pASWDrXaAVsGXMNJbAkCVBuVwXf4RuwFNnmyYis"
+
+	// Computed here, pinned here, and offered to the other host as the
+	// comparand. If this value ever changes, every person's saves move with
+	// it, so the change is a migration and not an edit.
+	const want = "calculator-572dc09057f75ef0"
+
+	if got := PrivateStateKey("calculator", publisher); got != want {
+		t.Errorf("R12 key = %q, want %q.\n"+
+			"This is APP-21's exchanged vector — if the derivation moved deliberately, the move is a "+
+			"migration of every person's private state and goes out as a packet before it lands.",
+			got, want)
+	}
+
+	// R1/R12's whole purpose: two publishers of the same `id` must not share
+	// private state.
+	otherPublisher := "2K42FX8pASWDrXaAVsGXMNJbAkCVBuVwXf4RuwFNnmyYiz"
+	if PrivateStateKey("calculator", otherPublisher) == want {
+		t.Error("two publishers' `calculator` produced one private-state key; that merges one app's " +
+			"saves into another's and is the defect R12 exists to prevent")
+	}
+
+	// And the key is derived from the publisher STRING, so a caller that
+	// re-encodes the peer-id gets a different key. Pinned as a warning to
+	// future callers rather than as an assertion about correctness.
+	if PrivateStateKey("calculator", strings.ToLower(publisher)) == want {
+		t.Error("a lowercased peer-id produced the same key; the derivation is over the canonical " +
+			"Base58 text exactly as it appears in the release, and this test exists so a caller " +
+			"cannot quietly normalise it")
+	}
+}
+
+// §2.5 — the adoption record's two reference tags are not interchangeable.
+//
+// `app` is a PIN and `source` is LIVE. A live `app` would let the publisher
+// move an adoption to different bytes underneath the person; a pinned `source`
+// would freeze the catalog at adoption time.
+func TestAdoption_ReferenceTagsAreNotInterchangeable(t *testing.T) {
+	const publisher = "2K42FX8pASWDrXaAVsGXMNJbAkCVBuVwXf4RuwFNnmyYis"
+	rel := mustHash(t, "the release taken")
+
+	good := AdoptionData{
+		App:    PinnedRef(publisher, rel),
+		ID:     "calculator",
+		Source: LiveRef(publisher, ApplicationCatalogPath, hash.Hash{}),
+	}
+	if err := good.Validate(); err != nil {
+		t.Fatalf("the legal adoption shape was refused: %v", err)
+	}
+	if _, err := good.ToEntity(); err != nil {
+		t.Fatalf("encode adoption: %v", err)
+	}
+
+	swappedApp := good
+	swappedApp.App = LiveRef(publisher, ApplicationCatalogPath, hash.Hash{})
+	if err := swappedApp.Validate(); err == nil {
+		t.Error("an adoption with a LIVE `app` was accepted; §2.5 pins the release taken, and a live " +
+			"one lets a publisher move an adoption to different bytes under the person")
+	}
+
+	swappedSource := good
+	swappedSource.Source = PinnedRef(publisher, rel)
+	if err := swappedSource.Validate(); err == nil {
+		t.Error("an adoption with a PINNED `source` was accepted; §2.5 makes it the catalog's address, " +
+			"and pinning it means the person never sees another release")
+	}
+}
+
+// §2.3 — dataset index keys, and the segments a host must never be handed.
+func TestDatasetIndex_KeyRules(t *testing.T) {
+	blob := mustHash(t, "a blob")
+
+	for _, bad := range []string{"", "/leading", "a//b", "a/./b", "a/../b", "..", "."} {
+		d := DatasetIndexData{Entries: map[string]DatasetIndexEntry{bad: {Bytes: 1, Blob: blob}}}
+		if err := d.Validate(); err == nil {
+			t.Errorf("dataset index key %q was accepted; §2.3 forbids an empty, `.` or `..` segment "+
+				"and a leading `/`, because a host resolving a key against a disk must never be "+
+				"handed one that climbs out", bad)
+		}
+	}
+
+	// Anti-vacuity: ordinary keys pass, including ones with dots inside a
+	// segment — `..` is a SEGMENT rule, and a validator written with
+	// `strings.Contains` refuses `my..file` and reads as stricter when it is
+	// merely wrong.
+	ok := DatasetIndexData{
+		Keys: 2,
+		Entries: map[string]DatasetIndexEntry{
+			"stations/bbc-r4": {Bytes: 12, Blob: blob},
+			"tracks/my..file": {Bytes: 34, RawBytes: 90, Blob: blob},
+		},
+	}
+	if err := ok.Validate(); err != nil {
+		t.Errorf("ordinary dataset keys were refused: %v", err)
+	}
+	if _, err := ok.ToEntity(); err != nil {
+		t.Fatalf("encode dataset index: %v", err)
+	}
+}
+
+// §2.4 / R3 — a catalog's own shape, and the duplicate-id refusal this
+// implementation added beyond DRAFT 3.
+//
+// ⚠ **The duplicate refusal is OURS, not the draft's.** DRAFT 3 does not
+// forbid two rows for one `id`; we refuse it because `{publisher, id}` is the
+// app identity (R1), so two rows name one app and neither is *the current
+// release*. Recorded as a measurement, and routed as an ask rather than
+// presented as a rule.
+func TestCatalog_ShapeAndTheDuplicateIDWeRefuse(t *testing.T) {
+	relA := mustHash(t, "release A")
+	relB := mustHash(t, "release B")
+
+	good := CatalogData{
+		ContentNamespace: "system/content/apps",
+		PublisherName:    "Acme",
+		Entries: []CatalogEntry{
+			{ID: "calculator", Release: relA, Name: "Calculator"},
+			{ID: "notes", Release: relB},
+		},
+	}
+	if err := good.Validate(); err != nil {
+		t.Fatalf("the legal catalog shape was refused: %v", err)
+	}
+	ent, err := good.ToEntity()
+	if err != nil {
+		t.Fatalf("encode catalog: %v", err)
+	}
+	back, err := CatalogFromEntity(ent)
+	if err != nil {
+		t.Fatalf("decode catalog: %v", err)
+	}
+	if back.PublisherName != "Acme" {
+		t.Errorf("publisher_name round-tripped as %q — R15 keeps it as the publisher's CLAIM, which "+
+			"means carrying it verbatim and never presenting it as verified", back.PublisherName)
+	}
+
+	noNamespace := good
+	noNamespace.ContentNamespace = ""
+	if err := noNamespace.Validate(); err == nil {
+		t.Error("a catalog with no content_namespace was accepted; §3 makes it where every blob a " +
+			"listed release names is bound on the live road")
+	}
+
+	zeroRelease := CatalogData{
+		ContentNamespace: "system/content/apps",
+		Entries:          []CatalogEntry{{ID: "calculator"}},
+	}
+	if err := zeroRelease.Validate(); err == nil {
+		t.Error("a catalog entry naming no release was accepted; R3 makes the entry's release " +
+			"authoritative and a zero hash names nothing")
+	}
+
+	dup := CatalogData{
+		ContentNamespace: "system/content/apps",
+		Entries: []CatalogEntry{
+			{ID: "calculator", Release: relA},
+			{ID: "calculator", Release: relB},
+		},
+	}
+	if err := dup.Validate(); err == nil {
+		t.Error("a catalog listing one id twice was accepted; this refusal is ours and not DRAFT 3's, " +
+			"and it is routed as an ask")
+	}
+}
+
+// §6 — the request shapes, and the asymmetry between an unknown SERVICE and an
+// unknown REQUIREMENT.
+//
+// ⭐ **This is the pair that is easy to implement backwards.** §6's CDDL says
+// an unknown service is *not provided* — ignored. §5.1 says an unknown
+// requirement means *do not run* — fails closed. A validator that treats them
+// alike breaks one of them, and which one it breaks decides whether an app
+// loses a feature or loses the run.
+func TestRequests_UnknownServiceIsIgnoredWhileUnknownRequirementRefuses(t *testing.T) {
+	rel := goodRelease(t)
+	rel.Requests = &Requests{
+		Services: []string{"datasets", "a-service-from-the-future"},
+		Mounts:   []Mount{{Name: "music", Mode: AccessModeRead, Suggest: "Music", Why: "to play your library"}},
+		Handles:  []Handle{{Media: "audio/flac", Ext: []string{"flac"}, Mode: AccessModeRead}},
+	}
+	if err := rel.Validate(); err != nil {
+		t.Fatalf("an unknown SERVICE made the release invalid; §6 makes it `not provided`, not a "+
+			"refusal: %v", err)
+	}
+	if err := rel.RunRefusal([]string{PayloadKindWebDocument}, nil); err != nil {
+		t.Errorf("a release whose only oddity is an unknown service was not run: %v", err)
+	}
+
+	// The requirement side of the same release refuses. Same bytes otherwise.
+	withReq := rel
+	withReq.Requires = []string{"a-requirement-from-the-future"}
+	if err := withReq.RunRefusal([]string{PayloadKindWebDocument}, nil); err == nil {
+		t.Error("an unknown REQUIREMENT did not refuse the run; §5.1 fails closed, and this is the " +
+			"exact asymmetry with services that an implementation gets backwards")
+	}
+
+	badMode := goodRelease(t)
+	badMode.Requests = &Requests{Mounts: []Mount{{Name: "music", Mode: "readwrite"}}}
+	if err := badMode.Validate(); err == nil {
+		t.Error("a mount declaring mode `readwrite` was accepted; §6 admits `read` and `write`")
+	}
+
+	badSlot := goodRelease(t)
+	badSlot.Requests = &Requests{Mounts: []Mount{{Name: "My Music", Mode: AccessModeRead}}}
+	if err := badSlot.Validate(); err == nil {
+		t.Error("a mount slot named `My Music` was accepted; §6.2's slot-name is lowercase-and-dashes")
+	}
+
+	pathSuggest := goodRelease(t)
+	pathSuggest.Requests = &Requests{
+		Mounts: []Mount{{Name: "music", Mode: AccessModeRead, Suggest: "/home/me/Music"}},
+	}
+	if err := pathSuggest.Validate(); err == nil {
+		t.Error("a mount suggesting a PATH was accepted; §6.2 makes `suggest` a hint for where a " +
+			"picker starts and never a path — the whole reason an app names a slot is that it must " +
+			"not name a place in someone else's files")
+	}
+}
+
+// The type tag is checked on every decode, and the four types do not accept
+// each other's bytes.
+//
+// §2 makes the tag the contract: an entity at a release's path whose tag says
+// otherwise is not a release that moved, it is a different thing at that
+// address.
+func TestApplication_TypeTagsAreCheckedOnDecode(t *testing.T) {
+	rel, err := goodRelease(t).ToEntity()
+	if err != nil {
+		t.Fatalf("encode release: %v", err)
+	}
+	if _, err := CatalogFromEntity(rel); err == nil {
+		t.Error("a release decoded as a catalog")
+	}
+	if _, err := AdoptionFromEntity(rel); err == nil {
+		t.Error("a release decoded as an adoption record")
+	}
+	if _, err := DatasetIndexFromEntity(rel); err == nil {
+		t.Error("a release decoded as a dataset index")
+	}
+	if rel.Type != TypeApplicationRelease {
+		t.Errorf("release entity carries type %q, want %q", rel.Type, TypeApplicationRelease)
+	}
+}

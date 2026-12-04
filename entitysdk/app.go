@@ -423,6 +423,25 @@ func buildPeerOptions(cfg PeerConfig) (*builtOptions, error) {
 
 	opts := []peer.Option{
 		peer.WithStore(cs),
+		// **Every TCP and WebSocket connection runs over a session, in
+		// both directions** (core post-`0.8.3.25` S-1, S-2, S-12): the
+		// channel binding's exchange, then the §1.6 frame stream, then
+		// the session-proof connect exchange.
+		//
+		// This had never been set here, and the library's default is
+		// off — so every binary this SDK builds answered on the
+		// *pre-session* path, in the clear. `entity-browser-rust`
+		// found it from the outside (their `W-11`): it is the whole
+		// cause of their live cross-impl gate reading red, and
+		// `entity-core-go` owes that path a deletion, at which point a
+		// listener without this option stops answering at all rather
+		// than answering weakly.
+		//
+		// It belongs here and not on a `Config` flag because there is
+		// no deployment of this SDK that wants the other answer — the
+		// kernel's own doc says Go's CLIs always turn it on, and the
+		// off path survives only for the kernel's in-process tests.
+		peer.WithSession(true),
 		peer.WithNamedSyncHook("query", queryMaintainer.OnTreeChange),
 		peer.WithNamedSyncHook("generation", genHook),
 		peer.WithHandler("system/query", queryHandler),
@@ -1131,7 +1150,6 @@ func mintOwnerSelfCap(p *peer.Peer) (entity.Entity, error) {
 	sigData := types.SignatureData{
 		Target:    capEnt.ContentHash,
 		Signer:    id.ContentHash,
-		Algorithm: "ed25519",
 		Signature: sig,
 	}
 	sigEnt, err := sigData.ToEntity()

@@ -73,7 +73,6 @@ func TestSubscriptionExtensionDeliversThroughDispatch(t *testing.T) {
 	sigEntity, err := types.SignatureData{
 		Target:    capEntity.ContentHash,
 		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {

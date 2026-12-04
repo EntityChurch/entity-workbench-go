@@ -215,7 +215,6 @@ func (a *AppPeer) IssueBinding(opts IssueOpts) (IssuedBinding, error) {
 	sigEnt, err := types.SignatureData{
 		Target:    bodyEnt.ContentHash,
 		Signer:    a.RawPeer().Identity().ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
 		Signature: kp.Sign(bodyEnt.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {
@@ -334,7 +333,6 @@ func (a *AppPeer) RevokeBinding(bindingHash hash.Hash, reason string, at time.Ti
 	sigEnt, err := types.SignatureData{
 		Target:    revEnt.ContentHash,
 		Signer:    a.RawPeer().Identity().ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
 		Signature: kp.Sign(revEnt.ContentHash.Bytes()),
 	}.ToEntity()
 	if err != nil {

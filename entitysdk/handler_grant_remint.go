@@ -125,7 +125,6 @@ func (a *AppPeer) RemintHandlerGrant(pattern string, grants []types.GrantEntry) 
 	sigEnt, serr := types.SignatureData{
 		Target:    capEnt.ContentHash,
 		Signer:    a.peer.Identity().ContentHash,
-		Algorithm: "ed25519",
 		Signature: kp.Sign(capEnt.ContentHash.Bytes()),
 	}.ToEntity()
 	if serr != nil {

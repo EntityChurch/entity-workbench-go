@@ -545,7 +545,6 @@ func MintEntrySignature(kp *crypto.Keypair, identity entity.Entity, entryHash ha
 	ent, err := types.SignatureData{
 		Target:    entryHash,
 		Signer:    identity.ContentHash,
-		Algorithm: "ed25519",
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {

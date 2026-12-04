@@ -263,7 +263,12 @@ func runBootstrapCeremony(
 			"persist quorum entity", err)
 	}
 	li.Set("system/quorum/"+hexHash(qEnt.ContentHash.Bytes()), qEnt.ContentHash)
-	a.quorumHandler.InvalidateCache(qEnt.ContentHash)
+	// No cache to invalidate any more. `quorum.Handler.InvalidateCache`
+	// was deleted upstream with the signer-set cache itself (companion
+	// DRAFT 11 item 30, `entity-core-go` `b064d0d`): every input to the
+	// §4.2 walk can change the answer with no write the quorum sees, so a
+	// fresh walk is the only answer that is correct by construction. The
+	// bind above is the whole of what this step owed.
 
 	// 3. Mint the controller-cert attestation entity (build only —
 	//    binding happens in step 5, after the K-of-N signatures are
@@ -313,7 +318,6 @@ func runBootstrapCeremony(
 		sigData := types.SignatureData{
 			Target:    attEnt.ContentHash,
 			Signer:    memberHashes[i],
-			Algorithm: "ed25519",
 			Signature: sigBytes,
 		}
 		sigEnt, err := sigData.ToEntity()

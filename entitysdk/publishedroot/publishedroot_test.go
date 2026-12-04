@@ -70,7 +70,6 @@ func (p publisher) sign(t *testing.T, target hash.Hash) entity.Entity {
 	t.Helper()
 	d := types.SignatureData{
 		Target:    target,
-		Algorithm: "ed25519",
 		Signature: p.kp.Sign(target.Bytes()),
 	}
 	ent, err := d.ToEntity()

@@ -93,7 +93,6 @@ func bindRoot(t *testing.T, host *AppPeer, data types.PublishedRootData, signer 
 		sigEnt, err := types.SignatureData{
 			Target:    ent.ContentHash,
 			Signer:    host.RawPeer().Identity().ContentHash,
-			Algorithm: crypto.KeyTypeString(signer.KeyType),
 			Signature: signer.Sign(ent.ContentHash.Bytes()),
 		}.ToEntity()
 		if err != nil {

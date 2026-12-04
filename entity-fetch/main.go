@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"os"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/types"
 
@@ -279,8 +280,11 @@ func printReport(origin string, rep fetch.Report, opts fetch.ConsumeOpts) {
 	fmt.Printf("peer:       %s\n", rep.Root.Data.PeerID)
 	fmt.Printf("manifest:   %s\n", rep.Root.ManifestURL)
 	fmt.Printf("signature:  %s\n", rep.Root.SignatureURL)
+	// The key type named here is the one the verification RAN under,
+	// derived from the peer-id — not a member of the signature. F174
+	// deleted that member because the signature never covered it.
 	fmt.Printf("            VERIFIED (%s, against the key the peer-id carries)\n",
-		rep.Root.Signature.Algorithm)
+		crypto.KeyTypeString(rep.Root.SignerKeyType))
 	fmt.Printf("root:       %s  seq=%d  published_at=%d  prefix=%q\n",
 		rep.Root.Data.RootHash, rep.Root.Data.Seq, rep.Root.Data.PublishedAt, rep.Root.Data.Prefix)
 	fmt.Printf("walk:       %d CHAMP nodes resolved, %d keys committed\n",

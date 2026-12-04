@@ -1,8 +1,21 @@
 # entity-workbench-go — status
 
-_Updated: 2026-10-01 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-03 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §61 first** — **0.10.0 is out**, and the first session after it found the
+> **STARTING WORK? Read §62 first, then run two things before you believe anything else in this
+> file.** `make build`, because on 2026-11-03 this tree was found **not compiling** against the
+> sibling kernel and had not been rebuilt for five weeks; and the counterpart outbox scan, because
+> ten packets addressed to this seat had arrived in the same window and one of them named a
+> confidentiality defect in a shipped listener. §62 is that session: the kernel catch-up, the
+> listener that was answering in the clear, the dial that has to name its peer, and **the app
+> wrapper's exchange plane, which is now this seat's to implement** — a host that cannot run a
+> payload kind is still a full participant in distributing it, which is what makes a Go host with
+> no web engine the right second implementation of that convention.
+>
+> **Tree state as of §62: 9 failures in 2 suites** — four an expired cross-implementation fixture
+> (repairable), five the disclosed cross-peer continuation blocker (bisected, not assumed).
+>
+> **Then §61** — **0.10.0 is out**, and the first session after it found the
 > sweep at **25 failures in 2 suites against a disclosed baseline of 8**. It is back to 8, and the
 > story is one cause: the substrate landed the `0.8.3.x` authorization work and moved to spec
 > `0.8.3.18` while this tree was built against `0.8.3`. **`0.8.3.13` made a handler's own grant a
@@ -236,7 +249,82 @@ _Updated: 2026-10-01 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
 
-## §61 NEW (2026-10-01) — 0.10.0 is out, the substrate moved thirteen revisions under us, and 17 of the 25 failures that caused were a grant we were not writing
+## §62 NEW (2026-11-03) — the tree did not build, the listener answered in the clear, and the app wrapper's exchange plane is ours
+
+**Five weeks passed with nothing landing here, and the reason was not a decision.** The tree
+**did not compile** against the sibling kernel: `F174` removed `algorithm` from
+`system/signature` — the member was never covered by the signature, so anybody holding the entity
+could rewrite it — and this tree both wrote the field at fourteen sites and *required* it on the
+read side. The verifier selected its hash function **from the deleted member** and refused
+`501 unsupported_algorithm` when it could not parse one, so **a signature authored by any
+up-to-date peer would have been refused here**, on three separate verification paths. The key type
+now comes from the signer, which every caller already resolves from the publisher's identity-form
+peer-id. Two surfaces were printing the deleted member to a person; they print the key type the
+verification *ran under* instead.
+
+⭐ **The best thing to come out of that is a cross-implementation measurement nobody asked for.**
+The counterpart application tier had deliberately left a shared five-row feed fixture **red**
+rather than regenerate it silently, and asked which side was right. Our five recomputed signature
+digests came back **byte-identical to all five of theirs** — two implementations, two languages,
+converging on the three-field encoding from the specification change alone, neither having seen the
+other's bytes. That is a stronger answer than the yes/no that was asked for, and it is only
+available because they held a red test instead of fixing it.
+
+**And the listener had been answering in the clear.** `peer.WithSession(true)` had never been set
+here; the library's default is off, so every binary this SDK builds was on the kernel's
+*pre-session* path — a path the kernel considers owed deletion, and one that satisfies neither half
+of *every connection begins with a key exchange, and nothing crosses it in the clear*. It was found
+**from outside**, by the peer application tier, on 2026-10-16, and shipped for eighteen more days
+because nobody read the packet. The fix belongs in the SDK's base options rather than one
+frontend's flag surface: there is no deployment of this SDK that wants the other answer.
+
+⛔ **That one line took the sweep from 8 failures to 169, and the second half is the part worth
+carrying.** Under a session **a dial must name the peer it expects**; dialling an address and
+accepting whoever answers is a *discovery dial* and has to be asked for explicitly. Every
+dial-by-address in the product was refused at once. Dialling an address and taking whoever answers
+is what this product has always done, so that is now **declared** rather than implied — no
+behaviour change, an honest posture — and a peer-naming dial exists beside it for the callers that
+know the peer, which is most of them. **The general lesson: a one-line security fix that a
+counterpart measured from outside can still have a day of work behind it, and the counterpart
+cannot see that from where they are standing.**
+
+**The app wrapper's exchange plane is now ours.** Both the specification seat and the peer
+application tier asked the same thing from two directions — *be the second host for
+`APP-CONVENTION-APPLICATION`* — and the convention folds on exactly that. The reason a Go host with
+no web engine is the right second implementation is a `[MUST NOT]` in the draft: **a host does not
+reject a release because it cannot run its payload kind, does not run it either, and may hold, show
+and serve it.** So the convention splits into an *exchange* plane and an *execution* plane, and a
+host may implement either. Four entity types, a reader that goes catalog → release → attribution →
+payload, and the self-audit that makes the *do not become a silent distributor* rule able to fail.
+**One decision carried most of the weight: attribution is a TYPE, not a boolean.** Bytes at the
+right address and bytes attributed to their publisher are two types, and the second cannot be
+constructed without the signature verifying — so a caller that lists a catalog *cannot* render it
+as attributed, and a caller that adopts must name the attributed type to compile. The same call
+this tree made for published roots, for the same reason: a false boolean a caller forgets to check
+is how an unsigned thing gets treated as a signed one.
+
+⚠ **Three findings went back to the specification, and one is against a conformance case.** The
+case that asks a reader to tell *an inline payload* from *a hash* **cannot be satisfied as worded
+by any implementation**: a payload that happens to be a well-formed hash encoding is a hash to
+every reader there will ever be, so what is checkable is *a malformed payload field*, which is a
+weaker claim. A second: nothing in the draft forbids a catalog listing one app id twice, and we
+refuse it — flagged in our own code as **ours and not the specification's**, which is the
+difference between a finding and an invention.
+
+**Tree state, measured rather than inherited: 9 failures in 2 suites** against a disclosed baseline
+of 8. Four are an expired cross-implementation fixture whose 30-day bindings lapsed on schedule —
+repairable now, because the counterpart has committed a corpus with a year's life. Five are the
+disclosed cross-peer continuation blocker, and that attribution is **bisected rather than
+assumed**: with the session flag flipped back off they fail identically.
+
+> ⚠ **The sentence this session would put above all the others.** The last handoff said *nothing is
+> waiting on anybody*, and it was true the day it was written. Ten packets arrived in the five weeks
+> after it, one of them naming a confidentiality defect in a shipped listener — and the handoff went
+> on reading as current the whole time, on top of a tree that no longer compiled. **A "nothing is
+> waiting" has a shelf life and nothing here measures it.** An outbox scan answers *what am I owed*;
+> a build answers *does this still work*; and neither of them runs by itself.
+
+## §61 (2026-10-01) — 0.10.0 is out, the substrate moved thirteen revisions under us, and 17 of the 25 failures that caused were a grant we were not writing
 
 **The release is published.** The canonical forge carries `0.10.0` with its date, so the two
 oracles that disagreed at §60 now agree on *what shipped*; the mirror is a release behind, which is

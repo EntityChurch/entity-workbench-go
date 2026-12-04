@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
@@ -167,7 +166,6 @@ func mintSignedRoot(ap *entitysdk.AppPeer, prefix string, entries []store.Locati
 	sigData := types.SignatureData{
 		Target:    rootEnt.ContentHash,
 		Signer:    ap.RawPeer().Identity().ContentHash,
-		Algorithm: crypto.KeyTypeString(kp.KeyType),
 		Signature: kp.Sign(rootEnt.ContentHash.Bytes()),
 	}
 	sigEnt, err := sigData.ToEntity()

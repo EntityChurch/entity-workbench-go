@@ -248,6 +248,17 @@ type VerifiedRoot struct {
 	Data      types.PublishedRootData
 	Signature types.SignatureData
 
+	// SignerKeyType is the key type the signature was actually verified
+	// under, derived from the publisher's identity-form peer-id.
+	//
+	// **It replaces a field that used to be read off the signature
+	// itself.** `SignatureData.algorithm` was deleted upstream by F174
+	// because the signature does not cover it, so the member was a claim
+	// anybody holding the entity could rewrite. A surface that wants to
+	// tell a person which function checked out has to quote the key type
+	// the verifier used, and that is this.
+	SignerKeyType byte
+
 	ManifestURL  string
 	SignatureURL string
 
@@ -323,14 +334,15 @@ func (c *Consumer) VerifiedRoot(ctx context.Context) (VerifiedRoot, error) {
 
 	desc := c.src.Describe()
 	return VerifiedRoot{
-		Entity:       ent,
-		Data:         data,
-		Signature:    sig,
-		ManifestURL:  manifestURL,
-		SignatureURL: sigURL,
-		Mode:         desc.Mode,
-		Authority:    desc.Authority,
-		ObservedAt:   observed,
+		Entity:        ent,
+		Data:          data,
+		Signature:     sig,
+		SignerKeyType: keyType,
+		ManifestURL:   manifestURL,
+		SignatureURL:  sigURL,
+		Mode:          desc.Mode,
+		Authority:     desc.Authority,
+		ObservedAt:    observed,
 	}, nil
 }
 
