@@ -2,7 +2,21 @@
 
 _Updated: 2026-11-23 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §79 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> **STARTING WORK? Read §80 first — it is the newest.** ⛔ **Its sentence is the one to read even
+> if nothing else:** `make gui-build` was broken for three sessions because the avalonia builder
+> was **the one build path in this repo with no toolchain pin**, and fedora's unversioned `golang`
+> floated 1.25.x → **1.26.11**, which this tree does not compile under. It builds again, and
+> `gui-test` with it — **which immediately found thirteen C# tests that had been red for seventeen
+> days** behind the broken build, on a fixture rename three copies of one helper each missed.
+> ⭐ **The method half is worth more than the fix:** the previous session's diagnosis blamed
+> podman's cache mounts on a differential **whose control arm was never confirmed green** — the
+> no-mounts arm fails too, and only *looked* different because its `go build` was piped to `head`
+> and died of SIGPIPE at exit 141. The right answer was written in the same note and ruled out.
+> **AP135/AP136/AP137.** The remaining non-blocked red is traced to a wait the kernel does not
+> offer and is routed as **W-23b-1**. **Tree: 9 PASS / 2 FAIL, same two as before the session, so
+> no regression. The sequenced backlog is `docs/status/HANDOFF-2026-11-23-b-…` §7.** Then §79.
+>
+> **§79.** ⛔ **Its sentence is the one to read even
 > if nothing else:** a host can fail a **MUST** by being unable to **dispatch**, and every surface
 > above it reports the step it *can* do. `unshare` wrote the policy entry, reported success, and
 > printed a perfectly true caveat explaining why existing access continued — while the operation

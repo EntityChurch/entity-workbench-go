@@ -108,7 +108,7 @@ and the 2026-08-21 crash hunt that found a month-old fatal bug the moment an ins
 reach it.
 
 - **Disciplines** (invariants — the *what*): `docs/architecture/DISCIPLINE-CHARTER.md` —
-  D1–D30, the ten review questions, the anti-pattern catalog AP1–AP132, and the promotion
+  D1–D30, the ten review questions, the anti-pattern catalog AP1–AP137, and the promotion
   criteria (§5) that the ecosystem ladder generalizes.
 - **Substrate model** (ground truth): `docs/architecture/MODEL-AVALONIA-RUNTIME.md` — what
   the Avalonia/.NET/Skia/X11 runtime actually does (stack diagram, lifecycle matrix, the

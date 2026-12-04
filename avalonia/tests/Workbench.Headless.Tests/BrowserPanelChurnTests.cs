@@ -42,21 +42,6 @@ public sealed class BrowserPanelChurnTests
 
     public BrowserPanelChurnTests(BridgeFixture bridge) => _bridge = bridge;
 
-    private static string FixtureRoot()
-    {
-        var candidates = new[]
-        {
-            Path.Combine("..", "..", "..", "..", "..", "fetch", "testdata", "crossimpl-rust-federation"),
-            Path.Combine("/src", "entity-workbench-go", "fetch", "testdata", "crossimpl-rust-federation"),
-        };
-        foreach (var c in candidates)
-        {
-            if (Directory.Exists(c)) return Path.GetFullPath(c);
-        }
-        throw new DirectoryNotFoundException(
-            "the frozen crossimpl-rust-federation fixture is not reachable from the test image; " +
-            "fix the path rather than skipping.");
-    }
 
     private static (Window window, BrowserPanel panel) Pinned(FixtureOrigin origin, long peer)
     {
@@ -83,7 +68,7 @@ public sealed class BrowserPanelChurnTests
     [AvaloniaFact]
     public void A_Redundant_Refresh_Rebuilds_Nothing()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         var (window, panel) = Pinned(origin, _bridge.DefaultPeer);
         using (panel)
         {
@@ -115,7 +100,7 @@ public sealed class BrowserPanelChurnTests
     [AvaloniaFact]
     public void Navigating_Does_Not_Rebuild_The_Name_List()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         var (window, panel) = Pinned(origin, _bridge.DefaultPeer);
         using (panel)
         {
@@ -148,7 +133,7 @@ public sealed class BrowserPanelChurnTests
     [AvaloniaFact]
     public void The_Rail_Is_Never_Empty_Beside_A_Page()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         var (window, panel) = Pinned(origin, _bridge.DefaultPeer);
         using (panel)
         {
@@ -188,7 +173,7 @@ public sealed class BrowserPanelChurnTests
     [AvaloniaFact]
     public void A_Refused_Navigation_Still_Clears_The_Page()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         var (window, panel) = Pinned(origin, _bridge.DefaultPeer);
         using (panel)
         {
@@ -213,7 +198,7 @@ public sealed class BrowserPanelChurnTests
     [AvaloniaFact]
     public void A_Redundant_Refresh_Does_Not_Touch_The_Address_Box()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         var (window, panel) = Pinned(origin, _bridge.DefaultPeer);
         using (panel)
         {

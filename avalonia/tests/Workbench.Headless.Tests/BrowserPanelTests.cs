@@ -15,7 +15,7 @@ namespace EntityAvalonia.Tests;
 //
 // **These run against another implementation's real bytes.** The build
 // context COPYs the whole workbench tree, so
-// `fetch/testdata/crossimpl-rust-federation` — `entity-browser-rust`'s
+// `fetch/testdata/crossimpl-rust-registry-federation` — `entity-browser-rust`'s
 // frozen `make federation` emission: a static registry signing four
 // names and the four domains they point at — is present in the tester
 // stage. The panel is driven end to end over it: pin, walk, resolve,
@@ -53,26 +53,6 @@ public sealed class BrowserPanelTests
         _bridge = bridge;
     }
 
-    // FixtureRoot resolves the frozen federation. The tester stage's
-    // working directory is the test project; the fixture sits three
-    // levels up under fetch/.
-    private static string FixtureRoot()
-    {
-        var candidates = new[]
-        {
-            Path.Combine("..", "..", "..", "..", "..", "fetch", "testdata", "crossimpl-rust-federation"),
-            Path.Combine("/src", "entity-workbench-go", "fetch", "testdata", "crossimpl-rust-federation"),
-        };
-        foreach (var c in candidates)
-        {
-            if (Directory.Exists(c)) return Path.GetFullPath(c);
-        }
-        throw new DirectoryNotFoundException(
-            "the frozen crossimpl-rust-federation fixture is not reachable from the test image. " +
-            "It is COPY'd with the workbench tree; if the layout moved, fix the path here rather " +
-            "than skipping — these tests are the only GUI-side measurement of the naming hop. " +
-            "Looked in: " + string.Join(", ", candidates.Select(Path.GetFullPath)));
-    }
 
     private static BrowserPanel Pinned(FixtureOrigin origin, long peer)
     {
@@ -131,7 +111,7 @@ public sealed class BrowserPanelTests
     [AvaloniaFact]
     public void Pinning_Says_That_It_Verified_Nothing()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         using var panel = Pinned(origin, _bridge.DefaultPeer);
 
         var line = panel.RegistryTextForTests;
@@ -145,7 +125,7 @@ public sealed class BrowserPanelTests
     [AvaloniaFact]
     public void Name_List_Comes_From_The_Walk_And_Says_So()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         using var panel = Pinned(origin, _bridge.DefaultPeer);
 
         var rows = panel.NameRowsForTests;
@@ -164,7 +144,7 @@ public sealed class BrowserPanelTests
         // nothing, so the walk does not carry it. Dropping the row hides
         // a disagreement the operator should see; offering it promises
         // something that cannot resolve.
-        using var origin = new FixtureOrigin(FixtureRoot())
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot())
         {
             ListingOverride = "entitychurch.org\ndocs.entitychurch.org\nlab.entitychurch.org\n" +
                               "protocol.entitychurch.org\nghost.entitychurch.org\n",
@@ -180,7 +160,7 @@ public sealed class BrowserPanelTests
     [AvaloniaFact]
     public void Open_By_Name_Renders_A_Page_With_The_Whole_Chain()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         using var panel = Pinned(origin, _bridge.DefaultPeer);
 
         panel.GoForTests("docs.entitychurch.org");
@@ -196,8 +176,11 @@ public sealed class BrowserPanelTests
             if (names[i] == "binding freshness" && marks[i] == "FAIL")
             {
                 Assert.Fail("the frozen federation's bindings have expired — re-cut " +
-                            "fetch/testdata/crossimpl-rust-federation from a fresh " +
-                            "`make federation` in entity-browser-rust and update its README.");
+                            "fetch/testdata/" + FixtureOrigin.FrozenFederationDir +
+                            " from a fresh `make federation` in entity-browser-rust, update " +
+                            "its PROVENANCE header's expiry, and if the re-cut lands under a " +
+                            "new directory name change FixtureOrigin.FrozenFederationDir — " +
+                            "that rename is what broke these tests for seventeen days.");
             }
         }
 
@@ -239,7 +222,7 @@ public sealed class BrowserPanelTests
         // published-root, which is what a registry too large or too slow
         // to walk looks like: the browser falls back to §6a.4's floor,
         // and the floor is where the association check earns its keep.
-        var root = FixtureRoot();
+        var root = FixtureOrigin.FrozenFederationRoot();
         using var origin = new FixtureOrigin(root)
         {
             SubstituteByName = ("docs.entitychurch.org", "lab.entitychurch.org"),
@@ -269,7 +252,7 @@ public sealed class BrowserPanelTests
         // the enumeration loaded, the same repointed file changes
         // nothing, because the binding hash came out of the signed root.
         // §6a.3a's asymmetry, at the panel.
-        var root = FixtureRoot();
+        var root = FixtureOrigin.FrozenFederationRoot();
         using var origin = new FixtureOrigin(root)
         {
             SubstituteByName = ("docs.entitychurch.org", "lab.entitychurch.org"),

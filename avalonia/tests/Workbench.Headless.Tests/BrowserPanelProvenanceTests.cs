@@ -38,19 +38,6 @@ public sealed class BrowserPanelProvenanceTests
 
     public BrowserPanelProvenanceTests(BridgeFixture bridge) => _bridge = bridge;
 
-    private static string FixtureRoot()
-    {
-        var candidates = new[]
-        {
-            Path.Combine("..", "..", "..", "..", "..", "fetch", "testdata", "crossimpl-rust-federation"),
-            Path.Combine("/src", "entity-workbench-go", "fetch", "testdata", "crossimpl-rust-federation"),
-        };
-        foreach (var c in candidates)
-        {
-            if (Directory.Exists(c)) return Path.GetFullPath(c);
-        }
-        throw new DirectoryNotFoundException("the frozen crossimpl-rust-federation fixture is missing");
-    }
 
     // An operator-supplied pin is NOT trust-on-first-use, and the panel
     // must not say it is. This is the control: without it, a panel that
@@ -59,7 +46,7 @@ public sealed class BrowserPanelProvenanceTests
     [AvaloniaFact]
     public void An_Operator_Supplied_Pin_Is_Not_Labelled_TOFU()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         using var panel = new BrowserPanel(_bridge.DefaultPeer);
         var window = new Window { Content = panel, Width = 1200, Height = 700 };
         window.Show();
@@ -85,7 +72,7 @@ public sealed class BrowserPanelProvenanceTests
     [AvaloniaFact]
     public void The_Pin_Is_Visible_In_The_Chrome()
     {
-        using var origin = new FixtureOrigin(FixtureRoot());
+        using var origin = new FixtureOrigin(FixtureOrigin.FrozenFederationRoot());
         using var panel = new BrowserPanel(_bridge.DefaultPeer);
         var window = new Window { Content = panel, Width = 1200, Height = 700 };
         window.Show();

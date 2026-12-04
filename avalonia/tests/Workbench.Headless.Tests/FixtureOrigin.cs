@@ -29,6 +29,42 @@ internal sealed class FixtureOrigin : IDisposable
     // has to reach into the on-disk layout, which is keyed by it.
     internal const string FixtureRegistryPeer = "2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr";
 
+    // FrozenFederationDir is the fixture's directory NAME, and it is the
+    // fixture's identity rather than a detail — a re-cut changes it, and the
+    // bindings inside expire 2027-10-02 (the PROVENANCE file beside it says
+    // so in its own header).
+    //
+    // It lives here, once, for the reason this whole file exists. Three test
+    // classes each carried a private `FixtureRoot()` naming the old
+    // `crossimpl-rust-federation`. The fixture was re-cut under this name on
+    // 2026-11-04 and the stale directory deleted on 2026-11-06 — on a finding
+    // that it had "zero references", which was true of every GO consumer and
+    // false of three C# ones. All three copies kept naming a directory that
+    // was gone, THIRTEEN tests went red, and nobody saw it for seventeen days
+    // because `make gui-build` was broken across the same window and these
+    // tests compile nowhere when it is.
+    internal const string FrozenFederationDir = "crossimpl-rust-registry-federation";
+
+    // FrozenFederationRoot resolves that directory from the test image.
+    internal static string FrozenFederationRoot()
+    {
+        var candidates = new[]
+        {
+            Path.Combine("..", "..", "..", "..", "..", "fetch", "testdata", FrozenFederationDir),
+            Path.Combine("/src", "entity-workbench-go", "fetch", "testdata", FrozenFederationDir),
+        };
+        foreach (var c in candidates)
+        {
+            if (Directory.Exists(c)) return Path.GetFullPath(c);
+        }
+        throw new DirectoryNotFoundException(
+            "the frozen " + FrozenFederationDir + " fixture is not reachable from the test " +
+            "image. It is COPY'd with the workbench tree; if the layout moved, fix the path " +
+            "HERE — this is the only site — rather than skipping, because these tests are the " +
+            "only GUI-side measurement of the naming hop. Looked in: " +
+            string.Join(", ", Array.ConvertAll(candidates, Path.GetFullPath)));
+    }
+
     private readonly HttpListener _listener = new();
     private readonly Thread _thread;
     private readonly string _root;

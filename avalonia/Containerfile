@@ -43,6 +43,27 @@ RUN dnf install -y \
 # nothing else would report.
 ARG BUILD_STAMP=unknown
 
+# GO TOOLCHAIN PIN — deliberately has NO default.
+#
+# `dnf install golang` above is a BOOTSTRAP only. fedora:43's golang package
+# is unversioned and floated 1.25.x -> 1.26.11 underneath this build, and the
+# tree does not compile under 1.26 (see toolchain.mk). Under GOTOOLCHAIN the
+# bootstrap go fetches the pinned toolchain through GOPROXY and verifies it
+# against the Go checksum database, so what compiles the bridge is an
+# authenticated, named version rather than today's mirror contents.
+#
+# No default, because a default is a second copy of the pin that drifts
+# silently. avalonia/Makefile always passes it from toolchain.mk; a direct
+# `podman build` without it fails HERE with the cause named, which is the
+# `preflight` habit rather than a float nobody notices for three sessions.
+ARG GO_TOOLCHAIN
+RUN test -n "$GO_TOOLCHAIN" || { \
+        echo "ERROR: --build-arg GO_TOOLCHAIN=<goX.Y.Z> is required."; \
+        echo "       The pin's single source is entity-workbench-go/toolchain.mk."; \
+        echo "       Build through 'make -C avalonia build', which forwards it."; \
+        exit 1; }
+ENV GOTOOLCHAIN=${GO_TOOLCHAIN}
+
 # Both siblings into /src
 COPY entity-core-go         /src/entity-core-go
 COPY entity-workbench-go    /src/entity-workbench-go

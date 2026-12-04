@@ -66,7 +66,12 @@ BIN_DIR ?= $(HOME)/bin
 # entity-publish/bin, … `override` so a command-line BIN_DIR is caught too.
 override BIN_DIR := $(abspath $(BIN_DIR))
 
-export GOTOOLCHAIN ?= go1.25.1
+# The pin itself lives in toolchain.mk — one committed source, shared with
+# avalonia/Makefile, which forwards it into the podman build. It used to be
+# the literal below, and the GUI builder (which had no pin at all) drifted off
+# it; toolchain.mk carries that story.
+include toolchain.mk
+export GOTOOLCHAIN ?= $(GO_PIN)
 
 # Podman resource caps (committed defaults + per-machine override). The root
 # targets here are all native `go` and run no containers, but caps.mk is the

@@ -77,25 +77,38 @@ Toolchain pins, the sibling-checkout requirement, what each entry-point target d
   depended on which target you happened to type and nothing recorded which. The app now prints
   `external diagnostics: minidump=… perfmap=…` at startup and writes it to the crash trail; **if
   that line says OFF, relaunch armed before analysing anything.**
-- **⛔ `make gui-build` FAILS AT THE BRIDGE STEP WITH `no required module provides package …` AND
-  THE CAUSE IS THE PODMAN CACHE MOUNTS, NOT THIS TREE** (2026-11-23, **open**). The bridge's
-  `go build` reports a dozen of core-go's own imports as unprovided, **attempts no download**, and
-  points at `cd /src/entity-workbench-go/entitysdk; go get …`.
-  ⭐ **Ruled out, each by measurement:** the sources and the module graph (the same build succeeds
-  under Go **1.25** and **1.26** over a bind mount, and in a container with the **identical two
-  `COPY` lines**); the Go version — note **fedora:43's `golang` has floated to 1.26.11** while this
-  repo pins 1.25.1, and 1.26 builds the bridge fine; `.containerignore` (two patterns, matches the
-  committed copy); a corrupt module cache (moved aside, rebuilt, identical failure, and the fresh
-  cache then held 450 MB of real downloads).
-  ✅ **The four-line repro, which isolates the variable:** `FROM fedora:43` + the two `COPY`s +
-  `WORKDIR .../avalonia/bridge` + `CGO_ENABLED=1 go build -buildmode=c-shared` → **passes**. Add
-  `--mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build` to
-  that same `RUN` → **fails**, with the mount writable and `GOMODCACHE` correct.
-  ⚠ **It blocks `make gui-test` too** (`--target tester` shares the builder), so C# edits compile
-  nowhere while this stands. Next: an `id=` or `sharing=locked` on the mounts, dropping the
-  mod-cache mount alone, and checking whether podman/buildah moved on this host — there is a
-  `/var/tmp/buildah-cache-1000/*.corrupt-20261116` beside the live cache, so it has had opinions
-  before.
+- **⛔ ✅ `make gui-build` FAILED AT THE BRIDGE STEP WITH `no required module provides package …`
+  BECAUSE THE AVALONIA BUILDER WAS THE ONE BUILD PATH HERE WITH NO TOOLCHAIN PIN** (found
+  2026-11-23, **fixed the same day**, `toolchain.mk` + `avalonia/Containerfile`). The builder does
+  `dnf install golang`, which is unversioned, and fedora:43's has floated **1.25.x → 1.26.11**
+  while every other path pins (root `Makefile`: `golang:1.25-bookworm` + `GOTOOLCHAIN=local`, and
+  `GOTOOLCHAIN ?= go1.25.1` for native work). **This tree does not compile under go 1.26.**
+  ⭐ **The differential, measured both ways:** same tree, same workspace mode — go **1.25.0**
+  builds the bridge, go **1.26.11** does not, and `GOTOOLCHAIN=go1.25.1` *inside fedora:43* builds
+  it. The pin is now forwarded from `toolchain.mk` to all three `podman build` calls, and the
+  `ARG GO_TOOLCHAIN` has **no default**, so a direct `podman build` refuses with the cause named.
+  ⭐ **Why the error reads like a broken module graph when it is a toolchain:** under `GOWORK=off`
+  go 1.26 says the real thing in one line — `updates to go.mod needed; to update it: go mod tidy`.
+  **Workspace mode is what turns that into a dozen per-import `no required module provides
+  package` lines naming core-go's files**, which point at the kernel and at `go get`. ⚠ **Do not
+  run the `go get` it suggests** — it resolves *latest* (x/crypto v0.54.0, x/sys v0.47.0, newer
+  than anything this tree declares). `go mod tidy` records what MVS already selected; `go get`
+  goes shopping.
+  ⚠ **The 2026-11-22 reading of this was wrong in both directions and cost three sessions**: it
+  ruled the Go version OUT and blamed podman's cache mounts. **The mounts were never the variable
+  — the no-mounts control arm fails too.** It only looked different because its `go build` was
+  piped to `head`, so it died of SIGPIPE at exit **141** instead of 1. And the 350 MB in
+  `/var/tmp/buildah-cache-1000/` is **not corrupt**: those are complete, correct extractions of
+  the very modules the error names, downloaded by go while resolving candidates for the `go get`
+  it was about to print. ⇒ **AP135.**
+- **⚠ 17 of this repo's 19 workspace modules have an untidy `go.mod`** (measured 2026-11-23;
+  only `entity-serve-cors` and — now — `entitysdk` are clean). It is invisible under the pinned
+  1.25.x and fatal under 1.26. `entitysdk`'s was the sharp kind and is fixed: `registry_issue.go`
+  **imports `golang.org/x/text/unicode/norm` with no require for `golang.org/x/text` at all**, so
+  the module the ecosystem treats as the reference Go SDK could not resolve from outside this
+  workspace. **The sweep that finds it is one line per module:**
+  `cd <m> && GOWORK=off go mod tidy -diff` — empty output is tidy. A tree-wide tidy is unwritten
+  work and the gate that would hold it is owed.
 - **Run logs live in `avalonia/run-logs/`, NOT in `dist-native/`** (AP54). `extract` does
   `rm -rf dist-native`, and every build target runs `extract`, so a log written there is deleted
   by the next build — which is what happened to the 2026-09-01 crash's stderr, and it had

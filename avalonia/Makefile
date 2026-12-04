@@ -15,6 +15,14 @@ IMAGE    := entity-avalonia:dev
 # below is fenced with $(PODMAN_BUILD_CAPS) / $(PODMAN_RUN_CAPS).
 include $(WB_DIR)/caps.mk
 
+# GO_PIN — the Go toolchain this repo builds with, single committed source,
+# shared with the root Makefile. Forwarded into every podman build below as
+# --build-arg GO_TOOLCHAIN; the Containerfile REFUSES to build without it.
+# This builder is the one that had no pin and drifted onto fedora's floating
+# `golang` (1.26.11), which the tree does not compile under. See toolchain.mk.
+include $(WB_DIR)/toolchain.mk
+PODMAN_GO_PIN := --build-arg GO_TOOLCHAIN=$(GO_PIN)
+
 # BUILD_STAMP — what the running app prints so you can tell two machines
 # apart. `git describe` alone is not enough: during a debugging session the
 # tree is dirty for hours and every build would carry the same string, which
@@ -74,7 +82,7 @@ help:
 build:
 	@echo "==> building $(IMAGE) (context=$(CTX_DIR)) stamp=$(BUILD_STAMP)"
 	@cp $(APP_DIR)/containerignore $(CTX_DIR)/.containerignore
-	podman build $(PODMAN_BUILD_CAPS) --build-arg BUILD_STAMP=$(BUILD_STAMP) -t $(IMAGE) -f $(APP_DIR)/Containerfile $(CTX_DIR)
+	podman build $(PODMAN_BUILD_CAPS) $(PODMAN_GO_PIN) --build-arg BUILD_STAMP=$(BUILD_STAMP) -t $(IMAGE) -f $(APP_DIR)/Containerfile $(CTX_DIR)
 
 run:
 	@echo "==> running $(IMAGE) with DISPLAY=$$DISPLAY"
@@ -108,7 +116,7 @@ test:
 	@# --no-cache to force the dotnet test step to actually re-run.
 	@# Build artifacts inside earlier stages are still cached via
 	@# layer hashes; only the final test invocation is forced.
-	podman build $(PODMAN_BUILD_CAPS) --build-arg BUILD_STAMP=$(BUILD_STAMP) --build-arg TEST_FILTER='$(TEST_FILTER)' --target tester --no-cache -f $(APP_DIR)/Containerfile $(CTX_DIR)
+	podman build $(PODMAN_BUILD_CAPS) $(PODMAN_GO_PIN) --build-arg BUILD_STAMP=$(BUILD_STAMP) --build-arg TEST_FILTER='$(TEST_FILTER)' --target tester --no-cache -f $(APP_DIR)/Containerfile $(CTX_DIR)
 
 # ARGS forwards the app's own flags (--identity / --storage / --listen;
 # `./entity-avalonia --help` lists them). Without it the only reachable
@@ -302,7 +310,7 @@ crash-managed:
 crash-image:
 	@cp $(APP_DIR)/containerignore $(CTX_DIR)/.containerignore
 	@podman image exists entity-avalonia-builder:dev || \
-	  podman build $(PODMAN_BUILD_CAPS) --target builder \
+	  podman build $(PODMAN_BUILD_CAPS) $(PODMAN_GO_PIN) --target builder \
 	    -t entity-avalonia-builder:dev -f $(APP_DIR)/Containerfile $(CTX_DIR)
 
 # Xvfb smoke run. Boots the REAL binary against the REAL X11 paint
