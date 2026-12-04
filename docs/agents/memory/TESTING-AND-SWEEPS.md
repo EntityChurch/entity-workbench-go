@@ -233,6 +233,35 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   must override the default flags (`GOTEST_FLAGS="-count=1"`); never trust SQL bench numbers
   taken with `-race`. To reconcile store/index count discrepancies, `SqliteStore.DB()` lets
   you `SELECT` the `entities` table directly.
+- ⛔ **2026-11-06: THE COUNT HELD AT 5 AND ONE OF THE FIVE WAS REPLACED.** This is the entry to
+  read before trusting any sweep number, because it is the failure mode a count cannot show you.
+  `entitysdk` still reports **5**, but only **four** name `missing_deliver_token`; the fifth is
+  `TestTreeFollow_DeepTreeConvergence`, naming **`snapshot_not_found`** (`G3 NOT closed by
+  tree:extract+tree:merge: only 0/50 leaves materialized`). It is **deterministic — 2/2 with
+  `-count=2` alone**, so it is not one of the load-dependent set below, and it is **not** the
+  disclosed continuation blocker. Candidate cause is the kernel's 2026-11-05 merge-ordering change
+  — *"one merge's identity arrivals are judged once, after its last binding"*, which introduced a
+  `WriteScope` around `tree:merge`'s bind loop — because it touched `core/tree/operations.go`, the
+  only file raising `snapshot_not_found`, at the merge arm. **Not bisected** (that tree is
+  read-only from here); routed as `ROUTING-2026-11-06-d-entity-core-go-…`, where the SHA is cited,
+  since routing packets are internal. ⇒ **"Same number as last time, all known" is not a
+  reading — enumerate the test NAMES and their error CODES, every time.** We would have carried the
+  wrong sentence into a handoff if this file had not already said *before quoting a count, note
+  which of these you are looking at.*
+  **And the same sweep is why a stale counterpart watermark matters even when nothing is addressed
+  to you:** core-go's sat five weeks behind, their outbox never named us once in 145 packets, and
+  the substrate still moved underneath. A clean outbox scan answers *what am I owed*, not *what
+  moved under me.*
+- **`shellboot`'s two 2026-11-06 failures are the fourth and fifth load-dependent ones.**
+  `TestRelationship_SurvivesRestart_WithNoOperatorAction` and
+  `TestBootstrap_ANameDisclosingConfigDoesNotStopTheBoot` failed inside `test-each` and the whole
+  suite alone is **green (401s)**, with the two `3/3` alone. ⚠ **The first one's failure text is a
+  `-race` report inside core-go** (`core/protocol/asyncpool.go`: `Stop` at `:138` writing while
+  `Submit`→`start` at `:74-75` reads, under `Peer.Close()`), which reads far more alarming than a
+  flake — *and the file has not changed since core-go's initial public release*, so the race is
+  latent and load-exposed rather than new. The second is a `TempDir RemoveAll … directory not
+  empty` cleanup error. **Neither is a regression and neither is a reason to doubt a diff**: check
+  the suite alone before attributing either.
 - **The baseline moved on 2026-11-04 and one whole CLASS of it is gone: 5 failures in 1 suite
   (`entitysdk`), all the disclosed cross-peer continuation blocker** (`missing_deliver_token`).
   It had been 9 in 2 suites, of which **four were an expired cross-implementation fixture** —
@@ -258,3 +287,17 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   else's defect, ask what moves when they fix it: a refusal they emit moves (AP116), a fixture you
   froze does not. And when a tripwire fires, read its message — this one came with its own
   retirement instructions and they were correct.
+- ⭐ **WRITE THE PLAN'S EXPECTATION AS AN ASSERTION, NOT AS A COMMENT — IT IS HOW THE PLAN GETS
+  CORRECTED** (2026-11-06, the `files/` spike). The design note said a `doc/*` entity would fail
+  the local-files decode and render as size 0, and that sentence was about to be committed as a
+  justifying comment beside the new code. Written instead as `TestRowAdaptersDoNotCrossDecode`, it
+  **failed on its first run**: the decode succeeds, because the helper never checks `ent.Type` and
+  the two records share enough field tags to align. The belief was wrong, the risk was the opposite
+  of what we had written down (a silently *correct-looking* wrong read, not a visible zero), and
+  the comment would have shipped as documentation of a hazard that does not exist while the real
+  one went unnamed.
+  ⇒ **A spike's stated expectation is a test waiting to be typed.** The cost is one test; the
+  return is that `METHODOLOGY` A1 (*trace a value before you theorize*) gets applied to your own
+  design rationale and not just to a bug report. Keep the correction in the test's comment —
+  `TestRowAdaptersDoNotCrossDecode` records that it failed first and why, so nobody re-derives the
+  wrong hazard from the fixed code.

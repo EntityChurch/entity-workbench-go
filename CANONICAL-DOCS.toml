@@ -83,6 +83,15 @@ internal = true               # durable, edited in place, and NOT published
 [[living]]
 path = "docs/STATUS.md"       # declared canonical below; this says it is not a dated snapshot
 
+# A direction doc that argues from packet ids, another seat's incident history and
+# our own ask numbers — the category DOCS-AND-PUBLICATION rule (4) says had to be
+# rewritten out of every declared file. Durable and edited in place, so it needs a
+# declaration; internal, so the declaration is this one and not a [[doc]]. It moves
+# to [[doc]] when the design settles and it is rewritten for a stranger.
+[[living]]
+path     = "docs/architecture/DIRECTION-FILES-AND-FOLDERS.md"
+internal = true
+
 
 # ---------------------------------------------------------------------------
 # Root documents — the standard eight, declared 2026-08-24.

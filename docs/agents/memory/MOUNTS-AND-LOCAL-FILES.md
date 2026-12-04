@@ -154,3 +154,46 @@ The two layers of a mount, what persists where, watcher liveness, history record
   cross-impl rule about refused writes: the rule is right, its stated precondition is somebody
   else's topology, and ours needs the extra step. Both arms are pinned —
   `shellboot/pending_write_refusal_e2e_test.go` for the reachable one.
+- **THERE ARE TWO PLANES AND THEIR NAMES ARE NEARLY THE SAME.** `files/` is *the person's own
+  files*, with the **peer** as authority — content that outlives any application and needs no disk.
+  `local/files/{root}/` is *the machine's files*, a host subtree reached through the local-files
+  handler, with the **disk** as authority. `GUIDE-PEER-CONCERNS-AND-NAMESPACES` §4.2a writes the
+  distinction as a warning for a reason, and it carries a **MUST** that a person's content is
+  addressed under `files/` and not under an application namespace. Our vocabulary for the first is
+  `workbench/filesplane` (no filesystem imports, guarded — see below); the bridge to the second
+  stays `ext/localfiles`. **`mount <dir> <prefix>` takes its prefix positionally with no default
+  and no refusal**, which is how a person's content lands in `docs/` — still true, still the MUST's
+  exact case.
+  ⚠ **There are deliberately TWO folder types right now, and that is a recorded cost rather than a
+  design:** `workbench.FolderData` is the *share* record with a mount welded into it (its `Path`
+  and `Root` are mandatory), and `filesplane.FolderData` is the folder itself (no path, no mount).
+  Collapsing them is a real piece of work — the share record has to reference a folder id instead
+  of carrying the host directory — and until it happens, **do not add a third reader that has to
+  know which type it is holding.** The reasoning behind the split, and what it does and does not
+  claim, is in the files-and-folders direction note, which is an internal working document.
+- **A prefix-driven listing is not disk-bound; a RECORD-driven row is** (measured 2026-11-06, the
+  `files/` spike). The belief was that the file explorer needed a mount. It did not: `SetRoot` reads
+  a mount config for exactly one reason — **to learn a prefix** — and everything after is
+  `Store.List(prefix)` plus a string trim, which is why `SetFolder` reuses the seed, the
+  subscription, the inferred folder rows and the navigation **unchanged**. What *was* welded was one
+  layer in: `fileEntryLocked` / `sizeOfLocked` decoded every listed path as `localfiles.FileData`.
+  ⇒ **When reusing a listing for a new plane, the question is never the enumeration — it is what
+  the row decode believes the entity is.** That is now `rowAdapter` (`workbench/files_folder.go`)
+  with one implementation per plane, and it is `FolderData.Kind`'s long-promised seam finally
+  getting its second instance.
+- ⛔ **NONE OF `ext/localfiles`' FIVE `*FromEntity` HELPERS CHECKS `ent.Type`** — they call
+  `ecf.Decode` and return whatever fits. Re-derive with
+  `grep -c 'e.Type\|ent.Type' ext/localfiles/types.go` in the kernel checkout, which answered **0**
+  when this was written. That code is a dependency and read-only from here, so this stays prose
+  rather than becoming a check, and **it applies to every new call site we add.**
+  **The consequence is not a failure, which is what makes it dangerous:** our `doc/markdown-file`
+  shares `path` + `size` + `content` with `local/files/file`, so a document decodes into a
+  `FileData` **cleanly and reports the CORRECT size**. A listing reading one record type as another
+  looks right and keeps looking right until either side renames a field.
+  ⭐ **`RootConfigDataFromEntity` is the sharp one, because of a default:** a zero-valued
+  `RootConfigData` has `Prefix: ""`, and an empty prefix is not an error — **it is the prefix that
+  matches the whole tree.** Our `SetRoot` had that hole and now checks the type first
+  (`TestSetRootRefusesAForeignEntityAtAMountConfigPath`); the row adapters check theirs
+  (`TestRowAdaptersDoNotCrossDecode`). **Check `ent.Type` yourself before any `*FromEntity` call in
+  that package.** Whether the helper or the caller owns that check is a question we have put to the
+  kernel's maintainers and which was unanswered when this was written.

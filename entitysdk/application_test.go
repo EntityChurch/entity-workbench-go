@@ -541,6 +541,62 @@ func TestCatalog_ShapeAndTheDuplicateIDIsDroppedPerID(t *testing.T) {
 	}
 }
 
+// §2.4 / R15 — a catalog with NO `publisher_name`, which is the shape the only
+// other host that can publish is about to serve us.
+//
+// ⛔ **This arm exists because our population had no instance of it.** Every
+// other catalog in these tests sets `publisher_name`, so "we carry it verbatim"
+// was measured only in the present case — and `entity-browser-rust` told us
+// (their `ROUTING-2026-11-04-h` §2) that **theirs will be absent**: R15 makes
+// the field a publisher's claim about itself, their publish command has no flag
+// carrying one, and they will not invent a value.
+//
+// That is the R2 shape again, one field over: *a test population that contains
+// no instance of the case cannot find the defect*. A reader that treated absence
+// as malformed, or that substituted the peer-id as a display name, would have
+// passed everything above and failed on first contact with the only counterpart
+// there is.
+//
+// So: absent is **legal**, it decodes to the zero value, and the reader reports
+// *no claim* rather than inventing one. A host MUST NOT present the field as
+// verified when present (R15); the honest surface for absent is the same
+// surface, empty — never the peer-id wearing a publisher's name.
+func TestCatalog_NoPublisherNameIsLegalAndNotSubstituted(t *testing.T) {
+	rel := mustHash(t, "release A")
+
+	anonymous := CatalogData{
+		ContentNamespace: "system/content/apps",
+		// publisher_name deliberately unset — `cbor:"...,omitempty"` means the
+		// key is absent on the wire, not present-and-empty.
+		Entries: []CatalogEntry{{ID: "calculator", Release: rel, Name: "Calculator"}},
+	}
+	if err := anonymous.Validate(); err != nil {
+		t.Fatalf("a catalog with no publisher_name was refused: %v — R15 makes the field the "+
+			"publisher's own claim, so declining to make one is legal and is what the only other "+
+			"publishing host in the cohort does", err)
+	}
+
+	ent, err := anonymous.ToEntity()
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	back, err := CatalogFromEntity(ent)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if back.PublisherName != "" {
+		t.Errorf("publisher_name decoded as %q from a catalog that carried none — a reader that "+
+			"fills this in has manufactured a publisher's claim about itself, which is exactly what "+
+			"R15's MUST NOT covers", back.PublisherName)
+	}
+	// The entries still work: an absent self-description says nothing about
+	// whether the catalog is usable.
+	if got := anonymous.UsableEntries(); len(got) != 1 || got[0].ID != "calculator" {
+		t.Errorf("UsableEntries = %+v, want the one row; a missing publisher_name must not cost "+
+			"the publisher its listing", got)
+	}
+}
+
 // §6 — the DRAFT 4 request keys, and the asymmetry between an unreadable
 // REQUEST and an unknown REQUIREMENT.
 //

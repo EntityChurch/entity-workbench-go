@@ -1,16 +1,36 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-04 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-06 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §64, then §63, then run two things before you believe anything else in
-> this file.** §64 is the newest, and it opens with a **data-loss defect that was live in the
-> shipped binaries**: `mount sweep` treated a root directory that was *absent* — an unplugged
-> drive, an unmounted share — as a disk with no files in it, and unbound every file under the root,
-> which in a shared folder propagates. **An unbind requires positive evidence that the file is
-> gone.** §64 also re-cut the expired cross-implementation fixture (four red tests since
-> 2026-09-20, now green), which retired a test that had been standing in for resolver agreement
-> since August and could not retire itself, and it tracks DRAFT 4's renamed request keys.
-> **Tree state at §64: 5 failures in 1 suite**, all the disclosed continuation blocker.
+> **STARTING WORK? Read §66, then §65, then §64, then run two things before you believe anything
+> else in this file.**
+>
+> **§66 is the newest.** The `files/` plane from §65 is now **built, one folder deep, with no disk
+> under it** — and the spike corrected two of its own premises, which is the part to read. The
+> listing machinery was never disk-bound; the thing that was welded was the **row decode**, and the
+> decode's failure mode turned out to be *reading the wrong record type successfully* rather than
+> failing. ⛔ **None of the kernel's five local-files `*FromEntity` helpers checks the entity type**,
+> and the mount-config one is sharp because an empty prefix is not an error — it matches the whole
+> tree. §66 also records a **core fold (0.8.3.31) that moved under us on a packet we were not
+> addressed on**, one removed error code we were still raising, and one thing deliberately left
+> undecided because it needs a ruling. ⚠ **If you are about to touch either folder type, read §66's
+> note that there are deliberately two of them right now.**
+>
+> §65 is the analysis §66 builds on, and it is mostly one finding: **a person's own files have a
+> specified home — `files/`, with the peer as their authority — and this product authored nothing
+> in it.** We implement `local/files/`, which §4.2a of the namespace guide distinguishes from it in
+> so many words as *the machine's* files. Every folder we can express begins with an `os.Stat` on a
+> host directory, and the layer a person browses has no folder entity at all. §65 also explains why
+> our one flat capability grant (`system/content:get`) **stays** — the specified replacement needs a
+> kernel operation that does not exist — and what is load-bearing instead. Start at
+> `docs/architecture/DIRECTION-FILES-AND-FOLDERS.md` for the analysis.
+>
+> §64 opens with a **data-loss defect that was live in the shipped binaries**: `mount sweep`
+> treated a root directory that was *absent* — an unplugged drive, an unmounted share — as a disk
+> with no files in it, and unbound every file under the root, which in a shared folder propagates.
+> **An unbind requires positive evidence that the file is gone.** §64 also re-cut the expired
+> cross-implementation fixture (four red tests since 2026-09-20, now green), which retired a test
+> that had been standing in for resolver agreement since August and could not retire itself.
 >
 > §63: the application exchange plane now has an operator surface
 > (`app list / show / payload / audit`, with attribution kept as three states rather than a
@@ -270,6 +290,221 @@ _Updated: 2026-11-04 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > project's own state lives in `docs/status/`, which publishes nothing: dated snapshots,
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
+
+## §66 NEW (2026-11-06, second session of the day) — the listing was never disk-bound, the decode that WAS welded read the wrong record successfully, and a core fold moved under us on a packet we were not on
+
+**§65 said a person's files have a specified home and we author nothing in it. We built the first
+one.** A folder of the person's files now exists with **no host directory anywhere**: a folder
+entity at `files/{id}`, a listing, inferred nested folders, navigation, and the real markdown
+edit→save round trip into it. `workbench/filesplane` (the vocabulary, which may not import a
+filesystem and is guarded) + `workbench/files_folder.go` (the model glue). Twelve tests,
+`make test-workbench` green.
+
+**The three-noun split survived the spike and two of its premises did not.** The composition table
+is three of six now; it was two.
+
+⭐ **The write half was free, not "nearly free".** `MarkdownViewModel.Save()` needed **no change**:
+it already chunks through FastCDC and binds at a *tree* path, so pointing it at a `files/` path was
+zero lines.
+
+⚠ **The weld was not where we said it was.** The explorer's **enumeration** was already disk-free —
+binding a mount reads a config for exactly one reason, *to learn a prefix*, and everything after is
+a prefix list plus a string trim. The weld was one layer in, in the **row decode**, which read every
+listed path as the local-files record. ⇒ **When reusing a listing for a new plane the question is
+never the enumeration; it is what the row decode believes the entity is.** That is now a per-plane
+adapter, and it is `FolderData.Kind`'s long-promised seam finally getting its **second** instance.
+
+⛔ **The correction that matters most, because it inverts a risk.** The plan said a `doc/*` entity
+would FAIL the local-files decode and render as size 0. A test was written to pin that failure and
+**failed on its first run**: `localfiles.FileDataFromEntity` never checks the entity type, and the
+two records share `path` + `size` + `content`, so a document decoded **cleanly and reported the
+CORRECT size**. The pre-seam listing would have **looked right while reading one record type as
+another**, surviving on accidental field alignment until either side renamed a field — strictly
+worse than a visible zero. It generalises: **none of the five `*FromEntity` helpers in that package
+checks the type.** The sharp one is the mount-config decoder, because of a *default* rather than the
+decode — a zero-valued root config has an **empty prefix, which is not an error but the prefix that
+matches the whole tree.** Our own mount bind had that hole and now checks the type first. Routed as
+a **question** about whose job the check is, not as a conformance claim.
+
+⇒ ⭐ **The reusable rule, now in `TESTING-AND-SWEEPS.md`: write the plan's expectation as an
+ASSERTION, not as a comment.** That sentence was about to ship as justifying prose beside the new
+code. As a test it corrected the design rationale instead, and the wrong hazard would otherwise have
+been documented while the real one went unnamed. A1's *trace a value before you theorize*, applied
+to your own argument rather than to a bug report.
+
+**A check that was owed since §65 is discharged.** §65 measured the vocabulary/materialization seam
+by cross-compiling a kernel file in a git-ignored scratch directory — real, but a measurement and
+not a check. Our own folder vocabulary now compiles for `linux/amd64`, `js/wasm` and `wasip1/wasm`,
+**and** an import guard parses the package and fails in the ordinary sweep on the commit that adds
+`os`, `io/fs`, `path/filepath`, `syscall`, `os/exec` or `net`.
+
+⚠ **Two folder types exist right now and that is a recorded cost, not a design.** Making the
+existing record's path optional would have produced one type that is sometimes a folder and
+sometimes a folder-plus-mount-plus-share. Under the split that record is a **share**. The restated
+next step — the share record references a folder id instead of carrying the host directory — is what
+the three remaining table rows all wait on.
+
+**Separately: a core fold moved under us on a packet we were not addressed on.** The core went to
+`0.8.3.31` (plus NTS 4.11, CBOR 1.17, eighteen extension specs, five guides), addressed to the
+kernel and conformance seats with the other two implementations cc'd — **not us**, while we ship the
+de facto reference Go SDK. Audited the same session, before feature work, per the rule in
+`AGENTS.md`.
+
+- ⛔ **An error code the fold REMOVED was still raised by our SDK**, in one place. Confirmed a
+  removal rather than a code that never existed, by searching the spec's own history. Renamed to an
+  SDK-internal string — which is what every sibling code in that same function already was, so the
+  removed name was the one odd borrowing of a core code. No test asserted it.
+  ⚠ **Not routed, deliberately:** the whole cohort still carries the string in hundreds of files and
+  the fold itself already asks for that sweep. **Ours was the smallest instance of work already in
+  motion, not a discovery.**
+- ⚠ **One thing deliberately NOT decided.** The fold's new signature-keep operation specifies the
+  occupied-pointer case the **opposite** way to how our code answers it — a success where we return
+  a 500. We changed the code string only, never the semantics, because we are a local mint path
+  rather than that handler and the branch is near-unreachable by its own reasoning. **It needs a
+  ruling, not a session's judgement**, and the code comment points at the tracker so the next reader
+  finds the question instead of a conclusion.
+- ✅ Clean on the field the fold removed from the signature type: every hit in our tree is the hash
+  type's own field, not that one. **Named as NOT audited:** the removal-of-nothing status change and
+  the put-checks-path-first ordering.
+
+**`AGENTS.md` was describing a directory this repo does not have.** It listed `ext/identity/` among
+our own packages; there is no `ext/` here and there never has been — zero tracked files, nothing in
+full history. It is the sibling's. A tier-0, always-loaded file misdescribing our own layout is
+worth the correction.
+
+**Answered a counterpart's question that was addressed to someone else.** The other application-tier
+seat said they would read four of our outbox documents before designing their next surface, and asked
+**arch** whether any were superseded. Three are ours. ⛔ **The one closest to their subject carries a
+PARTIALLY SUPERSEDED banner *inside the file*** and would have had them build a channel we
+established was unnecessary. Also told them which to read first, and that the three asks those
+documents raise all stand **read and unruled** — so they describe live questions, not decided design.
+
+⚠ **A correction to §65 on tooling, measured rather than repeated.** §65 reported "three
+pre-existing `pins` findings". It is **13 declared files carrying 172 citations a reader of `master`
+cannot resolve**, and the rolling status log alone is **116** of them. Reader mode exits 0, so
+nothing gates it. None of the new work added any.
+
+**Tree state: unchanged and verified, not assumed.** `entitysdk` still fails the same **five** tests
+— four naming `missing_deliver_token`, one naming `snapshot_not_found` — enumerated by **name and
+code** per §65's rule rather than by count. Nothing red is from this session; `workbench` and
+`filesplane` green, `go vet` clean, and all four dependent modules build.
+
+
+## §65 NEW (2026-11-06) — a person's files have a specified home and we author nothing in it, and the ruled fix for our own confidentiality defect needs an operation nobody implements
+
+**One design finding, one blocked fix, and two pieces of cleanup.** The design finding is the one
+worth a stranger's time, because it is a gap between what this product does and what the
+specification it implements actually asks for.
+
+### We implement the machine's files and not the person's
+
+`GUIDE-PEER-CONCERNS-AND-NAMESPACES` §4.2a names two user-content domains and then distinguishes
+them from a third in a sentence written as a warning:
+
+> ⚠ **`local/` is not this.** That is the host-disk mount reached through its own handler — *the
+> machine's* files. These are entities the peer is the authority for. **Two different things with a
+> similar-sounding name.**
+
+So `files/` is a person's own content, held in the entity system with the peer as its authority;
+`imports/` is staging for a subgraph that arrived from elsewhere; `local/files/` is a subtree of
+somebody's disk reached through a bridge. §4.2a carries a **MUST** on each of the first two.
+
+**Measured in this tree: we author neither.** `grep -rnE '"files/|"imports/' --include=*.go`
+returns zero non-test hits. What we author is `local/files/…` and `docs/…` — and `docs/` is there
+only because it is the prefix our own recipes type: `mount <dir> <prefix>` takes the target
+positionally, **with no default and nothing that refuses one**, so a person's content can be bound
+into an application namespace, which is the exact case §4.2a's first MUST exists to prevent.
+
+And every folder this product can express starts at a disk. `Mount` opens with `os.Stat` and derives
+the root name from `filepath.Base`; `FolderData.Path` and `.Root` are mandatory and sit *above*
+`Kind`, the field whose whole purpose is to let a non-files folder reuse the sharing machinery; and
+the layer a person actually browses has no folder entity at all — `ExplorerEntry.IsDir` says a
+folder *"is not an entity — it is inferred from the paths beneath it."* Of six obviously-meaningful
+folder configurations, **two are expressible here.** The analysis, the composition table and the
+open questions are in `docs/architecture/DIRECTION-FILES-AND-FOLDERS.md`.
+
+⭐ **The encouraging half is that the vocabulary is already portable, and that is a compile rather
+than a reading.** `ext/localfiles/types.go` in the Go kernel is the only file in its package with no
+filesystem import; copied alone into a module with just its four dependencies, it builds for
+`linux/amd64`, `js/wasm` **and** `wasip1/wasm` — the complete eight-type `local/files` vocabulary
+with no disk underneath it. The nouns and the bridge separate cleanly; nothing but our own code
+requires them not to.
+
+### The flat content grant stays, and saying why is the honest option
+
+`SyncSenderGrants` — the capability set this product writes when a folder is shared — has three of
+its four entries scoped to the shared folders and one that is not: `system/content:get` over
+`system/content`, flat. A peer we share one folder with can therefore fetch any blob whose hash it
+learns.
+
+The specified fix is `local/files:get-request` with the capability checked on the file's path. **The
+kernel declares five local-files operations — `read`, `write`, `list`, `delete`, `watch` — and
+`get-request` is not one of them.** The alternative route, binding content under a per-folder
+namespace, is closed twice over: the kernel's content `get` is a bare store lookup that never
+consults the namespace binding, and the specification rejects a per-root namespace by name because a
+chunk two folders share would be bound twice and *"two authorities for one fact leak wherever they
+disagree."*
+
+⇒ **So the grant stays as it is, deliberately.** Removing it narrows nothing and stops folder sync
+working. What is load-bearing instead is that the disclosure path is the tree, and our
+`system/tree:get` grant **is** narrow — an unshared file's bytes are confidential because its hash
+is undiscoverable. That is gated by a real cross-peer test with no wildcard grants in the fixture,
+and it is a true statement about this build rather than about the design: it holds only while the
+tree grant stays narrow, and it is one convenience widening away from being false.
+
+⛔ **The defect found on our own side was a remediation plan living inside a test's documentation.**
+That probe's deviation marker prescribed the per-folder-namespace approach — correct when written,
+and the approach that was ruled against six weeks later. A session reading the comment would have
+built the rejected design and learned of the rejection afterwards. **A recorded plan needs the date
+of the ruling beside it, or it is indistinguishable from a current one**; the marker now carries the
+specified shape, why the alternative was rejected, and that both roads are blocked for different
+reasons.
+
+### Cleanup, and a coverage gap a counterpart found for us
+
+The expired 197-file cross-implementation fixture is deleted — superseded on 2026-11-04 and with no
+code referencing it. ⚠ **"No references" was true of the code and false of the tree:** a worked
+example in `USAGE-SHELL.md` told an operator to serve the dead directory, so the recipe would have
+broken on the delete and **no grep over `*.go` could have seen it.** A usage document is not a
+caller. The recipe now points at the live corpus and states the expiry date and where the provenance
+is recorded, which is the thing whose absence let the old fixture rot silently for six weeks.
+
+And one coverage arm: the only other implementation that can publish applications told us their
+catalogs will carry **no `publisher_name`** — the field is a publisher's claim about itself and they
+decline to invent one. Our reader already handled that correctly and the new test **passed on its
+first run**, so it closed a gap in our *test population* and found no defect. Worth recording
+anyway: every other catalog in our tests set the field, so *"we carry it verbatim"* had only ever
+been measured in the present case. **A population containing no instance of a case cannot find a
+defect in it, and a counterpart telling you which shape they will actually send is the cheapest way
+to discover your population is narrow.**
+
+### Tree state at §65, and the reason a steady count is not a steady tree
+
+**`make test-each` reports 7 failures in 2 suites. The honest reading is 5 real and 2
+load-dependent — and the number that did not move is the one that matters.**
+
+| suite | | |
+|---|---|---|
+| `entitysdk` | **5** | 4 are the long-disclosed cross-peer continuation blocker. **The fifth is new and deterministic** |
+| `shellboot` | **2** | load-dependent: the whole suite alone is green at 401s, and both tests pass 3/3 alone |
+| the other nine | **0** | `inspect` `programs` `shellcmd` `shell` `shellpanel` `workbench` `publish` `fetch` `bridge` |
+
+⛔ **`entitysdk` reported 5 last time and reports 5 now, and one of the five has been replaced.**
+Four name the disclosed blocker; the fifth is `TestTreeFollow_DeepTreeConvergence`, which fails
+`2/2` in isolation with a different error entirely — a 404 from the tree handler's merge path, with
+none of the 50 leaves materialising. It is a real regression and it was invisible to the count.
+⇒ **A sweep total is not a reading. Enumerate the failing test names and their error codes every
+time**, because a red set can turn over completely while its size holds still.
+
+The two `shellboot` failures are worth one sentence because of how they *look*: one is a race-detector
+report from inside the kernel we depend on, which reads like a serious regression and is in fact a
+latent race that full-suite load exposes — the file involved has not changed since that kernel's
+first release. The other is a temp-directory cleanup error. Suite-alone green is this tree's
+documented discriminator for both.
+
+**Everything red here is either disclosed or routed; nothing in it is caused by this session's
+changes** — the one diff touching a failing suite is comments and a single log string, in a file
+containing neither failing test.
 
 ## §64 NEW (2026-11-04) — the sweep could delete a folder off an unplugged drive, and a fixture re-cut retired a test that had been standing in for agreement since August
 

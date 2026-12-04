@@ -207,7 +207,9 @@ entities):
 - Go packages: `entitysdk`, `workbench` (renderer-neutral models + business logic),
   `programs` (the entity-native programs track), `shellcmd` / `shell` (entity-shell verb-ops
   + REPL), `shellboot` (shared bootstrap + `PeerManager`/multi-peer lifecycle), `avalonia/`
-  (bridge + C# frontend), `console/`. `ext/identity/` is the identity extension.
+  (bridge + C# frontend), `console/`. **There is no `ext/` in this repo** — the extensions,
+  `identity/` among them, are the sibling's at `../entity-core-go/ext/`, which is read-only
+  from here.
   Dep direction: `workbench → entitysdk`; `programs → entitysdk`;
   `shellcmd → entitysdk, workbench`; `shellboot → entitysdk, shellcmd, workbench`.
   **`workbench` cannot import `shellcmd`.**

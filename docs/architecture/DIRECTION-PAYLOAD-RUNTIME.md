@@ -145,8 +145,21 @@ The reasoning, in order:
    runtime that already exists here, at a fraction of the cost and with no isolation boundary to get
    right.
 4. Publishing an application from this seat is **not yet possible**: the SDK reads payloads and has
-   no authoring path for one. That gap blocks the cheap proof and should be closed first regardless
-   of what is decided about an engine.
+   no authoring path for one. It should be closed regardless of what is decided about an engine.
+
+   > **Corrected 2026-11-06 — this item used to end *"that gap blocks the cheap proof"*, and it no
+   > longer does.** The other host that implements the convention gained a writer, so the exchange
+   > run can be performed with the roles swapped: they publish a release, catalog, payload and
+   > signature; this product reads, verifies against the hash the catalog entry pinned, attributes,
+   > holds and presents it; and a third peer then reads it *from here* and attributes it to the
+   > original publisher. **None of that needs an authoring path on this side.** What still needs one
+   > is the mirror — this product as publisher — and the honest limit is that one direction
+   > establishes this reader against that writer and **not** the convention's own fold condition,
+   > which is two independent hosts exchanging in both directions plus the third-peer leg.
+   >
+   > The generalisable half: *a gap on your own side blocks a joint proof only if the proof is
+   > symmetric, and this one was assumed symmetric because we proposed it in the direction that
+   > suited our blocker.* Reversing the roles was the other party's suggestion, not ours.
 5. A `web-document` runtime should be started when there is a reason to run web apps *here* — a user
    need, not a proof. The proof is available more cheaply, and an isolation boundary built to
    satisfy a demo is the kind that holds until someone tests it.

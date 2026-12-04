@@ -55,6 +55,14 @@ package shellboot_test
 // (`bindHashTreePresence`) and not the get half (`handleGet` is a bare
 // store lookup with no namespace consult).
 //
+// ⚠ **And as of the 2026-11-03 `A-20` ruling, the namespace route is not the
+// fix anyway** — the draft rejects a per-folder content namespace by name and
+// prescribes `local/files:get-request` instead, which core-go does not
+// implement either. Both roads are blocked, for two different reasons. The
+// whole analysis is on
+// [TestShareScope_WeRunTheSingleTrustDomainTopology]; read it before planning
+// any work here, because the obvious remediation is the declined one.
+//
 // So the arms below measure the boundary that is load-bearing RIGHT NOW:
 // with content-get unenforced, an unshared file is confidential because its
 // hash is undiscoverable, and the tree is what discloses hashes. Narrow the
@@ -219,19 +227,58 @@ func TestShareScope_APrivateFolderIsNotReadableByAPeerWeSharedSomethingElseWith(
 // limitation became a test that would fail when someone fixed it.
 //
 // So it states the position and names what has to change, on both sides.
+// TestShareScope_WeRunTheSingleTrustDomainTopology records the deviation and,
+// since 2026-11-06, the REMEDIATION THAT IS ACTUALLY RULED.
+//
+// ⛔ **This marker used to prescribe the fix arch has since declined, and that
+// is the more dangerous half of a stale plan.** It said *"OURS: ingest shared
+// content into a per-folder namespace and request THAT namespace from
+// EnsureClosure"* — a reasonable derivation when it was written, and the thing
+// a later session would have built straight from this comment.
+//
+// Our `A-20` was ruled on 2026-11-03 (`DOMAIN-LOCAL-FILES` v1.6 draft §3.2) and
+// **the per-root namespace was rejected by name**: it is coarser than the grants
+// it stands for (one sub-folder needs a namespace per directory), a chunk two
+// folders share gets bound twice, and every move and delete has to keep a second
+// index in step with the tree — *two authorities for one fact leak wherever they
+// disagree.* The draft's words are that **no mounted chunk is bound under any
+// namespace**, except a root naming `publish_namespace`.
+//
+// ⇒ The ruled shape is `local/files:get-request {blob_hash, hashes}`, resource =
+// the file's path, membership checked against **the handler's own record of what
+// it hashed or wrote there — never the tree binding**, because a sync peer holds
+// `system/tree:put` on the prefix and could bind an entity naming another
+// folder's blob. A share grants `get-request` on the folder's prefix beside its
+// `system/tree` grant, and §7.3's "no local/files grants needed for sync" is
+// withdrawn.
+//
+// ⛔ **And we cannot build it: `get-request` does not exist.** core-go's handler
+// declares exactly five operations — `read`, `write`, `list`, `delete`, `watch`
+// (`ext/localfiles/handler.go:155-159`, measured at `569a803`). So **both roads
+// out of the flat topology are blocked on core-go, for two different reasons**:
+// the namespace road because `handleGet` never consults the tree binding, and
+// the ruled road because the operation is unimplemented. Removing the flat
+// `system/content:get` grant today would simply stop sync working.
+//
+// The operative boundary is therefore still the narrowed `system/tree:get`
+// asserted above — an unshared file's bytes are confidential because its hash is
+// undiscoverable, which is a true statement about this build and not about the
+// architecture.
 func TestShareScope_WeRunTheSingleTrustDomainTopology(t *testing.T) {
-	t.Log("KNOWN DEVIATION — EXTENSION-CONTENT §6.4.1.\n" +
+	t.Log("KNOWN DEVIATION — EXTENSION-CONTENT §6.4.1, and the fix is BLOCKED, not undecided.\n" +
 		"  We pass the bare `system/content` default namespace and never call\n" +
 		"  system/content:ingest, so no hash is bound at {namespace}/{hex(H)} in\n" +
 		"  our tree. §6.4.1 makes namespace-scoped topology a MUST for multi-party\n" +
 		"  deployments and says running the flat one multi-party is 'out-of-spec\n" +
 		"  and security-defective'.\n" +
-		"  OURS: ingest shared content into a per-folder namespace and request THAT\n" +
-		"  namespace from EnsureClosure.\n" +
-		"  THEIRS: handleGet is a bare store lookup — the §6.4.1 'consults the tree\n" +
-		"  binding' half is unimplemented, so scoping our grant alone narrows which\n" +
-		"  label we may claim and not which bytes we may get.\n" +
-		"  Until both land, the tree grant asserted above is the operative boundary.")
+		"  RULED FIX (A-20, 2026-11-03): local/files:get-request, resource = the\n" +
+		"  file's path, membership against the handler's own record. NOT a per-folder\n" +
+		"  content namespace — the draft rejects that by name (§3.2).\n" +
+		"  BLOCKED ON core-go, two ways: `get-request` is not among the handler's\n" +
+		"  five operations, and handleGet is a bare store lookup with no namespace\n" +
+		"  consult. Dropping our flat content grant now just breaks sync.\n" +
+		"  OPERATIVE BOUNDARY MEANWHILE: the narrowed system/tree:get asserted in\n" +
+		"  the test above — an unshared hash is undiscoverable.")
 }
 
 func previewSecret(body string) string {

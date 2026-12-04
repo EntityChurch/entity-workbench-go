@@ -194,6 +194,19 @@ type FileExplorerModel struct {
 	exclude        []string
 	bindErr        string
 
+	// rows decides what the entity at a listed path MEANS. A mount's
+	// paths hold `local/files/file`; a files/ folder's hold `doc/*`.
+	// Before this existed the decode was hard-coded to the first, which
+	// is the weld `files_folder.go` documents. Never nil — see
+	// resetBindingLocked.
+	rows rowAdapter
+
+	// unifiedLayer is true for a plane where the document entity IS the
+	// file, so there is no source→target ingest gap to report. A mount
+	// has two layers and the gap between them is what this model was
+	// built to show; the files/ plane has one.
+	unifiedLayer bool
+
 	dir string
 
 	// source and target are PRESENCE sets keyed by mount-relative path,
@@ -246,6 +259,10 @@ func NewFileExplorerModel(st *Store) *FileExplorerModel {
 		source: map[string]struct{}{},
 		target: map[string]struct{}{},
 		sizes:  map[string]int64{},
+		// A model bound to nothing still renders, and Render must not
+		// nil-dereference. local/files is the right default: it is what
+		// SetRoot binds, and SetFolder overrides it.
+		rows: localFilesRows{},
 	}
 }
 
@@ -263,16 +280,12 @@ func (m *FileExplorerModel) SetRoot(rootName string) error {
 	m.detachSubscriptions()
 
 	m.mu.Lock()
+	// resetBindingLocked clears every per-binding field and restores the
+	// local/files row adapter. Shared with SetFolder so the two cannot
+	// drift — a field one path forgot to clear is how a stale
+	// unifiedLayer would report un-ingested files as ingested.
+	m.resetBindingLocked()
 	m.root = rootName
-	m.dir = ""
-	m.filesystemRoot = ""
-	m.sourcePrefix = ""
-	m.targetPrefix = ""
-	m.include, m.exclude = nil, nil
-	m.source = map[string]struct{}{}
-	m.target = map[string]struct{}{}
-	m.sizes = map[string]int64{}
-	m.bindErr = ""
 
 	if rootName == "" {
 		m.mu.Unlock()
@@ -283,6 +296,18 @@ func (m *FileExplorerModel) SetRoot(rootName string) error {
 	ent, ok := m.store.Get(cfgPath)
 	if !ok {
 		m.bindErr = "no mount named " + rootName + " (nothing at " + cfgPath + ")"
+		err := fmt.Errorf("%s", m.bindErr)
+		m.mu.Unlock()
+		return err
+	}
+	// Check the type before decoding. None of `ext/localfiles`' five
+	// `*FromEntity` helpers looks at `ent.Type` — they call `ecf.Decode`
+	// and return whatever fits — so without this line any entity bound at
+	// a mount-config path decodes into a RootConfig with empty fields,
+	// and the mount binds to prefix "" (i.e. the whole tree) instead of
+	// refusing. Symmetric with SetFolder's check; see files_folder.go.
+	if ent.Type != localfiles.TypeRootConfig {
+		m.bindErr = cfgPath + " holds a " + ent.Type + ", not a " + localfiles.TypeRootConfig
 		err := fmt.Errorf("%s", m.bindErr)
 		m.mu.Unlock()
 		return err
@@ -563,7 +588,7 @@ func (m *FileExplorerModel) Render() ExplorerOutput {
 		out.TotalFiles++
 		out.KindCounts[string(ClassifyDocPath(rel).Kind)]++
 		out.TotalBytes += m.sizeOfLocked(rel)
-		if _, ok := m.target[rel]; ok {
+		if _, ok := m.target[rel]; ok || m.unifiedLayer {
 			out.Ingested++
 		}
 	}
@@ -621,13 +646,20 @@ func (m *FileExplorerModel) Render() ExplorerOutput {
 
 	if len(entries) == 0 {
 		if out.TotalFiles == 0 {
-			out.Note = "this mount holds no files yet — the watcher ingests on its first scan " +
-				"and on every change after it"
+			if m.unifiedLayer {
+				// No watcher and no scan in this plane — saying otherwise
+				// would send the operator looking for a mount that does
+				// not exist.
+				out.Note = "this folder holds no files yet — nothing has been written to it"
+			} else {
+				out.Note = "this mount holds no files yet — the watcher ingests on its first scan " +
+					"and on every change after it"
+			}
 		} else {
 			out.Note = "nothing at " + m.dir
 		}
 	}
-	if m.targetPrefix == "" && out.TotalFiles > 0 {
+	if !m.unifiedLayer && m.targetPrefix == "" && out.TotalFiles > 0 {
 		// Say it rather than render every row as un-ingested. Without a
 		// target prefix we cannot know, and "unknown" is the honest
 		// answer (AP45).
@@ -650,17 +682,22 @@ func (m *FileExplorerModel) fileEntryLocked(rel, name string) ExplorerEntry {
 		SourcePath: m.sourcePrefix + rel,
 	}
 	if ent, found := m.store.Get(m.sourcePrefix + rel); found {
-		if fd, err := localfiles.FileDataFromEntity(ent); err == nil {
-			if fd.ModifiedAt != nil {
-				e.ModifiedAtMillis = int64(*fd.ModifiedAt)
-			}
-			// The watcher saw the file; the registry saw its name.
-			if fd.MediaType != nil && *fd.MediaType != "" {
-				e.MediaType = *fd.MediaType
+		if meta, ok := m.rows.Decode(ent); ok {
+			e.ModifiedAtMillis = meta.ModifiedAtMillis
+			// The source record saw the file; the registry saw its name.
+			if meta.MediaType != "" {
+				e.MediaType = meta.MediaType
 			}
 		}
+		if m.unifiedLayer {
+			// One layer: the entity at the listed path IS the document,
+			// so there is no second path to look up and nothing pending.
+			e.Ingested = true
+			e.TargetPath = e.SourcePath
+			e.EntityType = ent.Type
+		}
 	}
-	if m.targetPrefix != "" {
+	if !m.unifiedLayer && m.targetPrefix != "" {
 		if _, ok := m.target[rel]; ok {
 			e.Ingested = true
 			e.TargetPath = m.targetPrefix + rel
@@ -706,11 +743,15 @@ func (m *FileExplorerModel) sizeOfLocked(rel string) int64 {
 	if !found {
 		return 0
 	}
-	fd, err := localfiles.FileDataFromEntity(ent)
-	if err != nil {
+	meta, ok := m.rows.Decode(ent)
+	if !ok {
+		// Not this plane's record. Deliberately NOT cached: a decode
+		// failure is a different fact from a zero-byte file, and caching
+		// it would make a mis-bound adapter look like a tree full of
+		// empty files for the life of the binding.
 		return 0
 	}
-	sz := int64(fd.Size)
+	sz := meta.Size
 	m.sizes[rel] = sz
 	return sz
 }

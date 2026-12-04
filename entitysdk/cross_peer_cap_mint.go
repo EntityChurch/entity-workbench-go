@@ -138,8 +138,25 @@ func (a *AppPeer) MintCrossPeerChainCapability(remotePeerID string, grants []typ
 		// Idempotent: re-minting yields a different cap (CreatedAt differs)
 		// so the path should not collide; if it does, the content store
 		// already has this exact hash and we keep moving.
+		//
+		// The code here is an SDK-internal string, like `mint_failed` and
+		// `bind_signature_invariant` above it. It deliberately does NOT
+		// name `signature_path_conflict`: core declared that code until
+		// 0.8.3.30 and the 0.8.3.31 fold REMOVED it (`entity-core-protocol`
+		// @ `d1744eb`), so raising it would put a code the core no longer
+		// declares into our error surface.
+		//
+		// ⚠ OPEN (not decided here): core now specifies this situation for
+		// `system/signature:keep` the other way — a pointer that "already
+		// holds an entity that verifies" changes nothing and answers
+		// `stored: false` (§6.2, the signature handler). That is a SUCCESS
+		// where we refuse. We are a local mint path rather than the `keep`
+		// handler, so it is not automatic that the rule reaches here; the
+		// branch is also near-unreachable by the reasoning just above.
+		// Settling it needs a ruling, not a guess — see the open item in
+		// `docs/status/TRACKER-entity-system-architecture.md`.
 		if existing != sigEnt.ContentHash {
-			return entity.Entity{}, NewError(500, "signature_path_conflict",
+			return entity.Entity{}, NewError(500, "signature_pointer_occupied",
 				fmt.Sprintf("invariant signature path %s already bound to a different hash", sigPath))
 		}
 	} else if err := li.Set(sigPath, sigEnt.ContentHash); err != nil {
