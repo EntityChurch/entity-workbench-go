@@ -12,6 +12,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
 	"go.entitychurch.org/entity-core-go/ext/localfiles"
@@ -184,10 +185,19 @@ func (ws *ShellWorkspace) resolveOne(c workbench.ConflictData, keep string) (Res
 		out.Note = "kept the version that arrived; nothing on disk changed"
 
 	case workbench.ConflictKeptMine:
-		if !c.Recoverable {
+		// The two refusals name different causes and send the operator to
+		// different places — `A-54`. Reading only c.Recoverable here told
+		// someone with an evicted version that their path "had no change
+		// recording", which is false and unactionable.
+		switch workbench.RecoveryFor(ws.Local.Peer.RawContentStore(), c) {
+		case workbench.RecoveryNotRecorded:
 			return out, fmt.Errorf("the replaced version at %s is not recoverable — "+
 				"this path had no change recording when it was overwritten, so the "+
 				"bytes were never kept. `-keep theirs` records the decision", c.Path)
+		case workbench.RecoveryBytesGone:
+			return out, fmt.Errorf("the replaced version at %s was recorded, and its "+
+				"bytes are no longer in this peer's content store — so there is "+
+				"nothing to write back. `-keep theirs` records the decision", c.Path)
 		}
 		if err := ws.restoreThroughFilesystem(c); err != nil {
 			return out, err
@@ -337,7 +347,11 @@ func (ws *ShellWorkspace) mountLocationOf(qualifiedPath, root string) (fsRoot, r
 }
 
 // ConflictSummaryLines renders the list for a text surface.
-func ConflictSummaryLines(conflicts []workbench.ConflictData) []string {
+//
+// Takes the content store because the recovery promise is re-derived per
+// record at report time (`A-54`, [workbench.RecoveryFor]) — a listing is a
+// report, and the detection-time boolean is not what it may print.
+func ConflictSummaryLines(cs store.ContentStore, conflicts []workbench.ConflictData) []string {
 	if len(conflicts) == 0 {
 		return []string{"no conflicts recorded — no delivery has replaced an edit of yours"}
 	}
@@ -348,7 +362,8 @@ func ConflictSummaryLines(conflicts []workbench.ConflictData) []string {
 		if !c.Unresolved() {
 			mark = " "
 		}
-		lines = append(lines, fmt.Sprintf("%s %s  %s", mark, when, c.Summary()))
+		lines = append(lines, fmt.Sprintf("%s %s  %s", mark, when,
+			c.Summary(workbench.RecoveryFor(cs, c))))
 		lines = append(lines, fmt.Sprintf("    key %s   yours %s   theirs %s",
 			c.Key(), shortHash(c.MineHash), shortHash(c.TheirsHash)))
 	}

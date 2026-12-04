@@ -516,6 +516,15 @@ func init() {
 		Handler: cmdCompute,
 	})
 	r.Register(Command{
+		Name:  "app",
+		Usage: "app <list|show|payload|audit> [args]",
+		Help: "Read a publisher's app catalog, attribute a release to its publisher (R13), " +
+			"and resolve a payload through the declared content namespace. This host runs no " +
+			"payload kinds, so a release is held, shown and served — never executed (R4). " +
+			"Subops: list <publisher>, show <publisher> <id>, payload <publisher> <id> [-out F], audit.",
+		Handler: cmdApp,
+	})
+	r.Register(Command{
 		Name:        "inspect",
 		Usage:       "inspect <entity|dump|find|errors|chain> [args]",
 		Help:        "Diagnostic surface per GUIDE-INSPECTABILITY v1.1. Snapshot queries. Sub: entity <path>, dump <hash>, find <substr>, errors, chain <ls|show|errors>. chain ls enumerates discoverable chain_ids; chain show <id> walks one chain.",

@@ -313,6 +313,12 @@ blurb = "The kernel→framework→application doctrine — the methodology thesi
 group = "Architecture & framework"
 
 [[doc]]
+path  = "docs/architecture/DIRECTION-PAYLOAD-RUNTIME.md"
+title = "Direction — running application payloads"
+blurb = "Why this workbench distributes entity applications without executing them, what an execution runtime would cost, and the shape such a build would take."
+group = "Architecture & framework"
+
+[[doc]]
 path  = "docs/architecture/ENTITY-SDK-API.md"
 title = "Entity SDK — Go API surface"
 blurb = "The entitysdk Go API surface the workbench programs against."

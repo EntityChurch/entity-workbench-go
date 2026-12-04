@@ -324,6 +324,69 @@ func TestAPP21_PrivateStateKeyVector(t *testing.T) {
 	}
 }
 
+// APP-21, the OTHER half — `entity-browser-rust`'s published vector, run
+// against our derivation.
+//
+// # Provenance, because it is what the rows are worth
+//
+// The five rows below are **theirs**, copied from
+// `ROUTING-2026-11-03-o-entity-workbench-go-THE-HALF-WE-ASKED-YOU-TO-IMPLEMENT-IS-BUILT-AND-APP-21s-VECTOR-IS-PUBLISHED-SO-YOU-HAVE-SOMETHING-TO-COMPARE-AGAINST`
+// §1, at their `dev` @ `2b7befb7` — produced by `apps::identity::state_key_segment`
+// and gated their side as `the_published_vector`. They computed them in
+// Python first and then asserted them against their Rust, which is why the
+// table is evidence rather than a transcript of one implementation's
+// output.
+//
+// ⭐ **This is the comparand the test above could not be.** That one pins a
+// value this seat computed, so it can only catch US moving. These rows were
+// authored by the other implementation before reading ours, so agreement
+// here is two code bases meeting on a derivation neither took from the
+// other — the thing `APP-21` is actually for. Per [ADR-0012] it is **not**
+// cohort-consistent and not independent convergence on the *rule* (the rule
+// is written down in one draft); it is independent agreement on the
+// **encoding of it**, which is where two implementations diverge in
+// practice.
+//
+// ⚠ Rows 3 and 4 are the vector's point and are not padding: one `id` under
+// two publishers must give two segments (R1). An implementation that hashed
+// `{publisher}{id}` together, or hashed the `id`, passes neither.
+// ⚠ Row 5's publisher is the empty string — not a valid release, included
+// because the function is total and the empty-input hash is the one every
+// implementation can get wrong in the same plausible way.
+// ⚠ `h` is 8 BYTES rendered as 16 hex characters, never 8.
+func TestAPP21_TheirPublishedVectorAgreesWithOurs(t *testing.T) {
+	rows := []struct{ publisher, id, want string }{
+		{"zPeerPublisher", "weather", "weather-7134ddd70ee835ee"},
+		{"zPeerPublisher", "chess", "chess-7134ddd70ee835ee"},
+		{"2KOurs", "calc", "calc-03866f60d91aff7c"},
+		{"2KTheirs", "calc", "calc-adcededfab5970f2"},
+		{"", "x", "x-e3b0c44298fc1c14"},
+	}
+
+	for _, r := range rows {
+		if got := PrivateStateKey(r.id, r.publisher); got != r.want {
+			t.Errorf("PrivateStateKey(%q, %q) = %q, want %q (entity-browser-rust's "+
+				"published APP-21 vector).\nIf our derivation is the one that moved, this "+
+				"is a migration of every person's private state. If theirs did, it is a "+
+				"finding they asked for — route it rather than matching them.",
+				r.id, r.publisher, got, r.want)
+		}
+	}
+
+	// ANTI-VACUITY. Rows 1 and 2 share a publisher, rows 3 and 4 share an
+	// `id`: a table that agreed on every row because every row produced the
+	// same string would pass the loop above. So assert the two
+	// discriminations the vector exists to make.
+	if rows[0].want[len("weather-"):] != rows[1].want[len("chess-"):] {
+		t.Error("rows 1 and 2 share a publisher and should share the hash half; the " +
+			"table has been edited into something that no longer discriminates")
+	}
+	if PrivateStateKey("calc", "2KOurs") == PrivateStateKey("calc", "2KTheirs") {
+		t.Error("one `id` under two publishers produced one key — R1's whole point, and " +
+			"the arm that catches a derivation over the `id` alone")
+	}
+}
+
 // §2.5 — the adoption record's two reference tags are not interchangeable.
 //
 // `app` is a PIN and `source` is LIVE. A live `app` would let the publisher

@@ -94,7 +94,7 @@ func cmdConflicts(sh *Shell, args []string) (Result, error) {
 		conflicts = filtered
 	}
 
-	lines := ConflictSummaryLines(conflicts)
+	lines := ConflictSummaryLines(ws.Local.Peer.RawContentStore(), conflicts)
 	for _, p := range problems {
 		lines = append(lines, "problem: conflict record "+p)
 	}

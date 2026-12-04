@@ -1,8 +1,21 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-03 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-04 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §62 first, then run two things before you believe anything else in this
+> **STARTING WORK? Read §63, then §62, then run two things before you believe anything else in
+> this file.** §63 is the newest: the application exchange plane now has an operator surface
+> (`app list / show / payload / audit`, with attribution kept as three states rather than a
+> boolean), the recommendation on whether to embed a web engine is written down in
+> `docs/architecture/DIRECTION-PAYLOAD-RUNTIME.md`, and **two filesystem defects were measured
+> against a real disk** — a watcher that reports `active` for a directory it cannot read, and a
+> delivered file that cannot be written to disk failing silently and never being retried.
+> **Tree state at §63: still 9 failures in 2 suites, measured and not carried forward.**
+>
+> ⭐ **One method note from §63 that applies to anything you are about to measure:** a measurement
+> someone else will build on belongs in the tree as a **test**, not in a document as prose. The
+> watcher result above is the opposite of what reading the source predicted, and prose cannot fail.
+>
+> **Then §62, and run two things before you believe anything else in this
 > file.** `make build`, because on 2026-11-03 this tree was found **not compiling** against the
 > sibling kernel and had not been rebuilt for five weeks; and the counterpart outbox scan, because
 > ten packets addressed to this seat had arrived in the same window and one of them named a
@@ -248,6 +261,106 @@ _Updated: 2026-11-03 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > project's own state lives in `docs/status/`, which publishes nothing: dated snapshots,
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
+
+## §63 NEW (2026-11-04) — the application exchange plane reaches a person, and a watcher reports healthy for a folder it cannot read
+
+**Two things landed, and the second was the opposite of what reading the code predicted.**
+
+### The application exchange plane now has an operator surface
+
+This workbench distributes entity applications and does not execute them. As of §62 that whole
+capability existed as four entity types, a conformant reader and a test suite, with **no way for a
+person to reach any of it.** It has one now:
+
+```
+app list <publisher>                   what a publisher lists in its catalogue
+app show <publisher> <id>              one app: release, attribution, run posture
+app payload <publisher> <id> [-out F]  resolve the payload through the declared namespace
+app audit                              has this peer become a distributor of someone else's app?
+```
+
+**The decision worth recording is that attribution is three states at the surface, not two.**
+*Verified*, *no signature was reachable*, and *a signature is present and does not stand for these
+bytes* are three different facts, and the middle one is a statement about this reader's reach
+rather than about the publisher's conduct. They are carried as a typed state whose verified value
+cannot be constructed without the check having passed — so no surface can present a release as
+attributed without holding the evidence. There is deliberately no fallback branch in the renderer:
+a fourth state added later becomes a compile error rather than a quietly neutral row.
+
+**A release this host cannot run is reported as a posture, not an error.** The convention forbids
+rejecting a release for being of a kind the host cannot execute, and an error at the surface is
+that rejection arriving one layer out — it reads to a person as *"this release is broken"*. The
+host's run posture is now declared in exactly one place, which is also the single seam an execution
+runtime would be added at.
+
+**On that question** — whether to embed a web engine so the complete application flow can be run
+end to end — the reasoning and the recommendation are now written down in
+`docs/architecture/DIRECTION-PAYLOAD-RUNTIME.md`. Short version: not yet, `compute-program` first,
+and if an engine is ever added it is a **separate build** rather than a flag that changes the
+default. The reason is sharper than taste: demonstrating the *held-not-run* outcome requires a host
+that refuses, so a build that runs everything cannot demonstrate it at all. Both builds would have
+to keep existing, and any conformance result would have to name which one it was measured on.
+
+### ⛔ A watcher reports `active` for a directory it cannot read
+
+Pointing a local-files root at a directory the daemon's OS user cannot read, and starting the
+watcher, returns **success**, persists a durable watcher record saying **`active`**, and then
+ingests nothing — permanently and with no error on any channel. The Local Files panel therefore
+renders a healthy green row with a file count of zero for a folder the peer cannot read at all. The
+operator is told their folder is mounted and empty; it is neither.
+
+Two independent swallowed errors in the kernel's watcher cause it: both the watch-registration walk
+and the initial scan discard a directory-read failure on the root itself. This is a substrate defect
+rather than ours, and the status it *should* return is an open specification question — the rule as
+written governs what the handler returns, and this refusal never reaches a return code.
+
+**It also weakens the three-state watcher readout this repo built**, which was the only instance of
+its kind and was being used as the model for a wider disk-state record: the `error` state turns out
+to be reachable only from resource exhaustion, never from an unreadable directory. The one state
+that would carry a filesystem refusal is the one state a filesystem refusal cannot produce.
+
+### What the same measurement pass found about this product's own behaviour
+
+Filesystem refusals were measured end to end against a real disk, and two results are ours to own:
+
+- **Permission refusals are not distinguished from disk faults.** Reading an unreadable file,
+  reading through an unreadable directory, listing one, and writing into an unwritable directory all
+  return the same undifferentiated internal-error code. Nothing reports *forbidden* as distinct from
+  *broken*. A configured read-only root, by contrast, is reported precisely — so today a policy
+  refusal is better reported than an actual disk refusal.
+- ⛔ **A file that cannot be written to disk fails silently and is lost.** When a peer delivers a
+  file and the destination folder is not writable, the tree records the file, the disk does not have
+  it, nothing anywhere records the divergence, and **restoring the permission does not replay the
+  write.** There is no pending-write record, so the delivery is lost until something re-emits an
+  event for that path — and for a file whose content has not changed upstream, nothing will. Worse,
+  the reconciliation sweep is then entitled to read the absent file as a stale record and remove it,
+  turning a silent delivery failure into a silent deletion.
+
+Both are now pinned by tests that fail with their own retirement instructions, so the day the
+substrate fixes either one, this repo is told rather than left quoting a stale measurement.
+
+### The method note, because it changed what was reported
+
+The watcher result above **contradicts** what careful reading of the source predicted, and the
+prediction was not sloppy — it followed the call chain and concluded the opposite. Had that
+measurement been written as prose it would have been circulated as a fact. It was written as a test
+instead, and the test disagreed.
+
+The rule taken from it: **a measurement someone else will build on belongs in the tree as a test,
+not in a document as prose.** Prose cannot fail.
+
+A smaller instance of the same class, in the same work: a check counting occurrences of a filename
+in captured log output reported two retry attempts where there was one, because the log line names
+the path twice. Printing the raw evidence into the test output is what caught it. **Count what you
+mean, and show the reader what you counted.**
+
+### Tree state
+
+**9 failures in 2 suites, unchanged, and measured this session rather than carried forward.** Four
+are the expired cross-implementation fixture, each saying so in its own failure message; five are
+the disclosed cross-peer continuation blocker. Build green across all five binaries.
+
+---
 
 ## §62 NEW (2026-11-03) — the tree did not build, the listener answered in the clear, and the app wrapper's exchange plane is ours
 

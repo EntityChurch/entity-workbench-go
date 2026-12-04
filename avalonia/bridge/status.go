@@ -56,6 +56,9 @@ import (
 	"time"
 
 	"entity-workbench-go/shellcmd"
+	"entity-workbench-go/workbench"
+
+	"go.entitychurch.org/entity-core-go/core/store"
 )
 
 // --- DTOs -------------------------------------------------------------
@@ -309,11 +312,19 @@ type statusConflictDTO struct {
 	Key  string `json:"key"`
 	Path string `json:"path"`
 	Root string `json:"root"`
-	// Recoverable gates the "restore mine" verb. A record whose replaced
-	// version was never kept — the path had no change recording at the
-	// time — is a NOTIFICATION, and offering a restore against it would
-	// offer something that fails.
-	Recoverable  bool   `json:"recoverable"`
+	// Recoverable gates the "restore mine" verb, and is re-derived against
+	// the BYTES at render time rather than read off the record (`A-54`,
+	// workbench.RecoveryFor). The record's own boolean is the
+	// detection-time expectation: it means the chain was readable, it is
+	// never re-checked, and on a non-retaining root the bytes can be gone
+	// while it still says true. Offering a restore against that is offering
+	// something that fails.
+	Recoverable bool `json:"recoverable"`
+	// Recovery is WHY, for a panel that wants to explain rather than only
+	// disable: "available" / "not-recorded" / "bytes-gone" / "unknown".
+	// Never collapse the middle two — one sends the operator to turn
+	// recording on and the other to their retention setting.
+	Recovery     string `json:"recovery"`
 	KeepBothPath string `json:"keepBothPath"`
 	AtMillis     uint64 `json:"atMillis"`
 	Summary      string `json:"summary"`
@@ -390,7 +401,7 @@ func statusOutcomeToDTO(localPeerID, localAlias string, ws *shellcmd.ShellWorksp
 		},
 		CatchUp:   catchUpToDTO(ws),
 		Recording: recordingToDTO(ws, out),
-		Conflicts: conflictsToDTO(out),
+		Conflicts: conflictsToDTO(ws, out),
 	}
 	for _, d := range out.Devices {
 		dto.Devices = append(dto.Devices, statusDeviceDTO{
@@ -531,7 +542,7 @@ func recordingToDTO(ws *shellcmd.ShellWorkspace, out shellcmd.ReconcileOutcome) 
 // Off the OUTCOME, so the table and the `problems:` lines beside it are
 // the same list — two reads would be two answers the moment a conflict
 // arrives between them, and the disagreement would look like a panel bug.
-func conflictsToDTO(out shellcmd.ReconcileOutcome) statusConflictsDTO {
+func conflictsToDTO(ws *shellcmd.ShellWorkspace, out shellcmd.ReconcileOutcome) statusConflictsDTO {
 	dto := statusConflictsDTO{
 		Unresolved:    []statusConflictDTO{},
 		Storming:      out.ConflictHealth.Storming,
@@ -540,15 +551,23 @@ func conflictsToDTO(out shellcmd.ReconcileOutcome) statusConflictsDTO {
 		Limit:         out.ConflictHealth.Limit,
 		WindowSeconds: out.ConflictHealth.WindowSeconds,
 	}
+	var cs store.ContentStore
+	if ws != nil && ws.Local != nil && ws.Local.Peer != nil {
+		cs = ws.Local.Peer.RawContentStore()
+	}
 	for _, c := range out.Conflicts {
+		// One derivation per record, used for the gate AND the sentence, so
+		// a disabled button and the line beside it cannot disagree.
+		rec := workbench.RecoveryFor(cs, c)
 		dto.Unresolved = append(dto.Unresolved, statusConflictDTO{
 			Key:          c.Key(),
 			Path:         c.Path,
 			Root:         c.Root,
-			Recoverable:  c.Recoverable,
+			Recoverable:  rec == workbench.RecoveryAvailable,
+			Recovery:     string(rec),
 			KeepBothPath: c.KeepBothPath,
 			AtMillis:     c.AtMillis,
-			Summary:      c.Summary(),
+			Summary:      c.Summary(rec),
 		})
 	}
 	return dto

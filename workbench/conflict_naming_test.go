@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/types"
 )
 
 // Unit tier (TESTING-STRATEGY §1).
@@ -207,22 +209,106 @@ func TestConflictData_UnresolvedAndSummary(t *testing.T) {
 	if !c.Unresolved() {
 		t.Error("a fresh record reads as resolved")
 	}
-	if !strings.Contains(c.Summary(), "NOT recoverable") {
-		t.Errorf("a record with Recoverable false does not say so: %q", c.Summary())
+	if !strings.Contains(c.Summary(RecoveryNotRecorded), "NOT recoverable") {
+		t.Errorf("an unrecorded record does not say so: %q", c.Summary(RecoveryNotRecorded))
+	}
+	if !strings.Contains(c.Summary(RecoveryAvailable), "resolve ") {
+		t.Errorf("a recoverable record does not name the verb that recovers it: %q",
+			c.Summary(RecoveryAvailable))
 	}
 
-	c.Recoverable = true
-	if !strings.Contains(c.Summary(), "resolve ") {
-		t.Errorf("a recoverable record does not name the verb that recovers it: %q",
-			c.Summary())
+	// A-54's four states must read as four different sentences. A pair that
+	// renders identically is a pair a surface has collapsed, which is the
+	// whole defect the states were added for.
+	seen := map[string]ConflictRecovery{}
+	for _, rec := range []ConflictRecovery{
+		RecoveryAvailable, RecoveryNotRecorded, RecoveryBytesGone, RecoveryUnknown,
+	} {
+		line := c.Summary(rec)
+		if prev, dup := seen[line]; dup {
+			t.Errorf("%q and %q render the same line: %q", prev, rec, line)
+		}
+		seen[line] = rec
+	}
+
+	// And exactly one of the four OFFERS the restore. Keyed on the promise
+	// — "still recoverable" — and not on the verb's name, because
+	// RecoveryUnknown names the verb on purpose in order to warn that it
+	// may refuse. Mentioning a verb and promising it will work are
+	// different sentences, and this assertion is about the promise.
+	offers := 0
+	for _, rec := range []ConflictRecovery{
+		RecoveryAvailable, RecoveryNotRecorded, RecoveryBytesGone, RecoveryUnknown,
+	} {
+		if strings.Contains(c.Summary(rec), "still recoverable") {
+			offers++
+		}
+	}
+	if offers != 1 {
+		t.Errorf("%d of the four recovery states promise the version is still "+
+			"recoverable, want exactly 1 (RecoveryAvailable)", offers)
+	}
+	if u := c.Summary(RecoveryUnknown); !strings.Contains(u, "not checked") {
+		t.Errorf("RecoveryUnknown does not say the check did not happen: %q — "+
+			"*could not look* is not *nothing to see*, and a surface that reads "+
+			"this as either of the other two states is the failure the value "+
+			"exists to prevent", u)
 	}
 
 	c.Kept = ConflictKeptMine
 	if c.Unresolved() {
 		t.Error("a resolved record still reads as unresolved")
 	}
-	if strings.Contains(c.Summary(), "resolve ") {
+	if strings.Contains(c.Summary(RecoveryAvailable), "resolve ") {
 		t.Errorf("a resolved record still tells the operator to resolve it: %q",
-			c.Summary())
+			c.Summary(RecoveryAvailable))
+	}
+}
+
+// BlobResolvable must walk the CHUNKS, because §2.1's whole shape is a
+// surviving blob entity whose chunks are gone.
+//
+// A reader that checked only the blob reports every evicted version as
+// present — which is the exact failure A-54 exists to stop, so it gets its
+// own gate rather than being implied by the e2e test.
+func TestBlobResolvable_ASurvivingBlobWithNoChunksIsNotResolvable(t *testing.T) {
+	cs := store.NewMemoryContentStore()
+
+	chunk, err := types.ContentChunkData{Payload: []byte("the replaced bytes")}.ToEntity()
+	if err != nil {
+		t.Fatalf("chunk entity: %v", err)
+	}
+	chunkHash, err := cs.Put(chunk)
+	if err != nil {
+		t.Fatalf("put chunk: %v", err)
+	}
+	blob, err := types.ContentBlobData{
+		TotalSize: 18, ChunkSize: types.DefaultChunkSize, Chunks: []hash.Hash{chunkHash},
+	}.ToEntity()
+	if err != nil {
+		t.Fatalf("blob entity: %v", err)
+	}
+	blobHash, err := cs.Put(blob)
+	if err != nil {
+		t.Fatalf("put blob: %v", err)
+	}
+
+	if !BlobResolvable(cs, blobHash) {
+		t.Fatal("a blob with its chunk present is not resolvable — the positive arm " +
+			"fails, so every negative below would pass vacuously")
+	}
+
+	cs.Remove(chunkHash)
+	if BlobResolvable(cs, blobHash) {
+		t.Error("the blob entity survives and its chunk is gone, and this still reads " +
+			"as resolvable — that is DOMAIN-LOCAL-FILES v1.6 §2.1's exact shape and " +
+			"the reason the check cannot stop at the blob")
+	}
+
+	if BlobResolvable(nil, blobHash) {
+		t.Error("a nil content store reads as resolvable")
+	}
+	if BlobResolvable(cs, hash.Hash{}) {
+		t.Error("the zero hash reads as resolvable")
 	}
 }

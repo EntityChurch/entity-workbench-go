@@ -9,6 +9,8 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/store"
+	"go.entitychurch.org/entity-core-go/core/types"
 )
 
 // conflict_record.go — the durable statement that a delivery landed on
@@ -317,8 +319,113 @@ func ShortPeerID(id string) string {
 	return id[:12] + "…"
 }
 
+// ConflictRecovery is what a surface may OFFER for one record, decided at
+// REPORT time rather than at detection time.
+//
+// # Why this exists and the boolean was not enough
+//
+// [ConflictData.Recoverable] is written when the collision is detected and
+// means *the chain was readable*, which is the same fact that made it a
+// conflict at all. It is never re-checked. `blob_resolve.go`'s derivation
+// says outright that the replaced version *"is OUR OWN previous content, so
+// its blob is already local by construction"* — and
+// `DOMAIN-LOCAL-FILES` v1.6 §2 deletes that **by construction**: a read
+// indexes a file without copying it, retention becomes a property of the
+// root, and the default is `retain_content: false`. A root whose history we
+// layer MUST retain (§2.2), but a MUST about CONFIGURATION is satisfied by
+// an implementation whose operator is told a lost version is recoverable.
+//
+// Measured, `shellboot/retain_content_wgo4_test.go`: with the chunks gone
+// and the blob entity left in place, the record still reports
+// `Recoverable: true` and `resolve -keep mine` refuses. We filed the
+// reader-side clause as `A-54` and implement it here either way, because it
+// is ours regardless of how arch rules:
+//
+//	a host MUST NOT report a recorded version as recoverable unless its
+//	bytes are resolvable at the time of the report.
+//
+// # Four values, and the two in the middle are the point
+//
+// *Not recorded* and *bytes gone* are different facts about different
+// causes, and collapsing them sends an operator to the wrong question —
+// *"turn recording on"* versus *"your retention evicted it"*. And
+// [RecoveryUnknown] exists because **could not look is not nothing to
+// see**: a caller with no content store must not be allowed to print either
+// of the other two. This repo has paid for that distinction twice already
+// (the watcher's absent/stopped/error states; the three attribution states
+// on `app show`), so it is four values with no renderer default arm rather
+// than a boolean that is right most of the time.
+type ConflictRecovery string
+
+const (
+	// RecoveryAvailable — the bytes resolve now. The only value a surface
+	// may offer `-keep mine` against.
+	RecoveryAvailable ConflictRecovery = "available"
+	// RecoveryNotRecorded — the record never was a recovery handle, because
+	// the path had no change recording when it was overwritten.
+	RecoveryNotRecorded ConflictRecovery = "not-recorded"
+	// RecoveryBytesGone — it WAS a handle and the bytes no longer resolve.
+	// On a non-retaining root this is the ordinary case, not a corruption.
+	RecoveryBytesGone ConflictRecovery = "bytes-gone"
+	// RecoveryUnknown — no content store was reachable to ask. Never
+	// presented as either of the two above.
+	RecoveryUnknown ConflictRecovery = "unknown"
+)
+
+// RecoveryFor re-derives the promise against the bytes.
+//
+// **Call this at every report site.** [ConflictData.Recoverable] alone is
+// the detection-time expectation; this is the answer.
+func RecoveryFor(cs store.ContentStore, c ConflictData) ConflictRecovery {
+	if !c.Recoverable || c.MineHash.IsZero() {
+		return RecoveryNotRecorded
+	}
+	if cs == nil {
+		return RecoveryUnknown
+	}
+	if !BlobResolvable(cs, c.MineHash) {
+		return RecoveryBytesGone
+	}
+	return RecoveryAvailable
+}
+
+// BlobResolvable reports whether every chunk of h is present locally.
+//
+// The blob entity surviving is NOT the question — §2.1 keeps the blob and
+// drops the chunks, so a reader that checked only the blob would report
+// every evicted version as present. That is the whole failure mode, so the
+// walk over `Chunks` is the check and a zero-chunk blob is not resolvable.
+func BlobResolvable(cs store.ContentStore, h hash.Hash) bool {
+	if cs == nil || h.IsZero() {
+		return false
+	}
+	ent, ok := cs.Get(h)
+	if !ok {
+		return false
+	}
+	var blob types.ContentBlobData
+	if err := ecf.Decode(ent.Data, &blob); err != nil {
+		return false
+	}
+	if len(blob.Chunks) == 0 {
+		return false
+	}
+	for _, ch := range blob.Chunks {
+		if !cs.Has(ch) {
+			return false
+		}
+	}
+	return true
+}
+
 // Summary is one operator-facing line.
-func (c ConflictData) Summary() string {
+//
+// Takes the recovery state rather than reading [ConflictData.Recoverable]
+// itself, so **a renderer cannot promise a restore without holding the
+// evidence** — the same call `app show` makes with its attribution states.
+// Pass [RecoveryFor]'s result; the compiler is what makes every call site
+// go and get it.
+func (c ConflictData) Summary(rec ConflictRecovery) string {
 	switch c.Kept {
 	case ConflictKeptMine:
 		return fmt.Sprintf("%s — your version was restored", c.Path)
@@ -327,12 +434,26 @@ func (c ConflictData) Summary() string {
 	case ConflictKeptBoth:
 		return fmt.Sprintf("%s — both kept; yours is at %s", c.Path, c.KeepBothPath)
 	}
-	if !c.Recoverable {
+	switch rec {
+	case RecoveryNotRecorded:
 		return fmt.Sprintf(
 			"%s — a change from %s replaced an edit you made here, and the "+
 				"replaced version is NOT recoverable: this path had no change "+
 				"recording at the time. Nothing else was lost",
 			c.Path, ShortPeerID(c.RemotePeerID))
+	case RecoveryBytesGone:
+		return fmt.Sprintf(
+			"%s — a change from %s replaced an edit you made here, and the "+
+				"replaced version is NO LONGER recoverable: it was recorded, and "+
+				"its bytes are not in this peer's content store any more. Nothing "+
+				"else was lost",
+			c.Path, ShortPeerID(c.RemotePeerID))
+	case RecoveryUnknown:
+		return fmt.Sprintf(
+			"%s — a change from %s replaced an edit you made here. Whether your "+
+				"version can be restored was not checked, so `resolve %s -keep mine` "+
+				"may refuse",
+			c.Path, ShortPeerID(c.RemotePeerID), c.Key())
 	}
 	return fmt.Sprintf(
 		"%s — a change from %s replaced an edit you made here. Your version is "+
