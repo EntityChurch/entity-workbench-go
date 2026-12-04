@@ -179,11 +179,19 @@ and `BUILD-AND-ENVIRONMENT.md`. Read the first one before quoting any failure co
 | `make demo` | scripted CLI tour in a throwaway HOME — fastest end-to-end validation |
 | `make reachability` | the D23 sweep: does every model have a surface a user can reach |
 
-**One environment rule matters more than the rest: nothing else may run a podman target while a
-sweep is running.** A second `:Z` bind mount revokes the first container's access mid-run, and
-the sweep then reports red for reasons outside the tree. The tell is a suite that "failed" in
-**0s**, or a missing `.test-logs/<suite>.log`. Start a sweep, then keep your hands off podman
-until it prints its table.
+**Our containers mount this repo and `../entity-core-go` only, and never relabel. Keep it that
+way.** `IN_CONTAINER` mounts the sibling **`ro`** and runs `--security-opt label=disable`; the
+avalonia and `gui-drive` mounts use **`:z` (shared), never `:Z`**. `make doctor` checks both
+halves and will fail if a `:Z` or a parent mount regrows. ⛔ **Do not "tidy" `:z` to `:Z` and do
+not set `label = false` machine-wide.**
+
+> Until 2026-11-28 this slot held *"nothing else may run a podman target while a sweep is
+> running"* — **a rule describing our own bug from the losing end.** We mounted `$(PARENT)` (all
+> 25 repos) with `:Z`, revoking every other container on the machine; it killed a neighbour's
+> Apalache run. Serial sweeps are still preferable, but for **load** (some failures here are
+> load-dependent), not SELinux, and the old tells — a suite that "failed" in **0s**, a missing
+> `.test-logs/<suite>.log` — now mean something else. Full account and the instrument lesson in
+> `docs/agents/memory/TESTING-AND-SWEEPS.md`.
 
 Targets deliberately **outside** `test-native` because they need a network, a sibling checkout,
 or the public internet — a sweep target that can go red for a neighbour's reasons teaches people

@@ -108,13 +108,52 @@ TOOLCHAIN_IMAGE := golang:1.25-bookworm
 # documented, because a constraint you have to remember is one you don't.)
 REPO_DIR := $(notdir $(CURDIR))
 
+# ⛔ **MOUNT THIS REPO AND THE ONE SIBLING, NEVER THE PARENT — and do not
+# relabel.** This recipe used to bind `$(PARENT)` (the whole shared parent:
+# every repo in the workspace, 25 of them) with the `:Z` suffix. Both halves
+# of that were wrong, and together they made every containerized build here
+# an attack on the rest of the machine:
+#
+#   * `:Z` relabels the host directory PRIVATE TO THIS CONTAINER, which
+#     REVOKES access for every other container already using it — including
+#     ones that have been running for days. `:z` (lowercase) is the shared
+#     label and does not revoke.
+#   * Mounting the PARENT meant the directory we claimed was all 25 repos,
+#     so one `make test` here took the whole workspace away from whatever
+#     else was building. That is what killed a neighbour's Apalache run
+#     (2026-11-28, diagnosed by meta-systems).
+#
+# **The repo's own documented rule — "nothing else may run a podman target
+# while a sweep is running" — was a description of this bug from the losing
+# end.** We were the aggressor, not the victim, and the rule asked everyone
+# else on the machine to work around two characters of ours.
+#
+# The fix is organizational first: mount only what the build reads. The go
+# build needs this checkout plus `../entity-core-go` (every `go.mod` here
+# resolves the kernel through a `replace`), and the container layout has to
+# keep their relative positions so `../../entity-core-go/core` still
+# resolves from a module directory — hence the two explicit mounts under a
+# shared `/src/entity-systems/` rather than one mount of its host parent.
+#
+# `label=disable` then turns labeling off FOR THIS CONTAINER ONLY, so no
+# relabeling happens and no collision is possible. It is the narrow cost of
+# a build that cannot kill its neighbours; the machine-wide switch
+# (`label = false` in containers.conf) is deliberately NOT set, because that
+# drops the backstop for every container to fix a problem that was in this
+# file. `entity-browser-rust` already does it this way.
+#
+# ⭐ The sibling is mounted **`ro`**, which makes AGENTS.md's "never edit the
+# sibling from here" a property of the environment instead of a rule to
+# remember — the same argument REPO_DIR's comment above makes.
 define IN_CONTAINER
 	mkdir -p $(GOMOD_CACHE) $(GOBUILD_CACHE)
 	podman run --rm \
+		--security-opt label=disable \
 		-e GOTOOLCHAIN=local \
-		-v $(PARENT):/src/entity-systems:Z \
-		-v $(GOMOD_CACHE):/go/pkg/mod:Z \
-		-v $(GOBUILD_CACHE):/root/.cache/go-build:Z \
+		-v $(CURDIR):/src/entity-systems/$(REPO_DIR) \
+		-v $(PARENT)/entity-core-go:/src/entity-systems/entity-core-go:ro \
+		-v $(GOMOD_CACHE):/go/pkg/mod \
+		-v $(GOBUILD_CACHE):/root/.cache/go-build \
 		-w /src/entity-systems/$(REPO_DIR) \
 		$(TOOLCHAIN_IMAGE) \
 		$(1)
@@ -251,18 +290,31 @@ doctor:
 		Linux) echo "ok  Linux — the only tested host";; \
 		*) echo "warn  $$(uname -s) — untested; Linux is what CI and the GUI are exercised on";; \
 	esac; \
-	printf '  %-22s ' "competing mounts"; \
-	others=$$(podman ps --filter ancestor=docker.io/library/$(TOOLCHAIN_IMAGE) --format '{{.ID}} {{.CreatedAt}}' 2>/dev/null); \
-	if [ -z "$$others" ]; then echo "ok  no other container holds a :Z mount on this tree"; \
+	printf '  %-22s ' "our own mounts"; \
+	if grep -q 'label=disable' $(CURDIR)/Makefile && ! grep -qE '^[[:space:]]*-v [^ ]*:Z' $(CURDIR)/Makefile; then \
+		echo "ok  narrowed to this repo + the sibling, and we do not relabel"; \
 	else \
-		echo "warn  $$(echo "$$others" | wc -l) container(s) already mounting this tree:"; \
-		echo "$$others" | sed 's/^/  '"$$(printf '%22s' '')"'     /'; \
-		echo "  $(shell printf '%22s' '')     a SECOND :Z bind mount revokes the first container's access"; \
-		echo "  $(shell printf '%22s' '')     mid-run, so a sweep goes red for reasons outside the tree."; \
+		echo "FAIL  IN_CONTAINER relabels or mounts the parent — see its comment"; fail=1; \
+	fi; \
+	printf '  %-22s ' "competing mounts"; \
+	grabbers=$$(for c in $$(podman ps -q 2>/dev/null); do \
+		podman inspect "$$c" --format '{{.Name}}|{{range .Mounts}}{{.Source}},{{end}}' 2>/dev/null; \
+	  done | grep -F "$(PARENT)," | cut -d'|' -f1); \
+	if [ -z "$$grabbers" ]; then echo "ok  nothing else mounts $(PARENT) wholesale"; \
+	else \
+		echo "warn  $$(echo "$$grabbers" | wc -l) container(s) mount the SHARED PARENT, not one repo:"; \
+		echo "$$grabbers" | sed 's/^/  '"$$(printf '%22s' '')"'     /'; \
+		echo "  $(shell printf '%22s' '')     if any of those used :Z it has REVOKED every other"; \
+		echo "  $(shell printf '%22s' '')     container's access to all of $(PARENT) — including ours."; \
 		echo "  $(shell printf '%22s' '')     the tell: a suite that 'failed' in 0s, or a missing"; \
 		echo "  $(shell printf '%22s' '')     .test-logs/<suite>.log. Two WEDGED ones sat here for six"; \
 		echo "  $(shell printf '%22s' '')     days (2026-11-27) and no instrument named them."; \
-		echo "  $(shell printf '%22s' '')     fix:  podman stop <id>   (check it is not a live sweep)"; \
+		echo "  $(shell printf '%22s' '')     THIS REPO NO LONGER DOES IT (2026-11-28): the check now"; \
+		echo "  $(shell printf '%22s' '')     looks outward, because we were the aggressor. It used to"; \
+		echo "  $(shell printf '%22s' '')     filter on our OWN toolchain image, so it reported 'ok'"; \
+		echo "  $(shell printf '%22s' '')     while nine foreign containers were up and about to lose"; \
+		echo "  $(shell printf '%22s' '')     their mounts to us."; \
+		echo "  $(shell printf '%22s' '')     fix:  narrow that container's mount, or label=disable it"; \
 	fi; \
 	echo; \
 	if [ $$fail -ne 0 ]; then echo "  -> blocking problems above. Fix those first."; exit 1; fi; \
@@ -813,6 +865,39 @@ crossimpl-go:
 # It found two shipped defects on its first run.
 twopeer-sync:
 	bash scripts/twopeer-sync.sh
+
+# soak — the ACCUMULATION smoke test. Two peers, one folder held as mutual
+# members, sustained editing on both sides, five numbers sampled every block
+# of rounds and reported as a SHAPE OVER TIME with per-block deltas.
+#
+# NOT a benchmark and not a throughput number: §2.12's perfreview/SQLite
+# figures are what you quote for a deployment, and §2.13's probe answers
+# whether a rate decays inside one burst. This answers the different question
+# of whether anything ACCUMULATES across a long run — a version nothing
+# retires, a watch re-established per tick, a per-tick task that outlives its
+# tick. Those are invisible in a burst and in any single sample.
+#
+# Deliberately OUTSIDE test-native: two processes, a network, minutes to
+# hours. Local processes rather than containers, on purpose — RSS needs
+# /proc, and an unattended overnight run should not hold podman.
+#
+#   make soak                               # 20 rounds, sample every 5
+#   make soak ROUNDS=200 BLOCK=20           # the long one
+#   make soak ROUNDS=4 BLOCK=2              # smoke the harness itself
+#
+# ⛔ Two of its five numbers have no product surface and the report says so
+# on every row: the version chain is read out of the sqlite store file
+# (`system/revision/entry` is content-addressed, so `count` cannot see it),
+# and goroutines are readable from NOTHING — that is the open ask W-28g-1 to
+# arch, and the column prints `n/a` rather than being quietly dropped.
+ROUNDS        ?= 20
+BLOCK         ?= 5
+NEW_PER_ROUND ?= 5
+
+.PHONY: soak
+soak:
+	ROUNDS=$(ROUNDS) BLOCK=$(BLOCK) NEW_PER_ROUND=$(NEW_PER_ROUND) \
+	  bash scripts/soak.sh
 
 # folder-sync-ws — the FILES FOLDER road, over a WebSocket, through the
 # shipped binary. THE INTEGRATION GATE FOR FILE SYNC, and it is NOT a

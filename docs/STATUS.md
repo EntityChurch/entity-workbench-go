@@ -1,8 +1,60 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-28 (third session) · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-30 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §93 first — it is the newest.**
+> **STARTING WORK? Read §94 first — it is the newest.**
+>
+> **§94 (2026-11-30) — the soak ran, and the thing that accumulates is the TRIE, not version
+> history. We were one session from routing a prune proposal aimed at 0.03% of the problem.**
+> ⭐⛔ **1.45 GB per peer holding 169 kB of file bytes, and 1.01 GB of it is
+> `system/tree/snapshot/node`** — 870,581 of them against 1,072 files, ≈5,990× the bytes of the data
+> they index. **`system/revision/entry` is 294 kB, under 0.03%.** The run was aimed at 11 hours and
+> answered in fifteen minutes; stopped by hand at round 257 of 40,000 with the volume at 99%.
+> ⭐ **The discriminator is what makes it a finding instead of a number, and it takes a minute.** One
+> peer, no listener, no sync, commands piped in so the REPL exits on EOF: **versions ON ⇒ ≈1.5 nodes
+> per write; versions OFF ⇒ 0; two peers in mutual sync ⇒ ≈410.** ⇒ **the cost is on the MERGE/APPLY
+> road**, not the write road and not the version road. `core/tree/trie.go:30` `BuildTrie` is N
+> sequential `TriePut`s from an empty root, each re-storing every node on its path, while the
+> incremental road is `O(depth)` and is what `root_tracker.go` uses. ⛔ **`filteredRoot` is the
+> innocent suspect — checked off, O(1) with no excludes.** Which call site dominates is **not**
+> established; bisected to a road, not a line, and routed as such.
+> ⭐ **browser-rust's unexplained convergence creep is CONFIRMED and it is the SAME finding.** Ours:
+> **0.26 → 5.71 s over 257 rounds, monotone**, on a probe that is O(1) by construction. Theirs was
+> 1.0 → 2.3 over 20 and they could not explain it. If applying a commit costs work proportional to
+> folder size, the store grows superlinearly *and* each round slows — one cause, two symptoms. Their
+> *"mostly version history"* attribution does not survive our numbers, and we told them so with no
+> ask attached.
+> ⛔ **CORRECTION TO §93 BELOW: "four of its five numbers have a surface and the fifth does not" is
+> WRONG — it is TWO of five.** `count / -type system/revision/entry` returns **0** with 3,074 in the
+> store (content-addressed, no `locations` path; the revision prefix holds `config` and `head`
+> only). Every version figure we have quoted came from `sqlite3` against our own store file — our
+> artifact, not a product surface. It understated the gap, in our own favour. Sent as `-30-a` §7;
+> **`W-28g-1` itself stands unchanged.**
+> ⛔⭐ **AND OUR OWN DISK FLOOR WAS DISARMED BY OUR OWN ESTIMATE.** The header's "~60 kB per round per
+> peer" was taken over 8 rounds of a shape whose per-round cost **grows with folder size** — 100×
+> low. The floor ran every `BLOCK` rounds, so at `BLOCK=500` it checks at 500 and not again until
+> 1000, and the run eats more than the whole volume in between: it would have read *12 GB free, floor
+> 4 GB, carry on* and filled the disk. **A floor sampled on the block cadence is a floor whose own
+> test subject outruns it.** Now every round, unconditionally, before the round's writes. ⚠ **Fix is
+> reasoned and syntax-checked but NOT witnessed firing** — the witness run was starved out by the
+> soak it was written for. Owed, and first thing on an idle host.
+> ✅ **`entity-vcs` builds, links and runs against the sibling core as checked out today** — arch's `-28-o` §5 flagged this as
+> potentially *the* December critical path if it had gone the other way. ⭐ And `vcs/go.mod`'s
+> `require …/core v0.8.0` is **inert**: the `replace` directives resolve to the sibling working
+> directory, so that string has never pinned anything. Don't reason from a `require` line here
+> without reading the `replace` block under it.
+> ⛔ **Counterpart scan found THIRTEEN unread arch packets, three addressed to us** (`-28-o`, `-28-t`,
+> `-28-w` — the repository-convention round, which `-28-p` puts in **December** scope). **`W-28o-1`
+> is not started and it is blocking their draft** (*"the draft does not advance before the one seat
+> that has built a repository CLI reads it"*) — first item after the cut. browser-rust was two behind
+> (`-28-g`, `-28-h`); core-go five, none to us.
+> **Waiting on:** `W-30a-1`/`W-30a-2` (core-go: which call site, and can merge take the incremental
+> road) · `W-30a-3`/`W-30a-4` (arch: is retaining superseded trie nodes intended; and post-release,
+> does revision history get a retention concept at all) · `W-28g-1` · `A-28h-6` (arch: how a member
+> discovers a share — **`BW-28h-1` is coupled to it**).
+> **Not done:** `BW-28h-1` (write the folder share as an `app/share/record`) · `W-28o-1` and arch's
+> other two repos asks · the floor witness · **no `make test-each` this session** (the host was
+> saturated by the soak all session).
 >
 > **§93 (2026-11-28, third session) — architecture answered us and nearly everything we were
 > carrying is closed; two of core-go's fixes landed in our tree and are now gated on OUR road; the

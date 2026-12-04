@@ -186,6 +186,27 @@ it lists any other container built from `$(TOOLCHAIN_IMAGE)`, states the mechani
 suite that "failed" in **0s**, or a missing `.test-logs/<suite>.log`), and prints the `podman stop`
 to run. ⇒ **Run `make doctor` before a sweep you intend to quote**, not only on a strange machine.
 
+> ## ✅ SUPERSEDED 2026-11-28 — and the instrument above was pointed the wrong way
+>
+> **The collider was ours.** `IN_CONTAINER` mounted `$(PARENT)` — all 25 repos in the shared
+> workspace — with `:Z`, so every containerized target here relabeled the entire workspace private
+> to itself and revoked every other container on the machine. Narrowed to this checkout plus
+> `../entity-core-go` (`ro`), with `--security-opt label=disable`; twelve avalonia mounts and
+> `gui-drive.sh` went `:Z` → `:z`. Full account in
+> `docs/agents/memory/TESTING-AND-SWEEPS.md` (the FIXED-AT-THE-ROOT entry).
+>
+> ⭐ **The lesson is about the instrument, not the mount.** The `competing mounts` row described
+> above filtered on **`$(TOOLCHAIN_IMAGE)` — our own image.** It could therefore only ever find
+> *another workbench build*, which encoded the belief that **we were the victim of someone else's
+> `:Z`.** On 2026-11-28 it printed `ok  no other container holds a :Z mount on this tree` with
+> **nine** foreign containers up, moments before a `make build` of ours would have revoked all of
+> them. ⇒ **An instrument built from the wrong causal story reports clean and is switched off**,
+> and the two wedged containers above are the same lesson's first half: the row was right that
+> something was unmeasured, and wrong about who was doing it. It now checks our own recipe for a
+> regrown `:Z`/parent mount, and looks **outward** for anyone mounting the shared parent wholesale.
+>
+> ⚠ The paragraph below still stands in full — wedged leftovers are unaffected by any of this.
+
 ⚠ **Nothing of ours cleans these up on exit.** `podman run --rm` removes a container that *exits*;
 a `make` wedged on a dead child never does. If a sweep of yours is interrupted — a cancelled
 command, a closed session — **check `podman ps` afterwards**, because the leftover is silent and

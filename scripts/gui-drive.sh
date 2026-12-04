@@ -98,8 +98,8 @@ podman rm -f "$CTR" >/dev/null 2>&1 || true
 # build silently destroys the log of the run you are investigating.
 podman run -d --name "$CTR" \
   -p "127.0.0.1:$PORT:$PORT" \
-  -v "$APP/dist-native:/app:Z" \
-  -v "$ART:/out:Z" \
+  -v "$APP/dist-native:/app:z" \
+  -v "$ART:/out:z" \
   -e WB_SMOKE_OUT=/out \
   -e WB_UI_DRIVER="0.0.0.0:$PORT" \
   -e WB_SMOKE_WM=1 \

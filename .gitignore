@@ -66,3 +66,4 @@ __pycache__/
 # Injectable, never committed, never shared ([ADR-0020]).
 AGENTS.local.md
 .agents/
+.soak-runs/

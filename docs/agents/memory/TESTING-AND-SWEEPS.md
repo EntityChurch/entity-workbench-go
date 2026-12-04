@@ -269,22 +269,44 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   5 when it was 171. `make test-each` exists precisely so the correct thing is also the easy
   thing; it replaces the hand-typed `for t in sdk inspect …; do make test-$t; done` loop this
   file used to make you remember.
-- **NOTHING ELSE MAY RUN A PODMAN TARGET WHILE A SWEEP IS RUNNING — not `make -C avalonia
-  test`, and not `lint`, `textual`, `build` or any other `:Z` target either.** The rule below
-  used to name the avalonia suite only, and on 2026-09-07 a session read that as "the avalonia
-  suite is the collider", ran `make textual` and `make lint` during a `test-each`, and got a
-  sweep reporting **9 of 10 suites `FAIL 0s` with no log files at all** — a different
-  presentation from the one documented below, same cause, and it reads as a catastrophic
-  regression rather than as an environment fault. **The collider is the second `:Z` mount, not
-  the target that happens to make it.** The tell that it is not your code: a suite that
-  "failed" in **0s**, or a missing `.test-logs/<suite>.log`. Start a sweep, then keep your
-  hands off podman until it prints its table.
-- **Never run `make test-each` and `make -C avalonia test` at the same time.** Both bind-mount
-  this tree into podman with `:Z` (private SELinux relabel), and the second relabel revokes the
-  first container's access mid-run: every suite after the first reports as failed with
-  `.test-logs/<suite>.log: Permission denied` while the log itself says `ok`. **A sweep that
-  reports red for a reason outside the tree is worse than no sweep**, and this one is
-  indistinguishable from a real failure at a glance. Run them serially. (Measured 2026-08-21.)
+- ## ✅ FIXED AT THE ROOT, 2026-11-28 — the `:Z` collider was OURS, and it is gone
+  **For three months this file's loudest rule was *nothing else may run a podman target while a
+  sweep is running*. That rule was a description of our own bug, written from the losing end.**
+  `IN_CONTAINER` bind-mounted `$(PARENT)` — **the whole shared workspace, all 25 repos** — with
+  the `:Z` suffix, which relabels a directory *private to one container* and **revokes every
+  other container's access to it**, including containers that have been running for days. So
+  every containerized target here claimed all 25 repos and knocked over whatever else was
+  building. It killed a neighbour's Apalache run, which is what finally got it diagnosed
+  (by meta-systems, 2026-11-28).
+  - **The fix is organizational, and that is the part worth keeping:** mount what the build
+    *reads*, not the directory that happens to contain it. `IN_CONTAINER` now mounts this
+    checkout plus `../entity-core-go` (**`ro`** — the sibling's read-only-from-here rule is now
+    enforced by the environment instead of remembered), and adds `--security-opt label=disable`,
+    which is also why **nobody else's `:Z` can revoke us any more either.** The twelve avalonia
+    mounts and `gui-drive.sh` moved `:Z` → `:z` (shared); they only ever mounted our own
+    directories, so the SELinux backstop stays on there.
+  - ⚠ **The machine-wide switch (`label = false` in `containers.conf`) is deliberately NOT
+    set.** It drops the backstop for every container on the box to fix a problem that lived in
+    two of our Makefiles.
+  - ⭐ **`scripts/twopeer-gui.sh` had already worked all of this out and written it in its
+    header** — shared vs private label, the revocation, even a pointer at this rule — while the
+    Makefiles it was warning about kept doing it. **A finding recorded next to one call site is
+    not a fix**, which is this file's own standing rule (*an entry that could become a check
+    should become one*) failing in the one place nobody checked.
+  - **`make doctor` now carries both halves as checks**: one asserts our own recipe has not
+    regrown a `:Z` or a parent mount, the other looks **outward** for any container mounting the
+    shared parent wholesale. The old check filtered on *our own toolchain image* — so it printed
+    `ok  no other container holds a :Z mount on this tree` while nine foreign containers were up
+    and about to lose their mounts to us. **It was built on the assumption that we were the
+    victim**, and that assumption is why it could not see the thing it was for.
+- **What survives of the old rule, for a different reason.** Running two heavy podman targets at
+  once is still a bad idea, but the reason is now **load**, not SELinux: several failures here
+  are load-dependent (next bullet), so a concurrent sweep buys you reds you then have to chase.
+  Prefer serial. **The old tells are no longer symptoms of this cause** — a suite that "failed"
+  in **0s** or a missing `.test-logs/<suite>.log` now means something else, and on 2026-09-07 a
+  session mis-read that presentation (9 of 10 suites `FAIL 0s`, no logs) as a catastrophic
+  regression. Historical presentation, for recognition only: `.test-logs/<suite>.log: Permission
+  denied` while the log itself said `ok`. (Measured 2026-08-21, fixed 2026-11-28.)
 - **Some failures are load-dependent** — `TestE2E_Bidirectional_BurstWrites_NoFS` fails under
   full-suite load and passes when run alone, so a targeted re-run is **not** evidence a
   `test-each` failure was spurious. Check `docs/STATUS.md`'s green line before

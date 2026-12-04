@@ -9,6 +9,19 @@ WB_DIR   := $(abspath $(APP_DIR)/..)
 CTX_DIR  := $(abspath $(WB_DIR)/..)
 IMAGE    := entity-avalonia:dev
 
+# ⛔ **EVERY BIND MOUNT BELOW USES `:z` (SHARED), NEVER `:Z` (PRIVATE), AND
+# THAT IS NOT A TYPO TO "FIX".** `:Z` relabels the host directory private to
+# one container and REVOKES every other container's access to it, including
+# containers that have been running for days. All twelve mounts here were
+# `:Z` until 2026-11-28; `scripts/twopeer-gui.sh` had already worked this out
+# and written it down, and the Makefiles never got the message.
+#
+# These targets mount only our own directories (`dist-native`, `docs`), so
+# narrowing is already true here and the shared label is enough — the
+# SELinux backstop stays on. The root Makefile's `IN_CONTAINER` is the one
+# that additionally needs `label=disable`, because it must see a sibling
+# repo; read its comment for the whole story.
+#
 # Podman resource caps — shared committed defaults live in the repo-root
 # caps.mk (single source of truth, included by the root Makefile too). This
 # is the heavy job implicated in the host crash, so every podman build/run
@@ -331,7 +344,7 @@ smoke-xvfb: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
+	    -v $(APP_DIR)/dist-native:/app:z \
 	    -w /app \
 	    --entrypoint bash \
 	    $(IMAGE) \
@@ -365,8 +378,8 @@ smoke-xvfb-driver: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
-	    -v $(WB_DIR)/docs:/docs:Z,ro \
+	    -v $(APP_DIR)/dist-native:/app:z \
+	    -v $(WB_DIR)/docs:/docs:z,ro \
 	    -e WB_SMOKE_INGEST=/docs/architecture \
 	    -e WB_SMOKE_CYCLE_PATHS=$(DRIVER_CYCLES) \
 	    -e WB_SMOKE_CYCLE_GAP_MS=$(DRIVER_GAP_MS) \
@@ -393,8 +406,8 @@ smoke-xvfb-hidpi: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
-	    -v $(WB_DIR)/docs:/docs:Z,ro \
+	    -v $(APP_DIR)/dist-native:/app:z \
+	    -v $(WB_DIR)/docs:/docs:z,ro \
 	    -e WB_SMOKE_INGEST=/docs/architecture \
 	    -e WB_SMOKE_CYCLE_PATHS=$(DRIVER_CYCLES) \
 	    -e WB_SMOKE_CYCLE_GAP_MS=$(DRIVER_GAP_MS) \
@@ -428,7 +441,7 @@ smoke-xvfb-site: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
+	    -v $(APP_DIR)/dist-native:/app:z \
 	    -e WB_SMOKE_SITE_NAVIGATE=1 \
 	    -e WB_SMOKE_CYCLE_PATHS=$(DRIVER_CYCLES) \
 	    -e WB_SMOKE_CYCLE_GAP_MS=$(DRIVER_GAP_MS) \
@@ -504,7 +517,7 @@ smoke-xvfb-click: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
+	    -v $(APP_DIR)/dist-native:/app:z \
 	    -e WB_SMOKE_CLICK_FUZZ=$(CLICKS) \
 	    -e WB_SMOKE_CLICK_SEED=$(CLICK_SEED) \
 	    -e WB_SMOKE_CLICK_GAP_MS=$(CLICK_GAP) \
@@ -549,7 +562,7 @@ crash-hunt: build extract
 	   cd $(APP_DIR)/dist-native && \
 	   podman run --rm $(PODMAN_RUN_CAPS) \
 	     --userns=keep-id \
-	     -v $(APP_DIR)/dist-native:/app:Z \
+	     -v $(APP_DIR)/dist-native:/app:z \
 	     -e WB_SMOKE_CLICK_FUZZ=$(CLICKS) \
 	     -e WB_SMOKE_CLICK_SEED=$$seed \
 	     -e WB_SMOKE_CLICK_GAP_MS=$(CLICK_GAP) \
@@ -584,7 +597,7 @@ smoke-xvfb-handlers: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
+	    -v $(APP_DIR)/dist-native:/app:z \
 	    -e WB_SMOKE_HANDLERS=1 \
 	    -e WB_SMOKE_CYCLE_PATHS=$(DRIVER_CYCLES) \
 	    -e WB_SMOKE_CYCLE_GAP_MS=$(DRIVER_GAP_MS) \
@@ -616,7 +629,7 @@ smoke-xvfb-connections: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
+	    -v $(APP_DIR)/dist-native:/app:z \
 	    -e WB_SMOKE_CONNECTIONS=1 \
 	    -e WB_SMOKE_CYCLE_PATHS=$(DRIVER_CYCLES) \
 	    -e WB_SMOKE_CYCLE_GAP_MS=$(DRIVER_GAP_MS) \
@@ -658,7 +671,7 @@ smoke-xvfb-program: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
+	    -v $(APP_DIR)/dist-native:/app:z \
 	    -e WB_SMOKE_PROGRAM=$(PROGRAM) \
 	    -e WB_SMOKE_CYCLE_PATHS=$(DRIVER_CYCLES) \
 	    -e WB_SMOKE_CYCLE_GAP_MS=$(DRIVER_GAP_MS) \
@@ -705,7 +718,7 @@ smoke-xvfb-window: build extract
 	@cd $(APP_DIR)/dist-native && \
 	  podman run --rm $(PODMAN_RUN_CAPS) \
 	    --userns=keep-id \
-	    -v $(APP_DIR)/dist-native:/app:Z \
+	    -v $(APP_DIR)/dist-native:/app:z \
 	    -e WB_SMOKE_WINDOW=$(WINDOW_MODE) \
 	    $(if $(WINDOW_WM),-e WB_SMOKE_WM=$(WINDOW_WM),) \
 	    $(if $(WINDOW_PROGRAM),-e WB_SMOKE_PROGRAM=$(WINDOW_PROGRAM),) \

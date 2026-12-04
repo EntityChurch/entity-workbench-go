@@ -46,9 +46,13 @@
 #   bash scripts/folder-sync-ws.sh
 #   KEEP_UP=1 bash scripts/folder-sync-ws.sh
 #
-# ⚠ NOTHING ELSE MAY RUN A PODMAN TARGET WHILE THIS RUNS. A second `:Z`
-# bind mount revokes the first container's access mid-run. The tell is a
-# phase that fails instantly for no stated reason.
+# ⚠ This harness's mounts are `:z` (shared) and cover only its own run
+# directory and the binary, so it does not revoke anyone. It used to say
+# NOTHING ELSE MAY RUN A PODMAN TARGET WHILE THIS RUNS, because the root
+# Makefile mounted the whole shared workspace with `:Z` and took everyone
+# else's access — fixed 2026-11-28, see `IN_CONTAINER`'s comment. Running
+# it alongside a sweep is still slower, and some failures here are
+# load-dependent, so prefer serial.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"

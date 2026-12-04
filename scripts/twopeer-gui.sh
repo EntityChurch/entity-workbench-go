@@ -142,10 +142,15 @@ podman network create "$NET" >/dev/null || die "could not create network $NET"
 # dist-native is mounted with a SHARED SELinux label (:z, lowercase), not
 # a private one. Two containers mounting the same host directory with :Z
 # would each relabel it privately and the second would revoke the first's
-# access mid-run — the same failure mode AGENTS.md documents for running
-# `make test-each` and `make -C avalonia test` concurrently, where every
-# suite after the first reports "Permission denied" while its own log
-# says ok. The per-peer directories keep :z for the same reason.
+# access mid-run, where every suite after the first reports "Permission
+# denied" while its own log says ok. The per-peer directories keep :z for
+# the same reason.
+#
+# ⭐ This note was right and sat here alone for months while the root
+# Makefile mounted all 25 repos of the shared workspace with :Z and the
+# avalonia Makefile used :Z twelve times — so the rule it pointed at was a
+# description of our own bug. Fixed 2026-11-28; a finding recorded beside
+# one call site is not a fix.
 #
 # THE LAYOUT IS PINNED, AND THE TALL SCREEN IS NOT COSMETIC.
 #

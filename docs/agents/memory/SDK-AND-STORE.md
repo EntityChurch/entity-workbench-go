@@ -507,3 +507,62 @@ the half that *is* ours became **D29** and its gate instead.
   §4.1's *"the caller can immediately read the settled state"* **holds**: 500 write-then-read pairs
   through the read pool, index and content, `-count=3`, zero misses
   (`entitysdk/store_read_your_writes_test.go`).
+
+## What a synced folder actually costs on disk — the trie, not the versions (2026-11-30)
+
+**The first real run of `scripts/soak.sh` (`A-28h-5`'s accumulation smoke test). Stopped by hand at
+round 257 of 40,000 because the host volume hit 99% in fifteen minutes.** Routed as
+`ROUTING-2026-11-30-a-entity-core-go-entity-system-architecture-THE-ACCUMULATION-IS-THE-TRIE-ON-THE-MERGE-ROAD-NOT-VERSION-HISTORY-1-01-GB-OF-SNAPSHOT-NODES-FOR-169-KB-OF-FILES`.
+Data at `.soak-runs/overnight-harvest/` (git-ignored).
+
+- ⛔⭐ **`system/tree/snapshot/node` is where a synced folder's disk goes, and it is not close.**
+  Peer `a` at round 213: **870,581 snapshot nodes, 1,014,378,107 bytes**, against **1,072 files whose
+  blob + chunk + record bytes total 169,241** — ≈**5,990× the bytes of the data they index**. Store
+  4.4 MB → **1.45 GB per peer**. RSS 34 MB → 263 MB.
+- ⛔⭐ **Version records are 0.03% of it, so DO NOT go to arch with a retention/prune proposal for
+  revision history and call it the fix.** `system/revision/entry` was **3,074 entities / 293,945
+  bytes.** We were one session from routing exactly that; the numbers are what stopped it. The
+  operator's framing (*revision is more than most people want; latest-file plus a few rollbacks
+  would do*) is still a good design question — it is just not where the bytes are.
+- ⭐ **The discriminator, and run it before theorising about any of this.** One peer, no listener, no
+  second process, no sync, commands piped in so the REPL exits on EOF — count
+  `system/tree/snapshot/node` after N writes into one folder:
+  **versions ON ⇒ 28/57/125/310 nodes at N=25/50/100/200 (≈1.5 per write); versions OFF ⇒ 0 at every
+  N; versions ON with two peers in mutual sync ⇒ ≈410 per write.** ⇒ **the cost is on the MERGE/APPLY
+  road, not the write road and not the version road**, and `system/tree` is only entered at all when
+  a prefix is tracked.
+- ⛔ **`ext/revision/auto_version.go`'s `filteredRoot` is the innocent suspect — check it off, do not
+  re-discover it.** It reads like a per-write full rebuild but short-circuits O(1) when no
+  `exclude`/`exclude_types` is configured ("the filtered trie IS the tracked root"). Not the source.
+- **Two roads into the HAMT and they do not cost the same.** `core/tree/trie_incremental.go`
+  `TriePut`/`TrieRemove` is path-copy, **`Cost: O(depth) per call`** by its own header, and
+  `core/tree/root_tracker.go` uses it. `core/tree/trie.go:30` **`BuildTrie` is N sequential
+  `TriePut`s from an empty root**, each re-storing every node on its path — so one rebuild stores
+  ~N·depth node entities, most of them intermediate roots the next put immediately supersedes and
+  nothing retires. Rebuild call sites sit on the revision merge/apply road
+  (`ext/revision/merge.go:284`, `apply.go:96`, `snapshot.go:66`, `deletion_markers.go:59,199`).
+  **Which one dominates is NOT established** — bisected to a road, not a line; it is core-go's tree.
+- ⭐ **Convergence creep is real, it is not the instrument, and it is the same finding as the store
+  growth.** Mean seconds per round, both directions: **0.26 → 5.71 over 257 rounds, monotone.**
+  `entity-browser-rust` saw 1.0 → 2.3 over 20 rounds (`A-28h-5`) and could not explain it; this is
+  the same shape at 13× the rounds, a different impl, a different transport. **If applying a commit
+  costs work proportional to folder size, the store grows superlinearly AND each round slows — one
+  cause, two symptoms.** Their *"mostly version history"* attribution does not survive our numbers.
+- ⛔ **`count` cannot see the version chain, and our own packet claimed it could.** `count / -type
+  system/revision/entry` returns **0** with thousands in the store: content-addressed, no `locations`
+  path; the revision prefix holds `config` and `head` only. Every version figure above came from
+  `sqlite3` against our own store file — **our artifact, not a product surface.** So **two** of the
+  soak's five numbers have no surface (version chain *and* goroutines), not one; `-28-g` §3 said four
+  of five were readable and that correction is owed to arch (it understated the gap, in our favour).
+- ⛔⭐ **The instrument lesson, and it is a gate lesson not a number lesson.** The header's "~60 kB
+  per round per peer" was taken over 8 rounds of a shape whose per-round cost **grows with folder
+  size** — real figure ~6 MB/round/peer by round 200, a 100× understatement. That estimate had
+  **disarmed the disk floor**: it ran every `BLOCK` rounds, so at `BLOCK=500` it checked at 500 and
+  not again until 1000, and the run consumes more than the whole volume in between — it would have
+  read *12 GB free, floor 4 GB, carry on* and filled the disk, same class of harm as the `:Z` mount.
+  Now every round, unconditionally, **before** the round's writes. **A floor sampled on the block
+  cadence is a floor whose own test subject outruns it**, and `df` is one stat call that never had a
+  reason to be coupled to sampling.
+- ⚠ **Measure a growth rate over a span where the rate is allowed to change.** Both errors above —
+  the 100× estimate and browser-rust's attribution — come from extrapolating a superlinear shape
+  from its flattest segment.
