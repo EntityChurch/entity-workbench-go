@@ -285,7 +285,11 @@ func TestAppPeerSnapshotDiff(t *testing.T) {
 		t.Fatal("snapshots equal after adding a binding")
 	}
 
-	diff, err := ap.Diff(base, target)
+	// ⚠ `prefix` is passed and this arm cannot check that it is honoured:
+	// with no caller capability go's handler takes the peer's-own-act road
+	// and admits both snapshots without consulting it. The cross-peer case
+	// is the one the prefix is for, and it is not covered here.
+	diff, err := ap.Diff("snap/", base, target)
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
 	}

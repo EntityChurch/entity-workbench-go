@@ -245,7 +245,18 @@ func TestTrieRoot_RebuildsTheirPublishedRoot(t *testing.T) {
 		t.Fatalf("decode PublishedRootData: %v", err)
 	}
 
-	bindings := tree.CollectAllBindings(cs, prd.RootHash, "")
+	// ⚠ The walk's error is a THIRD outcome, distinct from both the
+	// zero-binding check below and the leaf-count check after it: the trie
+	// could not be read at all. It used to be unreported — the comment
+	// below about "a walk that silently stopped early" was written when
+	// this call had no error to return — so an incomplete walk arrived
+	// here as a short binding set and was diagnosed as a disagreement
+	// about content.
+	bindings, err := tree.CollectAllBindings(cs, prd.RootHash, "")
+	if err != nil {
+		t.Fatalf("collect bindings from their root %s: %v — the walk did not complete, "+
+			"which is not a claim about what they published", prd.RootHash, err)
+	}
 	if len(bindings) == 0 {
 		t.Fatalf("anti-vacuity: our reader collected zero bindings from their root %s", prd.RootHash)
 	}

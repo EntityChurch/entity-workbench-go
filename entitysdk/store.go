@@ -378,7 +378,7 @@ func (s *Store) GetByHash(h hash.Hash) (entity.Entity, bool) {
 
 // ContentStore returns the underlying ContentStore. Workbench code
 // that needs to write blob + chunk entities (CONTENT v3.6 substrate)
-// uses this to call content.IngestBlob directly. Prefer Put / dispatched
+// uses this to call content.StoreBlob directly. Prefer Put / dispatched
 // ops for tree-bound writes; direct ContentStore access is the
 // substrate-trusted-code path per L10.
 func (s *Store) ContentStore() store.ContentStore { return s.content }

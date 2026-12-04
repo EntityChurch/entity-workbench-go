@@ -21,14 +21,18 @@ import (
 // be invisible (`tree_path.go` documents that as AP4's shape, and it has
 // cost this repo five bugs).
 
-func peerStore(t *testing.T) *workbench.Store {
+// peerStore answers the PEER, not the store, and the rename would have
+// been cosmetic: `WriteFilesFile` needs the peer, because a file's bytes
+// go through the dispatched ingest while its record stays L0. Tests that
+// only want the L0 handle take `.Store()` from it at the call site.
+func peerStore(t *testing.T) *entitysdk.AppPeer {
 	t.Helper()
 	ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{})
 	if err != nil {
 		t.Fatalf("CreatePeer: %v", err)
 	}
 	t.Cleanup(func() { _ = ap.Close() })
-	return ap.Store()
+	return ap
 }
 
 func aFolder(t *testing.T, st *workbench.Store, label string) filesplane.Folder {
@@ -50,11 +54,12 @@ func aFolder(t *testing.T, st *workbench.Store, label string) filesplane.Folder 
 // `media_type`) would manufacture the two-models-of-one-person's-files
 // problem on day one.
 func TestWriteFilesFileWritesTheConventionsRecord(t *testing.T) {
-	st := peerStore(t)
+	ap := peerStore(t)
+	st := ap.Store()
 	f := aFolder(t, st, "Notes")
 
 	body := []byte("the instrument said 0.\n")
-	w, err := workbench.WriteFilesFile(st, f.ID, "notes/a.md", body, workbench.FilesFileWriteOptions{})
+	w, err := workbench.WriteFilesFile(ap, f.ID, "notes/a.md", body, workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("WriteFilesFile: %v", err)
 	}
@@ -101,17 +106,18 @@ func TestWriteFilesFileWritesTheConventionsRecord(t *testing.T) {
 
 // TestUnchangedBytesAreNotAWrite is F-3, the plain case.
 func TestUnchangedBytesAreNotAWrite(t *testing.T) {
-	st := peerStore(t)
+	ap := peerStore(t)
+	st := ap.Store()
 	f := aFolder(t, st, "Notes")
 	body := []byte("same bytes\n")
 
-	first, err := workbench.WriteFilesFile(st, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
+	first, err := workbench.WriteFilesFile(ap, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("first write: %v", err)
 	}
 	before, _ := st.Get(first.Path)
 
-	again, err := workbench.WriteFilesFile(st, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
+	again, err := workbench.WriteFilesFile(ap, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("second write: %v", err)
 	}
@@ -126,7 +132,7 @@ func TestUnchangedBytesAreNotAWrite(t *testing.T) {
 
 	// Control: different bytes DO write. Without this arm the test above
 	// passes against a function that never writes anything.
-	changed, err := workbench.WriteFilesFile(st, f.ID, "a.txt", []byte("other bytes\n"),
+	changed, err := workbench.WriteFilesFile(ap, f.ID, "a.txt", []byte("other bytes\n"),
 		workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("changed write: %v", err)
@@ -154,17 +160,18 @@ func TestUnchangedBytesAreNotAWrite(t *testing.T) {
 // using our own default computes a different blob hash and would report
 // a write; the correct one re-chunks the way the bound blob says.
 func TestUnchangedBytesUseTheBoundBlobsOwnChunking(t *testing.T) {
-	st := peerStore(t)
+	ap := peerStore(t)
+	st := ap.Store()
 	f := aFolder(t, st, "Notes")
 	body := []byte("bytes chunked another way\n")
 
 	foreignSize := types.MinChunkSize // 64 KiB, and not our default
 	ranges := chunker.ChunkFixed(body, foreignSize)
-	foreignBlob, err := content.IngestBlob(body, ranges, types.ChunkingFixed, foreignSize, st.ContentStore())
+	foreignBlob, err := content.StoreBlob(body, ranges, types.ChunkingFixed, foreignSize, st.ContentStore())
 	if err != nil {
 		t.Fatalf("ingest the foreign-chunked blob: %v", err)
 	}
-	ourBlob, err := content.IngestBlob(body,
+	ourBlob, err := content.StoreBlob(body,
 		chunker.ChunkFastCDC(body, types.DefaultChunkSize),
 		types.ChunkingFastCDC, types.DefaultChunkSize, st.ContentStore())
 	if err != nil {
@@ -183,7 +190,7 @@ func TestUnchangedBytesUseTheBoundBlobsOwnChunking(t *testing.T) {
 		t.Fatalf("bind the foreign record: %v", err)
 	}
 
-	w, err := workbench.WriteFilesFile(st, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
+	w, err := workbench.WriteFilesFile(ap, f.ID, "a.txt", body, workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("WriteFilesFile: %v", err)
 	}
@@ -200,25 +207,26 @@ func TestUnchangedBytesUseTheBoundBlobsOwnChunking(t *testing.T) {
 // TestFileWriteRefusesWhatTheConventionRefuses collects the boundary
 // cases, each with the rule it belongs to.
 func TestFileWriteRefusesWhatTheConventionRefuses(t *testing.T) {
-	st := peerStore(t)
+	ap := peerStore(t)
+	st := ap.Store()
 	f := aFolder(t, st, "Notes")
 
 	// F-1: the reserved name at the top of a folder. A write admitted
 	// here would overwrite the folder's own record with a file, losing
 	// the label and propagating the loss on the next pull.
-	if _, err := workbench.WriteFilesFile(st, f.ID, filesplane.FolderRecordName, []byte("x"),
+	if _, err := workbench.WriteFilesFile(ap, f.ID, filesplane.FolderRecordName, []byte("x"),
 		workbench.FilesFileWriteOptions{}); err == nil {
 		t.Errorf("admitted a write at %s", filesplane.FolderRecordName)
 	}
 	// A folder that does not exist. Without this a typo creates a
 	// recordless folder, which F-1 permits and which is then
 	// indistinguishable from one whose record has not arrived yet.
-	if _, err := workbench.WriteFilesFile(st, "0123456789abcdef0123456789abcdef", "a.txt",
+	if _, err := workbench.WriteFilesFile(ap, "0123456789abcdef0123456789abcdef", "a.txt",
 		[]byte("x"), workbench.FilesFileWriteOptions{}); err == nil {
 		t.Error("admitted a write into a folder that does not exist")
 	}
 	// F-4's one refusal.
-	if _, err := workbench.WriteFilesFile(st, f.ID, string([]byte{0xff, 'x'}), []byte("x"),
+	if _, err := workbench.WriteFilesFile(ap, f.ID, string([]byte{0xff, 'x'}), []byte("x"),
 		workbench.FilesFileWriteOptions{}); err == nil {
 		t.Error("admitted a name that is not valid UTF-8")
 	}
@@ -228,7 +236,7 @@ func TestFileWriteRefusesWhatTheConventionRefuses(t *testing.T) {
 	// a source file, and a fixture whose halves are byte-equal asserts
 	// nothing while looking right.
 	const decomposed, composed = "cafe\u0301.txt", "caf\u00e9.txt"
-	w, err := workbench.WriteFilesFile(st, f.ID, decomposed, []byte("x"),
+	w, err := workbench.WriteFilesFile(ap, f.ID, decomposed, []byte("x"),
 		workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("refused a decomposed name instead of normalizing it: %v", err)
@@ -246,9 +254,10 @@ func TestFileWriteRefusesWhatTheConventionRefuses(t *testing.T) {
 // apart. The cross-peer halves are in
 // `files_pull_twopeer_test.go`.
 func TestDeleteSaysWhetherItTravels(t *testing.T) {
-	st := peerStore(t)
+	ap := peerStore(t)
+	st := ap.Store()
 	f := aFolder(t, st, "Notes")
-	if _, err := workbench.WriteFilesFile(st, f.ID, "a.txt", []byte("x"),
+	if _, err := workbench.WriteFilesFile(ap, f.ID, "a.txt", []byte("x"),
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("write: %v", err)
 	}

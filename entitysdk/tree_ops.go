@@ -421,12 +421,57 @@ func (a *AppPeer) Snapshot(prefix string) (hash.Hash, error) {
 
 // Diff returns the structural difference between two snapshot roots.
 // SDK-OPERATIONS §3.7.
-func (a *AppPeer) Diff(base, target hash.Hash) (types.DiffData, error) {
-	reqEntity, err := types.DiffRequestData{Base: base, Target: target}.ToEntity()
+//
+// ⛔ **`prefix` names the anchor, and under the core's hash rule a
+// snapshot NOT supplied in the request is admitted only as the current
+// snapshot of a prefix the caller may `get` under.** The arm that
+// admitted an arbitrary older snapshot by hash is withdrawn: *no peer
+// can tell an old root of your prefix from a root of anyone else's.*
+//
+// ⚠ **Which means the local and cross-peer cases differ, and the local
+// one hides the rule.** With no caller capability this is the peer's
+// own act over what it holds, so go's handler skips admission entirely
+// and any two held snapshots diff fine (`core/tree/operations.go`,
+// the `!capScoped(hctx)` arm). Passing `prefix` is therefore a no-op
+// locally and the difference between an answer and a refusal
+// cross-peer — so it is not optional here, and a local test passing is
+// no evidence the call works.
+//
+// For a diff *between* two historical versions, this is the wrong
+// operation: REVISION `diff` takes a prefix and two version hashes and
+// keeps that arm ([RevisionClient.Diff]). That is the road every
+// production caller here already takes.
+func (a *AppPeer) Diff(prefix string, base, target hash.Hash) (types.DiffData, error) {
+	reqEntity, err := types.DiffRequestData{Prefix: prefix, Base: base, Target: target}.ToEntity()
 	if err != nil {
 		return types.DiffData{}, WrapError(400, "invalid_request", "build diff request", err)
 	}
-	resp, err := a.executor.ExecuteWithParams("system/tree", "diff", reqEntity)
+
+	// ⭐ **Carry the snapshots we name.** `admit` takes a snapshot either
+	// SUPPLIED in this request or as the prefix's CURRENT snapshot, so a
+	// historical `base` — which is the normal case, since you diff where
+	// you were against where you are — is admitted by supplying it and
+	// by nothing else. [AppPeer.Snapshot] persisted both entities, so
+	// this peer has them; naming them and leaving them behind is what
+	// produced `404 snapshot_not_found` for a snapshot sitting in our own
+	// store.
+	//
+	// This is the **third** place in this SDK where the same rule bit:
+	// the continuation's `dispatch_capability`, REVISION `find-ancestor`'s
+	// prefix, and here. The rule generalizes past any one of them —
+	// *a hash the caller names is authority to nothing* — so the shape to
+	// look for is **a request that names a hash and carries nothing**.
+	included := make(map[hash.Hash]entity.Entity, 2)
+	for _, h := range []hash.Hash{base, target} {
+		if h.IsZero() {
+			continue
+		}
+		if ent, ok := a.peer.Store().Get(h); ok {
+			included[h] = ent
+		}
+	}
+
+	resp, err := a.executor.ExecuteWithIncluded("system/tree", "diff", reqEntity, nil, included)
 	if err != nil {
 		return types.DiffData{}, err
 	}

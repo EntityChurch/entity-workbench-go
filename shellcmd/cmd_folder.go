@@ -210,7 +210,7 @@ func cmdFolderWrite(sh *Shell, args []string) (Result, error) {
 	id, name := args[0], args[1]
 	body := strings.Join(args[2:], " ")
 
-	w, err := workbench.WriteFilesFile(sh.Local.Peer.Store(), id, name, []byte(body), workbench.FilesFileWriteOptions{})
+	w, err := workbench.WriteFilesFile(sh.Local.Peer, id, name, []byte(body), workbench.FilesFileWriteOptions{})
 	if err != nil {
 		return Result{}, fmt.Errorf("folder write: %w", err)
 	}

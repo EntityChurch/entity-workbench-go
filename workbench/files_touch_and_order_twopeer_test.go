@@ -86,7 +86,7 @@ func testTouchIsNotAWrite(t *testing.T) {
 
 	body := []byte("bytes that never change\n")
 	t1 := uint64(1_700_000_000_000)
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, body,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, body,
 		workbench.FilesFileWriteOptions{ModifiedAtMillis: &t1}); err != nil {
 		t.Fatalf("first write: %v", err)
 	}
@@ -104,7 +104,7 @@ func testTouchIsNotAWrite(t *testing.T) {
 	// `touch(1)` plus a re-index produces, and what any host that reads
 	// the disk's mtime back into the record would hand us.
 	t2 := t1 + 86_400_000
-	w, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, body,
+	w, err := workbench.WriteFilesFile(alice, folder.ID, rel, body,
 		workbench.FilesFileWriteOptions{ModifiedAtMillis: &t2})
 	if err != nil {
 		t.Fatalf("touch write: %v", err)
@@ -139,7 +139,7 @@ func testTouchIsNotAWrite(t *testing.T) {
 	// behaviour the narrowed F-3 changes, and the arm above is the
 	// behaviour it keeps.
 	mt := "text/markdown"
-	mw, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, body,
+	mw, err := workbench.WriteFilesFile(alice, folder.ID, rel, body,
 		workbench.FilesFileWriteOptions{MediaType: &mt})
 	if err != nil {
 		t.Fatalf("media-type correction: %v", err)
@@ -199,7 +199,7 @@ func testStampedMtimeTwoPeer(t *testing.T) {
 
 	body := []byte("one file, written once, never edited again\n")
 	t1 := uint64(1_700_000_000_000)
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, body,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, body,
 		workbench.FilesFileWriteOptions{ModifiedAtMillis: &t1}); err != nil {
 		t.Fatalf("alice write: %v", err)
 	}
@@ -328,7 +328,7 @@ func testTouchAgainstEdit(t *testing.T) {
 
 	base := []byte("the version both devices started from\n")
 	t1 := uint64(1_700_000_000_000)
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, base,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, base,
 		workbench.FilesFileWriteOptions{ModifiedAtMillis: &t1}); err != nil {
 		t.Fatalf("alice write base: %v", err)
 	}
@@ -351,7 +351,7 @@ func testTouchAgainstEdit(t *testing.T) {
 	// Alice does the real work: she edits the file.
 	edited := []byte("alice's edit — the version the person wants to keep\n")
 	t2 := t1 + 60_000
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, edited,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, edited,
 		workbench.FilesFileWriteOptions{ModifiedAtMillis: &t2}); err != nil {
 		t.Fatalf("alice edit: %v", err)
 	}
@@ -548,7 +548,7 @@ func testLosingOrderChurns(t *testing.T) {
 			setFolderRule(t, alice, folder.ID, keepBothRule())
 
 			ownerV1 := []byte(fmt.Sprintf("owner v1, churn fixture %d\n", seed))
-			if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, ownerV1,
+			if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, ownerV1,
 				workbench.FilesFileWriteOptions{}); err != nil {
 				t.Fatalf("alice v1: %v", err)
 			}
@@ -564,7 +564,7 @@ func testLosingOrderChurns(t *testing.T) {
 			}
 
 			readerEdit := []byte(fmt.Sprintf("the reader's own edit, churn fixture %d\n", seed))
-			if _, err := workbench.WriteFilesFile(bob.Store(), folder.ID, rel, readerEdit,
+			if _, err := workbench.WriteFilesFile(bob, folder.ID, rel, readerEdit,
 				workbench.FilesFileWriteOptions{}); err != nil {
 				t.Fatalf("bob edit: %v", err)
 			}
@@ -576,7 +576,7 @@ func testLosingOrderChurns(t *testing.T) {
 
 			for round := 1; round <= 3; round++ {
 				body := []byte(fmt.Sprintf("owner v%d, churn fixture %d\n", round+1, seed))
-				if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, body,
+				if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, body,
 					workbench.FilesFileWriteOptions{}); err != nil {
 					t.Fatalf("alice round %d: %v", round, err)
 				}
@@ -661,7 +661,7 @@ func oneWayRound(t *testing.T, seed int) (out pathOutcome) {
 	setFolderRule(t, alice, folder.ID, keepBothRule())
 
 	ownerV1 := []byte(fmt.Sprintf("the owner's first version, fixture %d\n", seed))
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, ownerV1,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, ownerV1,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("alice v1: %v", err)
 	}
@@ -680,11 +680,11 @@ func oneWayRound(t *testing.T, seed int) (out pathOutcome) {
 	// fixture and nothing else does.
 	readerEdit := []byte(fmt.Sprintf("the reader's own edit %d, which the owner never sees\n", seed))
 	ownerV2 := []byte(fmt.Sprintf("the owner's second version %d\n", seed*7))
-	if _, err := workbench.WriteFilesFile(bob.Store(), folder.ID, rel, readerEdit,
+	if _, err := workbench.WriteFilesFile(bob, folder.ID, rel, readerEdit,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("bob edit: %v", err)
 	}
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, ownerV2,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, ownerV2,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("alice v2: %v", err)
 	}

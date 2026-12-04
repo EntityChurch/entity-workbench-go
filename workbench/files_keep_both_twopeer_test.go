@@ -198,7 +198,7 @@ func testKeepBothMutual(t *testing.T) {
 	setFolderRule(t, alice, folder.ID, keepBothRule())
 
 	base := []byte("the line before either of them touched it\n")
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, base,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, base,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("alice write base: %v", err)
 	}
@@ -242,11 +242,11 @@ func testKeepBothMutual(t *testing.T) {
 	// --- Out of touch: each device changes the one file --------------
 	aliceBody := []byte("alice's line, written while out of touch\n")
 	bobBody := []byte("bob's line, written while out of touch\n")
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, aliceBody,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, aliceBody,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("alice edit: %v", err)
 	}
-	if _, err := workbench.WriteFilesFile(bob.Store(), folder.ID, rel, bobBody,
+	if _, err := workbench.WriteFilesFile(bob, folder.ID, rel, bobBody,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("bob edit: %v", err)
 	}
@@ -434,7 +434,7 @@ func testKeepBothOneWay(t *testing.T) {
 	setFolderRule(t, alice, folder.ID, keepBothRule())
 
 	ownerV1 := []byte("the owner's first version\n")
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, ownerV1,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, ownerV1,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("alice write v1: %v", err)
 	}
@@ -452,13 +452,13 @@ func testKeepBothOneWay(t *testing.T) {
 	// The reader edits its copy. This is the act arch's paragraph says
 	// has already diverged the reader from the owner under every strategy.
 	readerEdit := []byte("the reader's own edit, which the owner never sees\n")
-	if _, err := workbench.WriteFilesFile(bob.Store(), folder.ID, rel, readerEdit,
+	if _, err := workbench.WriteFilesFile(bob, folder.ID, rel, readerEdit,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("bob edit: %v", err)
 	}
 	// And the owner carries on, which is what a one-way share is for.
 	ownerV2 := []byte("the owner's second version\n")
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, ownerV2,
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, ownerV2,
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("alice write v2: %v", err)
 	}
@@ -478,7 +478,7 @@ func testKeepBothOneWay(t *testing.T) {
 	for round := 1; round <= 3; round++ {
 		if round > 1 {
 			body := []byte(fmt.Sprintf("the owner's version %d\n", round+1))
-			if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, rel, body,
+			if _, err := workbench.WriteFilesFile(alice, folder.ID, rel, body,
 				workbench.FilesFileWriteOptions{}); err != nil {
 				t.Fatalf("alice write round %d: %v", round, err)
 			}
@@ -550,7 +550,7 @@ func contentHashOf(t *testing.T, ap *entitysdk.AppPeer, body []byte) string {
 	if err != nil {
 		t.Fatalf("scratch folder: %v", err)
 	}
-	w, err := workbench.WriteFilesFile(ap.Store(), scratch.ID, "probe.bin", body,
+	w, err := workbench.WriteFilesFile(ap, scratch.ID, "probe.bin", body,
 		workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("scratch write: %v", err)

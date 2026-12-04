@@ -48,7 +48,7 @@ func TestFilesFolderPull_TwoPeer_RecordAndFileArriveAtTheNewAddress(t *testing.T
 		t.Fatalf("alice CreateFilesFolder: %v", err)
 	}
 	body := []byte("# Field notes\n\nwhat the instrument actually said.\n")
-	write, err := workbench.WriteFilesFile(alice.Store(), folder.ID, "notes/a.md", body,
+	write, err := workbench.WriteFilesFile(alice, folder.ID, "notes/a.md", body,
 		workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("alice WriteFilesFile: %v", err)
@@ -212,12 +212,12 @@ func TestFilesFolderPull_TwoPeer_DeleteTravels(t *testing.T) {
 		t.Fatalf("bob enable versions: %v", err)
 	}
 
-	keep, err := workbench.WriteFilesFile(alice.Store(), folder.ID, "keep.txt", []byte("kept\n"),
+	keep, err := workbench.WriteFilesFile(alice, folder.ID, "keep.txt", []byte("kept\n"),
 		workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("alice write keep.txt: %v", err)
 	}
-	doomed, err := workbench.WriteFilesFile(alice.Store(), folder.ID, "doomed.txt", []byte("not for long\n"),
+	doomed, err := workbench.WriteFilesFile(alice, folder.ID, "doomed.txt", []byte("not for long\n"),
 		workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("alice write doomed.txt: %v", err)
@@ -307,12 +307,12 @@ func TestFilesFolderPull_TwoPeer_DeleteTravelsOnTheCommitRoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("alice CreateFilesFolder: %v", err)
 	}
-	keep, err := workbench.WriteFilesFile(alice.Store(), folder.ID, "keep.txt", []byte("kept\n"),
+	keep, err := workbench.WriteFilesFile(alice, folder.ID, "keep.txt", []byte("kept\n"),
 		workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("alice write keep.txt: %v", err)
 	}
-	doomed, err := workbench.WriteFilesFile(alice.Store(), folder.ID, "doomed.txt", []byte("not for long\n"),
+	doomed, err := workbench.WriteFilesFile(alice, folder.ID, "doomed.txt", []byte("not for long\n"),
 		workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("alice write doomed.txt: %v", err)
@@ -418,7 +418,7 @@ func TestFilesFolderPull_TwoPeer_RulesThatDisagreeTakeTheFallback(t *testing.T) 
 		}); err != nil {
 		t.Fatalf("alice write a rule: %v", err)
 	}
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, "a.txt", []byte("x\n"),
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, "a.txt", []byte("x\n"),
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("alice write: %v", err)
 	}
@@ -520,7 +520,7 @@ func TestFilesFolderPull_TwoPeer_RuleOutranksConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("alice CreateFilesFolder: %v", err)
 		}
-		w, err := workbench.WriteFilesFile(alice.Store(), folder.ID, mdName,
+		w, err := workbench.WriteFilesFile(alice, folder.ID, mdName,
 			[]byte("# heading\n\nbody\n"), workbench.FilesFileWriteOptions{})
 		if err != nil {
 			t.Fatalf("alice write %s: %v", mdName, err)
@@ -698,7 +698,7 @@ func TestFilesFolderPull_TwoPeer_RuleOutranksConfig(t *testing.T) {
 			types.RevisionMergeConfigData{Pattern: "*.md", Strategy: "manual"}, nil); err != nil {
 			t.Fatalf("bob set the *.md manual config: %v", err)
 		}
-		w, err := workbench.WriteFilesFile(alice.Store(), folder.ID, mdName,
+		w, err := workbench.WriteFilesFile(alice, folder.ID, mdName,
 			[]byte("# heading\n\nonly alice edits this\n"), workbench.FilesFileWriteOptions{})
 		if err != nil {
 			t.Fatalf("alice write: %v", err)
@@ -865,7 +865,7 @@ func editApartRound(t *testing.T, fillers int) [2]int {
 	// A base both sides share. Several bound paths on purpose: if a
 	// follower mints one version per bound path, the count has to be
 	// able to show it.
-	shared, err := workbench.WriteFilesFile(alice.Store(), folder.ID, "shared.txt",
+	shared, err := workbench.WriteFilesFile(alice, folder.ID, "shared.txt",
 		[]byte("the line they both care about\n"), workbench.FilesFileWriteOptions{})
 	if err != nil {
 		t.Fatalf("alice write shared.txt: %v", err)
@@ -874,7 +874,7 @@ func editApartRound(t *testing.T, fillers int) [2]int {
 	for i := 0; i < fillers; i++ {
 		name := fmt.Sprintf("filler-%02d.txt", i)
 		fillerNames = append(fillerNames, name)
-		if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, name,
+		if _, err := workbench.WriteFilesFile(alice, folder.ID, name,
 			[]byte("filler for "+name+"\n"), workbench.FilesFileWriteOptions{}); err != nil {
 			t.Fatalf("alice write %s: %v", name, err)
 		}
@@ -888,7 +888,7 @@ func editApartRound(t *testing.T, fillers int) [2]int {
 	}
 
 	// --- Apart: alice edits, bob deletes ---------------------------
-	if _, err := workbench.WriteFilesFile(alice.Store(), folder.ID, "shared.txt",
+	if _, err := workbench.WriteFilesFile(alice, folder.ID, "shared.txt",
 		[]byte("the line they both care about, as alice now has it\n"),
 		workbench.FilesFileWriteOptions{}); err != nil {
 		t.Fatalf("alice edit shared.txt: %v", err)

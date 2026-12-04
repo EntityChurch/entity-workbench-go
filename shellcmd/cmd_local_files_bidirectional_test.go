@@ -392,13 +392,13 @@ func TestE2E_Bidirectional_ConcurrentDisjoint(t *testing.T) {
 		}
 		// Diagnostic: can a manual Pull recover?
 		t.Logf("--- attempting manual Pull recovery ---")
-		if _, err := a.ap.Revision().Pull(ctx, targetPrefix, b.id); err != nil {
+		if _, err := a.ap.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: targetPrefix, Remote: b.id}); err != nil {
 			t.Logf("alice manual Pull from bob: %v", err)
 		} else {
 			t.Logf("alice manual Pull from bob: OK; alice now has b-file=%v",
 				a.ap.Store().Has(wantB))
 		}
-		if _, err := b.ap.Revision().Pull(ctx, targetPrefix, a.id); err != nil {
+		if _, err := b.ap.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: targetPrefix, Remote: a.id}); err != nil {
 			t.Logf("bob manual Pull from alice: %v", err)
 		} else {
 			t.Logf("bob manual Pull from alice: OK; bob now has a-file=%v",

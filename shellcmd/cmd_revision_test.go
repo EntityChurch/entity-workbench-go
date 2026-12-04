@@ -136,13 +136,23 @@ func TestShell_RevisionCommands(t *testing.T) {
 		t.Errorf("tag create message: %s", res.Message)
 	}
 
-	// revision find-ancestor <first> <second> — first should be the LCA in a linear chain.
-	res, err = reg.Dispatch(sh, "revision", []string{"find-ancestor", firstHex, secondHex})
+	// revision find-ancestor <prefix> <first> <second> — first should be the
+	// LCA in a linear chain. The PREFIX is required by the operation, not by
+	// this verb: a version is admitted only as history of a prefix the caller
+	// may read, so the two hashes alone are refused `400 invalid_params`.
+	res, err = reg.Dispatch(sh, "revision", []string{"find-ancestor", "workspace/", firstHex, secondHex})
 	if err != nil {
 		t.Fatalf("revision find-ancestor: %v", err)
 	}
 	if !strings.Contains(res.Message, "ancestor") {
 		t.Errorf("find-ancestor message: %s", res.Message)
+	}
+
+	// The prefix is load-bearing and its absence must be REFUSED, not
+	// defaulted. Without this arm the verb could quietly grow a default and
+	// go back to asking the kernel a question it cannot authorize.
+	if _, err = reg.Dispatch(sh, "revision", []string{"find-ancestor", firstHex, secondHex}); err == nil {
+		t.Error("find-ancestor with no prefix: want a usage error, got success")
 	}
 
 	// revision config put auto1 workspace/ -auto -exclude scratch/*

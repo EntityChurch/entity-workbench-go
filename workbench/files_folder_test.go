@@ -40,7 +40,7 @@ func writeDocInto(t *testing.T, pc *PeerContext, path, title, body string) {
 	t.Helper()
 	raw := []byte(body)
 	ranges := chunker.ChunkFastCDC(raw, types.DefaultChunkSize)
-	blobHash, err := content.IngestBlob(raw, ranges, types.ChunkingFastCDC,
+	blobHash, err := content.StoreBlob(raw, ranges, types.ChunkingFastCDC,
 		types.DefaultChunkSize, pc.Store().ContentStore())
 	if err != nil {
 		t.Fatalf("ingest %s: %v", path, err)

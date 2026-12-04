@@ -72,7 +72,7 @@ func TestPOC_IncrementalSyncRecipes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("alice commit X: %v", err)
 	}
-	if _, err := bob.Revision().Pull(ctx, prefix, aliceID); err != nil {
+	if _, err := bob.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: prefix, Remote: aliceID}); err != nil {
 		t.Fatalf("bob initial pull: %v", err)
 	}
 

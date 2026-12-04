@@ -153,10 +153,26 @@ func (a *AppPeer) ContinuationAt(peerID string) *ContinuationClient {
 func (cc *ContinuationClient) PeerID() string { return cc.target }
 
 // Install creates a continuation entity (forward or join) bound at
-// the given install path. The continuation's dispatch_capability is
-// resolved either from the local content store (local target) or
-// from the caller-supplied included map (cross-peer or when caller
-// hasn't pre-staged the cap locally).
+// the given install path.
+//
+// ⛔ **The continuation's `dispatch_capability` is CARRIED in the
+// request, and this is the only way it is ever presented.** It used to
+// say *"resolved either from the local content store (local target) or
+// from the caller-supplied included map"*, and the first half of that
+// stopped being true: core §6.5 as restated by **-L L5** is that *a
+// capability that is not carried and is named only by hash is not
+// presented*, so `install` admits the cap only out of the request
+// envelope's `included` and answers `404 dispatch_capability_not_found`
+// otherwise — **before** the chain walk, deliberately, so that the
+// refusal says nothing about what the peer holds
+// (`ext/continuation/install.go` `resolveCap`).
+//
+// It is not the caller's job to know that. [Install] now stages the cap
+// itself out of the local store, which is what makes the local case
+// work again without every caller learning the rule; a caller that
+// already holds the entities — the cross-peer case, where the remote
+// cannot see this peer's store — passes them to
+// [ContinuationClient.InstallWithIncluded] and those win.
 //
 // Per EXTENSION-CONTINUATION.md §3.2, the install handler performs
 // R1 creator-authorization on the embedded dispatch_capability — the
@@ -166,6 +182,46 @@ func (cc *ContinuationClient) PeerID() string { return cc.target }
 // (echoes the input path on success).
 func (cc *ContinuationClient) Install(ctx context.Context, installPath string, contEntity entity.Entity) (string, error) {
 	return cc.InstallWithIncluded(ctx, installPath, contEntity, nil)
+}
+
+// stageDispatchCapability adds the continuation's dispatch_capability —
+// and the signature over it, when the store has one — to included,
+// unless the caller already supplied an entry for that hash.
+//
+// ⚠ **Resolving from the local store is a convenience of this SDK and
+// not a fallback the protocol has.** Nothing is inferred when the entity
+// is absent: the request goes out without it and the handler refuses,
+// which is the same answer the caller would have got for naming a hash
+// nobody holds. Staging silently is right for the LOCAL target, where
+// *this* peer's store is the one the handler would once have read; for a
+// remote target it is merely harmless, because a hash this peer holds is
+// one the remote may legitimately need carried to it.
+func (cc *ContinuationClient) stageDispatchCapability(
+	capHash hash.Hash, included map[hash.Hash]entity.Entity,
+) map[hash.Hash]entity.Entity {
+	if capHash.IsZero() {
+		return included
+	}
+	if _, already := included[capHash]; already {
+		return included
+	}
+	capEnt, ok := cc.ap.Store().GetByHash(capHash)
+	if !ok {
+		return included
+	}
+	if included == nil {
+		included = make(map[hash.Hash]entity.Entity, 2)
+	}
+	included[capHash] = capEnt
+
+	// ⚠ **Only the capability, not a signature over it.** The chain walk
+	// reads signatures from where it reads them; `resolveCap` admits the
+	// cap alone, and carrying one entity is what the measured refusal
+	// asked for. If a cross-peer install later refuses for a signature
+	// rather than for the cap, that is a second finding and wants its own
+	// arm — there is no index from a target hash to its signature here,
+	// and guessing one would be a scan dressed as a lookup.
+	return included
 }
 
 // InstallWithIncluded is Install with optional additional Included
@@ -188,6 +244,7 @@ func (cc *ContinuationClient) InstallWithIncluded(ctx context.Context, installPa
 		if err := ValidateContinuation(cont); err != nil {
 			return "", err
 		}
+		included = cc.stageDispatchCapability(cont.DispatchCapability, included)
 	case types.TypeContinuationJoin:
 		cont, err := types.ContinuationJoinDataFromEntity(contEntity)
 		if err != nil {
@@ -197,6 +254,7 @@ func (cc *ContinuationClient) InstallWithIncluded(ctx context.Context, installPa
 		if err := ValidateContinuationJoin(cont); err != nil {
 			return "", err
 		}
+		included = cc.stageDispatchCapability(cont.DispatchCapability, included)
 	default:
 		return "", NewError(400, "invalid_params",
 			"install expects system/continuation or system/continuation/join entity, got "+contEntity.Type)

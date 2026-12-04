@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 
 	"go.entitychurch.org/entity-core-go/core/ecf"
@@ -10,6 +11,7 @@ import (
 	"go.entitychurch.org/entity-core-go/ext/content"
 	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 
+	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench/filesplane"
 )
 
@@ -92,7 +94,21 @@ type FilesFileWriteOptions struct {
 // permits and which would then be indistinguishable from a folder whose
 // record has not yet arrived by pull. Either half establishes existence:
 // a record at `.folder`, or anything already under the prefix.
-func WriteFilesFile(st *Store, folderID, rel string, body []byte, opts FilesFileWriteOptions) (FilesFileWrite, error) {
+// ⛔ **It takes the PEER and not the store, because a file is written at
+// two levels and only one of them is L0.** The record is an L0 tree
+// binding like everything else in this plane; the bytes go through the
+// **dispatched** `system/content:ingest`, because CONTENT §6.4.1's one
+// MUST has two parts — write the content store AND bind the canonical
+// path — and the kernel's exported L0 helper does only the first. A blob
+// ingested at L0 is held, is readable here, and is **`missing` to every
+// `system/content:get`, including this peer's own**. Which is to say a
+// folder written that way pulls its records to another device and
+// delivers none of its files. See [entitysdk.ContentClient.IngestBlob].
+func WriteFilesFile(ap *entitysdk.AppPeer, folderID, rel string, body []byte, opts FilesFileWriteOptions) (FilesFileWrite, error) {
+	if ap == nil {
+		return FilesFileWrite{}, fmt.Errorf("WriteFilesFile: nil peer")
+	}
+	st := ap.Store()
 	if st == nil {
 		return FilesFileWrite{}, fmt.Errorf("WriteFilesFile: nil store")
 	}
@@ -134,13 +150,14 @@ func WriteFilesFile(st *Store, folderID, rel string, body []byte, opts FilesFile
 			Status: FilesFileUnchanged,
 		}, nil
 	}
-	return writeFilesFileRecord(st, path, boundRel, body, opts, note)
+	return writeFilesFileRecord(ap, st, path, boundRel, body, opts, note)
 }
 
 // writeFilesFileRecord ingests the bytes and binds the record.
-func writeFilesFileRecord(st *Store, path, boundRel string, body []byte, opts FilesFileWriteOptions, note string) (FilesFileWrite, error) {
+func writeFilesFileRecord(ap *entitysdk.AppPeer, st *Store, path, boundRel string, body []byte, opts FilesFileWriteOptions, note string) (FilesFileWrite, error) {
 	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
-	blobHash, err := content.IngestBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, st.ContentStore())
+	blobHash, err := ap.Content().IngestBlob(
+		context.Background(), body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {
 		return FilesFileWrite{}, fmt.Errorf("ingest blob for %s: %w", path, err)
 	}

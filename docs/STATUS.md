@@ -1,8 +1,27 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-19 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-21 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §75 first — it is the newest.** ⛔ **Its item 3 is the one to read even if
+> **STARTING WORK? Read §77 first — it is the newest.** ⛔ **Its item 1 is the one to read even if
+> nothing else:** the grant for a REVISION operation is **not** a REVISION grant — every version,
+> snapshot and base it names is admitted in the `system/tree` `get` frame, so the obvious grant
+> passes the operation's own check and then fails the admission of everything it reads. Three
+> sites, one of them a shipped verb, and the second failure mode is a **200 that the refusal's own
+> message recommends**. Item 2 falsifies a claim we routed yesterday: folder pull under scoped
+> grants **works**, and the grant set is now in the tree. ⛔ **The largest red is not ours to fix
+> alone** — every by-hash read road is gated by a content-namespace binding this host
+> writes on one road only — **73 failures across three suites, one family**, and the publish
+> corridor's half is ours to build. **The sequenced backlog is `docs/status/HANDOFF-2026-11-21-a-…` §6.**
+> Then §76.
+>
+> **§76.** ⛔ **Its item 1 is the one to read even if
+> nothing else:** the kernel landed `-L` and four unrelated-looking breaks in this tree were all one
+> sentence — *a hash the caller names is authority to nothing*. The class compiles, passes locally,
+> and refuses only where authorization is checked; the grep is *a request that names a hash and
+> carries nothing*. Item 3 is a product defect of ours that a local test can never see. **The
+> sequenced backlog for everything open is `docs/status/HANDOFF-2026-11-20-a-…` §6.** Then §75.
+>
+> **§75.** ⛔ **Its item 3 is the one to read even if
 > nothing else:** a device that merely *touches* a file can take that file's name away from
 > another device's real edit, on both devices, reporting no conflict — because the only mount road
 > there is writes the receiving disk's mtime into a record that is supposed to carry the writer's
@@ -318,7 +337,151 @@ _Updated: 2026-11-19 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
 
-## §75 NEW (2026-11-19, third session) — a touch is not a write here, and one road over it takes a file's name away from the person's real edit
+## §77 NEW (2026-11-21) — a grant for an operation is not a grant of what it reads, and the kernel moved twice while we worked
+
+**What this session was.** Picking up `HANDOFF-2026-11-20-a` §6's sequenced backlog in order. Items
+**1a**, **1b**, **2**, **3** and **4** are done; **1** is unchanged and is now the largest red in the
+tree; **5** (`unshare`'s withdrawal, which browser-rust is waiting on) was not reached.
+
+⛔ **Item 1 to read even if nothing else: the grant for a REVISION operation is not a REVISION
+grant.** Every REVISION operation that names a version, snapshot or base admits it through
+`principalMayGet`, which is a **`system/tree` `get`**, and the per-leaf filter uses the same check
+to decide what is served. So a capability naming only `system/revision:<op>` — the obvious grant,
+the one the operation's own name asks for — passes the operation's own check and then fails the
+admission of everything it names.
+
+**Three sites, one sentence, none of them looking related**, which is yesterday's §76 lesson
+arriving one layer out:
+
+| site | what it answered |
+|---|---|
+| `installFollowChain` — the **shipped** `revision follow` / mirror chain | `404 base_not_found` on every advance, forwarded by the chain's merge as a 400 into a marker nobody watches |
+| `TestTreeFollowSinceWiring_RevisionFetchDiff` | the same |
+| `TestContinuationMergeMode_MultiFieldFlatAssembly` | `404 version_not_found: base version not found` |
+
+⚠ **And the second failure mode is a 200 that the refusal recommends.** `base_not_found`'s message
+says *"caller may retry with base unset (full closure)"*; with the base unset the same short grant
+answers **200 with the envelope emptied leaf by leaf**, so a follower merges nothing and every
+surface reports a healthy mirror. Both measured. Routed as `A-21a-1`/`-2` (arch) and
+`K-21b-1`/`-2` (core-go). Catalogued **AP129**.
+
+**Item 2 — the folder pull road's grant set exists, and yesterday's claim was wrong.**
+`ROUTING-2026-11-20-c` told arch we believed folder pull between two real peers under scoped grants
+did not work, and marked it as a claim. **It works.** `workbench.FolderPullSenderGrants` is the
+measured set — revision `fetch`/`fetch-entities`, tree `get`, content `get`, scoped per folder id —
+with one negative arm per entry and no wildcard anywhere in the harness. The caveat attached to
+three routed measurements is discharged. ⭐ **Unlike the mirror road, pull needs ONE-DIRECTIONAL
+authorization**: the follower makes every call, so only the leader writes a policy entry.
+
+**Item 3 — `system/content:get` needs two resource patterns**, and a set with one serves nothing:
+the bare namespace for the dispatch's target, `system/content/*` for `-L`'s per-hash check at
+`{namespace}/{hex(H)}`. Ours carried only the bare form on both roads.
+
+**Item 4 — two reds were fixed the hour their error message became readable.** `subscribe:
+status=500` and `delivery wraps unexpected type: system/protocol/error` were the whole output of
+two day-old failures; both had the kernel's `system/protocol/error` in hand and discarded it. One
+had carried into a handoff as *"probably a stale rig, unverified"*. Rendering the refusal answered
+it in one run. **Assert on the status; report the refusal.** Catalogued **AP130**.
+
+**Item 5 — the substrate moved twice while this session ran**, and neither move was in a packet
+addressed to us: core-go `6d917cd4` → `1448fac8` in about 25 minutes, of which three commits
+changed what our code must call. `Engine.Load` takes the peer id it re-decides verdicts under;
+`content.IngestBlob` is **`content.StoreBlob`** with `BindingPath` exported (which is our own
+`K-20b-1` answered the same day, option (c) with (b), **no alias** — so every call site had to be
+opened and decided, and the three in `workbench/` do not have the same answer); and a third added a
+load-arming rule. ⚠ **`make test-each` opened with eleven suites reporting `FAIL 0s`** — the
+documented tell of the podman collider — **and it was a compile error.** One `cat` of the first log
+is the discriminator.
+
+**Item 6 — a subscription record that will not re-arm now has a surface.**
+`AppPeer.UnarmedSubscriptions` + a `status` row, for core-go's check that a record written before
+SUBSCRIPTION §13.1 is declined at load: the mount reports healthy, the watcher runs, the record
+sits in the tree, nothing fires. It reads and does not repair — the verdict was decided under the
+subscriber's capability, which for a subscription another peer made at us we never held.
+
+**Item 7 — the hash class from §76 is a gate.**
+`TestEveryDispatchedOperationDeclaresItsHashCarriage` requires every `extDispatch` in the SDK to
+declare how the hashes its params name are authorized at the far side. It carries a floor and
+reports its own blind spots rather than implying coverage by silence.
+
+⛔ **What is NOT fixed, and is now the biggest number in the tree by a long way: EVERY BY-HASH READ
+ROAD.** `system/content:get` admits a hash only as bound at `{namespace}/{hex(H)}`, and in this
+host only content ingested through `system/content:ingest` has that binding. **73 failures across
+three suites are that one family** — `shellboot` 25, `shellcmd` 22, `publish` 26 — wearing five
+different messages. Three distinct roads:
+
+- the **mount road's bytes** (`A-20a-1`, filed with arch, unanswered);
+- ⭐ the **published-root / signature corridor**, which is new this session: a signature entity is
+  bound at V7 §3.5's `system/signature/{hex}`, so a live reader's second hop (`content:get` by
+  hash) is refused *even in-process*. Routed as `A-21a-3` / `K-21b-3`;
+- the **feed timeline**, same presentation.
+
+**Part of it is ours to build now** — core-go exported `BindingPath` today — and the place to start
+is the publish corridor, because public artifacts have no exposure question attached where a
+mounted file's namespace does. ⚠ **Count the cause, not the rows**: one broken byte leg produces a
+cascade of `precondition: the seed never arrived`. And ⚠ `publish` had not been run here for
+weeks, so **when its 26 started is not established** and no commit is being blamed. Nothing about the defect changed; a second suite exercises the same road. core-go's
+`BindingPath` export hands a host the tool to bind what it writes but does not say which namespace
+a mounted file's bytes belong under — and binding into the broad `system/content` widens exposure
+in the direction `-L` narrows it, which is why the obvious fix was tried and reverted yesterday.
+
+## §76 (2026-11-20) — the kernel landed -L, and every break in this tree answered to one sentence
+
+**What this session was.** A catch-up — read the inbound, review the counterparts, find out where
+files sync and merge actually stand — whose first measurement changed the subject. **core-go landed
+the `-L` first pass today and this tree was substantially red against it.**
+
+⚠ **`make build` was green throughout**, which is what a protocol change looks like from inside Go:
+a runtime refusal, never a compile error.
+
+⭐ **Item 1 to read even if nothing else: one sentence explained all of it, and none of the four
+sites looked related.** `-L` is *a hash the caller names is authority to nothing*, and it arrived
+at four separate doors — a continuation's `dispatch_capability`, REVISION `find-ancestor`'s missing
+prefix, the composed `pull`'s remote version, and TREE `diff`'s two snapshots. **Each was diagnosed
+and fixed as its own unrelated bug until the fourth.** The class is invisible without naming it,
+because it compiles, it passes locally wherever the kernel takes a *peer's-own-act* road, and the
+refusal is deliberately uninformative — *not carried* answers exactly as *not held*, so the error
+never names the cause. **The grep is: a request that names a hash and carries nothing.** The fix is
+the same every time — carry what you name, inside the SDK, so it is not every caller's rule to
+learn.
+
+**Item 2.** ⭐ **The composed `pull` did not become forbidden and then break — it broke because it
+was forbidden.** FILES F-11 has said since DRAFT 1 that a host MUST NOT write its own convergence
+walk, and it gave the reason: `pull` needs the store between its two fetches, and a dispatch caller
+does not have one. That read as tidiness while the composition worked; `-L` made it enforceable
+eleven days later, against a shipped verb. ⇒ **A prohibition whose stated reason is *you do not
+hold the thing this needs* is a prediction, and the only question is when it gets enforced.**
+
+**Item 3.** ⛔ **A shared folder pulled its records to the other device and delivered none of its
+files**, and the cause was ours: we ingested bytes with the kernel's exported **L0** helper, which
+performs half of CONTENT §6.4.1 and omits the §6.4.2 binding that `system/content:get` resolves
+through. **The failure mode is the thing to remember — an L0 ingest succeeds, the bytes read back
+locally, every local test passes, and the content is unservable to everyone including this peer's
+own `get`.** It surfaces only at a counterpart as `404 … not delivered`, which reads like a network
+fault, and most of the session went into the blob closure before the ingest.
+
+**Item 4, and it is a boundary rather than a bug.** The eleven `shellcmd` Stage3 reds are **one
+cause and not that one**: they fetch *mounted* bytes over `system/content:get`, which the kernel has
+deliberately closed for `local/files` content. ⚠ **The obvious fix was tried and reverted** — it did
+not work, *and* it would have bound a person's mounted files into the broad content namespace,
+widening exposure in the direction `-L` is narrowing it. **A fix that makes a red test green by
+loosening an authorization boundary is worse than the red test.** The road a cross-peer mount sync
+should fetch bytes on above the inline threshold is an open question, routed rather than guessed.
+
+**Measured:** `entitysdk` **22 → 3** failures (all 22 pre-existing and the kernel's); `workbench`
+**green**; `shellcmd` **11**, unchanged, item 4. `make build` five binaries, vet and gofmt clean.
+**Not run and therefore not claimed:** `make test-each`, `reachability`, `demo`, the GUI, and every
+network target.
+
+⛔ **And a watermark lied.** `-19-h` was in arch's outbox before our watermark advanced past it:
+the scan recorded *"four packets dated 11-19, `-a`–`-d`"* where nine exist, `-a`–`-i`, two naming
+us. It *did* go file by file — the rule — and stopped at the letter it expected. ⇒ **record the
+highest letter seen, not the count.**
+
+**The sequenced backlog — all ten items, in working order — is
+`docs/status/HANDOFF-2026-11-20-a-…` §6.** There is no roadmap file here and §6 is not one.
+
+## §75 (2026-11-19, third session) — a touch is not a write here, and one road over it takes a file's name away from the person's real edit
 
 **What this session was.** A review of six rulings we had asked for, which turned into five
 measurements, because the subject under all six is whether a timestamp is content — and that is

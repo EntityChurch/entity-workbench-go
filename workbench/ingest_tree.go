@@ -137,8 +137,23 @@ func IngestMarkdownTree(store *Store, srcDir, treePrefix string) (TreeIngestResu
 		// carries only the blob hash; chunks live in the content store.
 		// Cross-handler dedup is structural — identical bytes through any
 		// path produce identical chunks and blob hash.
+		//
+		// ⚠ **StoreBlob is L0 and writes NO §6.4.2 binding, so these
+		// bytes are not servable to a counterpart** — `system/content:get`
+		// answers a hash held-but-unbound exactly as not held. That is
+		// acceptable here and nowhere near obvious: this is a local import
+		// of a directory into this peer's own tree, and whether an
+		// imported file should also become fetchable is the open question
+		// routed to architecture (which road a cross-peer mount sync
+		// fetches bytes on, now that `content:get` excludes `local/files`
+		// content). **Do not "fix" it by dispatching ingest into the broad
+		// `system/content` namespace**: that was tried on 2026-11-20 and
+		// reverted — it widens a person's imported files into the shared
+		// content namespace, in the direction `-L` is narrowing.
+		// `entitysdk.ContentClient.IngestBlob` is the servable road when
+		// the answer arrives.
 		ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
-		blobHash, err := content.IngestBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, store.ContentStore())
+		blobHash, err := content.StoreBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, store.ContentStore())
 		if err != nil {
 			result.Errors = append(result.Errors,
 				fmt.Sprintf("%s: ingest blob: %s", path, err))

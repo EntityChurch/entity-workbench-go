@@ -31,7 +31,7 @@ func ingestSubstrate(t *testing.T, body string) (store.ContentStore, hash.Hash) 
 	t.Helper()
 	cs := store.NewMemoryContentStore()
 	ranges := chunker.ChunkFastCDC([]byte(body), types.DefaultChunkSize)
-	blobHash, err := content.IngestBlob([]byte(body), ranges, types.ChunkingFastCDC, types.DefaultChunkSize, cs)
+	blobHash, err := content.StoreBlob([]byte(body), ranges, types.ChunkingFastCDC, types.DefaultChunkSize, cs)
 	if err != nil {
 		t.Fatalf("IngestBlob: %v", err)
 	}

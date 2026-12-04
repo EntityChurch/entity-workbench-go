@@ -8,6 +8,28 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
 
 ---
 
+- **⛔ ELEVEN SUITES REPORTING `FAIL 0s` IS NOT ALWAYS THE PODMAN COLLIDER — READ ONE LOG BEFORE
+  YOU BLAME THE ENVIRONMENT.** 2026-11-21 opened with exactly the documented tell (every suite red
+  in 0–3 s) and **no second `:Z` mount existed**; `.test-logs/sdk.log` said
+  `not enough arguments in call to bo.subEngine.Load`. ⇒ **a sibling-kernel signature change
+  presents identically to the collider at the summary level and differently in the first log.**
+  The discriminator is one `cat`: the collider leaves a *missing* or permission-denied log, a
+  compile break leaves a log with Go errors in it. ⚠ And the same day showed the other half: **the
+  sibling moved TWICE while one session ran** (core-go `6d917cd4` → `1448fac8` in 25 minutes,
+  three commits of it breaking or renaming what we call), so a sweep that began green-compiling can
+  stop mid-run. **Record the sibling tip beside your own when you record a sweep** — *green at X*
+  is a fact about X **over** a named `entity-core-go`, and on a day like this one it is a fact with
+  a 25-minute shelf life.
+- **⭐ A FAILURE THAT PRINTS A STATUS AND NOT THE KERNEL'S SENTENCE COSTS A DAY, AND THE SENTENCE
+  WAS IN HAND.** Two of the three long-standing `entitysdk` reds reported `subscribe: status=500`
+  and `delivery wraps unexpected type: system/protocol/error` — both had the
+  `system/protocol/error` entity, carrying the code and the message that name the cause, and threw
+  it away. Rendering them (`entitysdk/refusal_text_test.go`, `refusalOf` / `refusalOfEntity`)
+  turned a day-old *"probably a stale rig, unverified"* into `500: subscribe: no caller capability
+  in the request context` on the first run, and `version_not_found: base version not found` on the
+  second — **both fixed the same hour.** ⇒ **assert on a status, render the refusal.** This is the
+  standing complaint in this file (*a convergence test that cannot say why the hop refused sends
+  every session back to reading kernel source*) with a helper to end it.
 - **⛔ BEFORE YOU WIDEN A SWEEP: MAKE IT FAIL FIRST, AND CHECK THAT ITS POSITIVE CANNOT BE PRODUCED
   BY A COMMENT.** `make reachability`'s noun arm asked *"is this `workbench/` noun reached from a
   second non-test file"* by grepping each file whole, so a `[WriteFilesFile]` in **another file's

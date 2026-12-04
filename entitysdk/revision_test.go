@@ -165,9 +165,16 @@ func TestRevisionClient_FindAncestor(t *testing.T) {
 		t.Fatalf("second Commit: %v", err)
 	}
 
-	ancestor, err := rc.FindAncestor(ctx, first.Version, second.Version)
+	ancestor, err := rc.FindAncestor(ctx, prefix, first.Version, second.Version)
 	if err != nil {
 		t.Fatalf("FindAncestor: %v", err)
+	}
+
+	// The prefix is required by the operation. Without this arm the call
+	// compiles and passes with an empty one, which is exactly how the
+	// no-prefix form survived until the kernel started refusing it.
+	if _, err := rc.FindAncestor(ctx, "", first.Version, second.Version); err == nil {
+		t.Error("FindAncestor with no prefix: want 400 invalid_params, got success")
 	}
 	// In a linear chain first..second, first is ancestor of second.
 	if ancestor != first.Version {

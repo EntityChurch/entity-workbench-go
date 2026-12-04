@@ -8,6 +8,25 @@ The CDN corridor and the live road: minting a signed root, the transport ladder,
 
 ---
 
+- **⛔ A SIGNATURE IS REACHABLE BY PATH AND NOT BY HASH, AND IT TOOK THE WHOLE `publish` SUITE DOWN
+  (26 of it, measured 2026-11-21).** A live reader's road to an entity is **two hops** —
+  `system/tree:get` for the hash, then `system/content:get` **by hash**
+  (`workbench/peer_source.go::PeerSource.Blob`). `-L` admits a hash only as bound at
+  `{namespace}/{hex(H)}`, and a signature entity is bound at V7 §3.5's `system/signature/{hex}`,
+  which is not a content namespace — **so the second hop is refused exactly as a hash not held,
+  including for this peer's own in-process reader.** The message to recognise:
+  `fetch: resolving the §5.2 signature pointer at … : this peer does not hold ecf-sha256:… — a
+  published-root whose signature cannot be reached is unverifiable, not unsigned`. ⇒ **The sentence
+  that generalises: every by-hash read road in this host is gated by a content-namespace binding,
+  and only content ingested through `system/content:ingest` has one.** The mount road is the other
+  instance (`A-20a-1`). ⭐ **Start any fix with the publish corridor rather than the mount road** —
+  a signature and a published root are *public by definition*, so binding them under
+  `system/content` raises no exposure question, where a mounted file's does (the broad-namespace
+  ingest was tried on the mount road and reverted). Routed `A-21a-3` (arch) / `K-21b-3` (core-go).
+  ⚠ **Not attributed to a commit**: `publish` had not run here for weeks — last recorded green at
+  106 s in an all-green sweep — so the window is wide, and `consume-live` / `crossimpl-go` are
+  very likely red too and were not run.
+
 - **A CONTENT HASH IS AN IDENTITY, SO CACHING ONE IS NOT A FRESHNESS CLAIM** (AP48). `fetch`
   re-fetched everything on every navigation, justified by a sentence that is true of the
   *manifest* — the mutable pointer — and false of the whole content-addressed tree underneath it.

@@ -54,7 +54,7 @@ func TestContinuationMergeMode_MultiFieldFlatAssembly(t *testing.T) {
 	if _, err := alice.Revision().Commit(ctx, prefix, "X"); err != nil {
 		t.Fatalf("alice commit X: %v", err)
 	}
-	if _, err := bob.Revision().Pull(ctx, prefix, aliceID); err != nil {
+	if _, err := bob.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: prefix, Remote: aliceID}); err != nil {
 		t.Fatalf("bob initial pull: %v", err)
 	}
 
@@ -72,11 +72,30 @@ func TestContinuationMergeMode_MultiFieldFlatAssembly(t *testing.T) {
 	// not the dispatch target (alice). MintCrossPeerChainCapability also
 	// rewrites bare `*` to this form, but the canonical shape is named
 	// here so the test documents what's required.
-	crossPeerGrants := []types.GrantEntry{{
-		Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
-		Operations: types.CapabilityScope{Include: []string{"diff"}},
-		Resources:  types.CapabilityScope{Include: []string{fmt.Sprintf("/%s/*", aliceID)}},
-	}}
+	//
+	// ⛔ **And `system/tree:get`, or `diff` answers `404 version_not_found:
+	// base version not found`.** REVISION admits a version only as history
+	// of a prefix whose bindings the caller may `get`, and that read is in
+	// the **TREE** frame (`ext/revision/admit.go` `principalMayGet`), so a
+	// cap naming only `system/revision:diff` passes the operation's own
+	// check and fails the admission. This test was red for a day reporting
+	// `delivery wraps unexpected type: system/protocol/error` with the
+	// code thrown away — it is the third instance of one sentence found in
+	// a single session, after `fetch-diff` (the follow chain) and the
+	// folder pull road, and the production grant sets are
+	// `shellcmd.followChainGrants` and `workbench.FolderPullSenderGrants`.
+	crossPeerGrants := []types.GrantEntry{
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
+			Operations: types.CapabilityScope{Include: []string{"diff"}},
+			Resources:  types.CapabilityScope{Include: []string{fmt.Sprintf("/%s/*", aliceID)}},
+		},
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+			Resources:  types.CapabilityScope{Include: []string{fmt.Sprintf("/%s/*", aliceID)}},
+		},
+	}
 	crossPeerCapEnt, err := bob.MintCrossPeerChainCapability(aliceID, crossPeerGrants, nil)
 	if err != nil {
 		t.Fatalf("mint cap: %v", err)
@@ -160,7 +179,14 @@ func TestContinuationMergeMode_MultiFieldFlatAssembly(t *testing.T) {
 					continue
 				}
 				if resultEnt.Type != types.TypeTreeDiff {
-					t.Logf("delivery wraps unexpected type: %s", resultEnt.Type)
+					// The payload is usually a `system/protocol/error`
+					// carrying the code and sentence for the refusal that
+					// ended the chain. Logging only its TYPE threw that
+					// away twenty times a run and sent two sessions into
+					// kernel source for a diagnosis the delivery was
+					// already carrying.
+					t.Logf("delivery wraps unexpected type: %s — %s",
+						resultEnt.Type, refusalOfEntity(resultEnt))
 					continue
 				}
 				diffData = resultEnt.Data

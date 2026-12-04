@@ -96,7 +96,7 @@ func TestTreeIncrementalSync_ExistingOpsCompose(t *testing.T) {
 	t.Logf("commit X (initial): version=%s", commitX.Version)
 
 	// Bob does a full initial sync via Pull.
-	if _, err := bob.Revision().Pull(ctx, prefix, aliceID); err != nil {
+	if _, err := bob.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: prefix, Remote: aliceID}); err != nil {
 		t.Fatalf("bob initial pull: %v", err)
 	}
 

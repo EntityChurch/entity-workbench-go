@@ -34,9 +34,49 @@ import (
 // entities alongside the dispatch-index binding. Subscription.Close
 // tears all three down via HandlerHandle.Close.
 
+// deliveryTokenTTL is how long a minted delivery token authorizes
+// deliveries for, and therefore **how long any subscription this SDK
+// creates keeps working.**
+//
+// ⛔ **Nothing renews it.** When it passes, the publisher's deliveries
+// stop being authorized and `EXTENSION-SUBSCRIPTION` §5.4 deletes the
+// subscription — so every [AppPeer.Watch], [AppPeer.SubscribeAt] and
+// folder sync built on them stops after this long. The subscriber is
+// not told: a delivery that is no longer authorized is refused at the
+// publisher and the only thing that reaches this side is the absence of
+// events. **`SDK-OPERATIONS` §6.1 forbids a watch dropping silently**,
+// so the silence is the defect and not the duration.
+//
+// ⚠ **Renewal is not buildable here yet, and the reason is an address.**
+// §5.3 keys a renewal on (subscriber, pattern, deliver_uri), and this
+// SDK's deliver_uri is a per-subscription inbox — `system/inbox/sdk-sub-{random}`
+// — whose id is new at every restart, so the key can never match a
+// prior subscription's. Arch owns the spelling the inbox must have
+// (`A-19e-7`) and routed that reasoning in
+// `ROUTING-2026-11-19-h-entity-workbench-go-every-sdk-subscription-dies-at-24-hours-and-the-spec-never-said-how-long-one-lives`
+// with *"do not build renewal on the per-subscription inbox."*
+//
+// ⇒ **What this SDK does until then is make the stop observable**:
+// [Subscription.DeliveryExpiresAt] and [RawSubscription.DeliveryExpiresAt]
+// say when it happens, [Subscription.Done] fires when it does, and the
+// event log records it. That is the half of §6.1 that can be kept
+// without the spec sentence.
+//
+// ⚠ **A `var` and not a `const`, so that a test can compress it.** A
+// gate on behaviour that only happens after a day is a gate nobody
+// runs; `subscription_expiry_test.go` sets this to milliseconds, which
+// is the only way the stop is exercised at all. It is not a knob and
+// nothing outside tests assigns it — the value a caller is shown comes
+// from the token, not from reading this.
+var deliveryTokenTTL = 24 * time.Hour
+
 // Subscription is an active dispatched subscription. Events arrive on
 // the channel returned by Events(). Close to unsubscribe and tear
 // down the per-subscription inbox.
+//
+// ⚠ **It stops delivering at [Subscription.DeliveryExpiresAt]** — see
+// [deliveryTokenTTL]. Select on [Subscription.Done] beside
+// [Subscription.Events] if the consumer needs to know.
 type Subscription struct {
 	id         string
 	subID      string // engine-assigned subscription ID
@@ -47,6 +87,18 @@ type Subscription struct {
 	ap         *AppPeer
 	ch         *channelInboxHandler
 	handle     *HandlerHandle
+
+	// deliveryExpiresAt is when this subscription's delivery token stops
+	// authorizing deliveries. Carried rather than recomputed so that the
+	// value a caller is shown is the one that was signed.
+	deliveryExpiresAt time.Time
+
+	// expired is closed when deliveryExpiresAt passes, by expiryTimer.
+	// Closed by Close too, so a consumer selecting on it is woken either
+	// way and must not read "closed" as "expired" — ask
+	// Subscription.Expired, which compares the clock.
+	expired     chan struct{}
+	expiryTimer *time.Timer
 
 	mu     sync.Mutex
 	closed bool
@@ -65,12 +117,33 @@ func (s *Subscription) RemotePeer() string { return s.remotePeer }
 // Close dispatches unsubscribe at the (possibly remote) subscription
 // handler. The caller is responsible for tearing down the
 // continuation entities that consume the deliveries.
+//
+// ⚠ **It stops delivering at [RawSubscription.DeliveryExpiresAt]** — see
+// [deliveryTokenTTL]. There is no channel to signal on here: this form
+// delivers to a continuation, not to Go code, so a caller that needs to
+// act on the stop has to hold the time and check it. `workbench`'s
+// folder sync is that caller.
 type RawSubscription struct {
 	ap         *AppPeer
 	subID      string
 	pattern    string
 	deliverURI string
 	remotePeer string
+
+	// deliveryExpiresAt is when the delivery token stops authorizing
+	// deliveries. See Subscription.deliveryExpiresAt.
+	deliveryExpiresAt time.Time
+}
+
+// DeliveryExpiresAt is when this subscription's delivery token stops
+// authorizing deliveries — after which notifications are refused at the
+// publisher and nothing arrives. See [deliveryTokenTTL] for why nothing
+// renews it yet.
+func (rs *RawSubscription) DeliveryExpiresAt() time.Time {
+	if rs == nil {
+		return time.Time{}
+	}
+	return rs.deliveryExpiresAt
 }
 
 // ID returns the engine-assigned subscription ID.
@@ -178,7 +251,7 @@ func (a *AppPeer) SubscribeRawAt(peerID, pattern, deliverURI, deliverOp string, 
 		}
 		granteeHash = remoteHash
 	}
-	capEntity, sigEntity, err := a.mintRawDeliveryToken(deliverURI, deliverOp, granteeHash, nil)
+	capEntity, sigEntity, deliveryExpiresAt, err := a.mintRawDeliveryToken(deliverURI, deliverOp, granteeHash, nil)
 	if err != nil {
 		return nil, WrapError(500, "token_mint_failed", "mint delivery token", err)
 	}
@@ -234,12 +307,18 @@ func (a *AppPeer) SubscribeRawAt(peerID, pattern, deliverURI, deliverOp string, 
 		}
 	}
 
+	if a.eventLog != nil {
+		a.eventLog.Appendf("subscribe(raw) %s at %s → deliveries authorized until %s",
+			pattern, deliverURI, deliveryExpiresAt.Format(time.RFC3339))
+	}
+
 	return &RawSubscription{
-		ap:         a,
-		subID:      subID,
-		pattern:    pattern,
-		deliverURI: deliverURI,
-		remotePeer: peerID,
+		ap:                a,
+		subID:             subID,
+		pattern:           pattern,
+		deliverURI:        deliverURI,
+		remotePeer:        peerID,
+		deliveryExpiresAt: deliveryExpiresAt,
 	}, nil
 }
 
@@ -255,13 +334,15 @@ func (a *AppPeer) SubscribeRawAt(peerID, pattern, deliverURI, deliverOp string, 
 // mintSubscriberToken does. When it is nil the token is a ROOT this peer
 // signed, which is what makes the issuance record below necessary.
 func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string,
-	granteeHash hash.Hash, parentCapHash *hash.Hash) (entity.Entity, entity.Entity, error) {
+	granteeHash hash.Hash, parentCapHash *hash.Hash) (entity.Entity, entity.Entity, time.Time, error) {
 
 	identity := a.peer.Identity()
 	kp := a.peer.Keypair()
 
-	now := uint64(time.Now().UnixMilli())
-	expires := now + 24*3600*1000
+	mintedAt := time.Now()
+	now := uint64(mintedAt.UnixMilli())
+	expiresAt := mintedAt.Add(deliveryTokenTTL)
+	expires := uint64(expiresAt.UnixMilli())
 	capData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{
 			{
@@ -278,7 +359,7 @@ func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string,
 	}
 	capEntity, err := capData.ToEntity()
 	if err != nil {
-		return entity.Entity{}, entity.Entity{}, fmt.Errorf("cap entity: %w", err)
+		return entity.Entity{}, entity.Entity{}, time.Time{}, fmt.Errorf("cap entity: %w", err)
 	}
 	sig := kp.Sign(capEntity.ContentHash.Bytes())
 	sigEntity, err := types.SignatureData{
@@ -287,7 +368,7 @@ func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string,
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {
-		return entity.Entity{}, entity.Entity{}, fmt.Errorf("sig entity: %w", err)
+		return entity.Entity{}, entity.Entity{}, time.Time{}, fmt.Errorf("sig entity: %w", err)
 	}
 	// ⛔ **Record the issuance, or this peer refuses every delivery made
 	// under the token it just signed.** core post-0.8.3.33 -K: a root a
@@ -312,10 +393,10 @@ func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string,
 	// subscribe at the mint, which is how this condition was found.
 	if parentCapHash == nil {
 		if err := recordRootIssuance(a.peer, capEntity); err != nil {
-			return entity.Entity{}, entity.Entity{}, err
+			return entity.Entity{}, entity.Entity{}, time.Time{}, err
 		}
 	}
-	return capEntity, sigEntity, nil
+	return capEntity, sigEntity, expiresAt, nil
 }
 
 // SubscribeOpts controls optional subscription parameters. The zero
@@ -413,7 +494,20 @@ func (s *Subscription) Close() error {
 		return nil
 	}
 	s.closed = true
+	timer := s.expiryTimer
 	s.mu.Unlock()
+
+	// Stop the expiry timer before anything else: past this point the
+	// subscription is gone on purpose, and a timer firing afterwards
+	// would log a STOPPED line for a subscription the caller ended
+	// itself. Its `closed` check covers the race; stopping it means the
+	// usual case never relies on that.
+	if timer != nil {
+		timer.Stop()
+	}
+	// Wake anyone selecting on Done(). They are told the subscription
+	// stopped, not why — Expired() answers that, and it is false here.
+	s.closeExpired()
 
 	// Stop feeding the channel first so in-flight deliveries don't
 	// panic-write on a closed channel. The engine may still be
@@ -582,7 +676,7 @@ func (a *AppPeer) SubscribeAt(peerID, pattern string, opts SubscribeOpts) (*Subs
 	// granted that cap, so the publisher's own outbound gate refuses to
 	// deliver and the subscriber waits forever. Measured: every
 	// cross-peer subscription delivered 0 of N until this became nil.
-	capEntity, sigEntity, err := a.mintSubscriberToken(deliverURI, granteeHash, nil)
+	capEntity, sigEntity, deliveryExpiresAt, err := a.mintSubscriberToken(deliverURI, granteeHash, nil)
 	if err != nil {
 		_ = handle.Close()
 		return nil, WrapError(500, "token_mint_failed", "mint delivery token", err)
@@ -651,17 +745,112 @@ func (a *AppPeer) SubscribeAt(peerID, pattern string, opts SubscribeOpts) (*Subs
 		_ = a.writeSubscriptionTracking(id, peerID, pattern, opts)
 	}
 
-	return &Subscription{
-		id:         id,
-		subID:      subID,
-		pattern:    pattern,
-		inboxPath:  inboxPath,
-		events:     events,
-		ap:         a,
-		ch:         ch,
-		handle:     handle,
-		remotePeer: peerID,
-	}, nil
+	sub := &Subscription{
+		id:                id,
+		subID:             subID,
+		pattern:           pattern,
+		inboxPath:         inboxPath,
+		events:            events,
+		ap:                a,
+		ch:                ch,
+		handle:            handle,
+		remotePeer:        peerID,
+		deliveryExpiresAt: deliveryExpiresAt,
+		expired:           make(chan struct{}),
+	}
+
+	// Make the stop observable. The timer is the whole of it: at expiry
+	// the publisher's deliveries stop being authorized, and without this
+	// the only thing that reaches this side is that events stop arriving.
+	//
+	// ⚠ The timer does NOT close the event channel. A closed channel is
+	// indistinguishable from Close() to a ranging consumer, so it would
+	// report the stop by making it look like a clean shutdown — which is
+	// the silence wearing a different hat. `expired` is a separate
+	// signal, and `events` stays open and empty.
+	if until := time.Until(deliveryExpiresAt); until > 0 {
+		sub.expiryTimer = time.AfterFunc(until, func() {
+			sub.mu.Lock()
+			already := sub.closed
+			sub.mu.Unlock()
+			if already {
+				return
+			}
+			// Guarded: this runs on a timer goroutine, where a nil
+			// dereference takes the host's process down rather than
+			// failing one call.
+			if a.eventLog != nil {
+				a.eventLog.Appendf(
+					"subscription %s (%s) STOPPED: its delivery token expired at %s and nothing renews it "+
+						"— no further events will arrive; re-subscribe to resume",
+					sub.id, pattern, deliveryExpiresAt.Format(time.RFC3339))
+			}
+			sub.closeExpired()
+		})
+	}
+
+	if a.eventLog != nil {
+		a.eventLog.Appendf("subscribe %s → deliveries authorized until %s",
+			pattern, deliveryExpiresAt.Format(time.RFC3339))
+	}
+
+	return sub, nil
+}
+
+// closeExpired closes the expired channel exactly once. Both the expiry
+// timer and Close reach it.
+func (s *Subscription) closeExpired() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.expired:
+	default:
+		close(s.expired)
+	}
+}
+
+// DeliveryExpiresAt is when this subscription's delivery token stops
+// authorizing deliveries. Past it, notifications are refused at the
+// publisher and nothing arrives here. See [deliveryTokenTTL] for why
+// nothing renews it yet.
+func (s *Subscription) DeliveryExpiresAt() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	return s.deliveryExpiresAt
+}
+
+// Done is closed when this subscription stops delivering — either
+// because its delivery token expired or because [Subscription.Close] was
+// called. **It does not distinguish the two**; ask [Subscription.Expired]
+// for that, because a consumer that treats an expiry as its own clean
+// shutdown is back to the silence this exists to remove.
+//
+// Select on it beside [Subscription.Events]:
+//
+//	select {
+//	case ev := <-sub.Events():
+//	        …
+//	case <-sub.Done():
+//	        if sub.Expired() { /* re-subscribe, or tell the person */ }
+//	}
+func (s *Subscription) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.expired
+}
+
+// Expired reports whether the delivery token's lifetime has passed. It
+// compares the clock rather than sampling a flag, so it is correct for a
+// caller that never selected on [Subscription.Done] — including one that
+// was asleep, or a process that restored this subscription and is asking
+// before the timer would next fire.
+func (s *Subscription) Expired() bool {
+	if s == nil || s.deliveryExpiresAt.IsZero() {
+		return false
+	}
+	return !time.Now().Before(s.deliveryExpiresAt)
 }
 
 // mintSubscriberToken builds a capability token + signature authorizing
@@ -674,12 +863,17 @@ func (a *AppPeer) SubscribeAt(peerID, pattern string, opts SubscribeOpts) (*Subs
 // Handlers.Include is "system/inbox" (handler name, not a path pattern)
 // matching validate-peer's recipe and what both Rust and Python
 // verifiers expect.
-func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, parentCapHash *hash.Hash) (entity.Entity, entity.Entity, error) {
+// The third return is the expiry that was signed, so a caller holds the
+// value in the token rather than recomputing the sum and hoping it
+// matches. See [deliveryTokenTTL].
+func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, parentCapHash *hash.Hash) (entity.Entity, entity.Entity, time.Time, error) {
 	identity := a.peer.Identity()
 	kp := a.peer.Keypair()
 
-	now := uint64(time.Now().UnixMilli())
-	expires := now + 24*3600*1000 // 24h is a generous default
+	mintedAt := time.Now()
+	now := uint64(mintedAt.UnixMilli())
+	expiresAt := mintedAt.Add(deliveryTokenTTL)
+	expires := uint64(expiresAt.UnixMilli())
 	capData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{
 			{
@@ -727,7 +921,7 @@ func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, 
 	}
 	capEntity, err := capData.ToEntity()
 	if err != nil {
-		return entity.Entity{}, entity.Entity{}, fmt.Errorf("cap entity: %w", err)
+		return entity.Entity{}, entity.Entity{}, time.Time{}, fmt.Errorf("cap entity: %w", err)
 	}
 
 	sig := kp.Sign(capEntity.ContentHash.Bytes())
@@ -737,7 +931,7 @@ func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, 
 		Signature: sig,
 	}.ToEntity()
 	if err != nil {
-		return entity.Entity{}, entity.Entity{}, fmt.Errorf("sig entity: %w", err)
+		return entity.Entity{}, entity.Entity{}, time.Time{}, fmt.Errorf("sig entity: %w", err)
 	}
 
 	// Record the issuance when this token is a ROOT — see
@@ -747,11 +941,11 @@ func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, 
 	// not an optimization.
 	if parentCapHash == nil {
 		if err := recordRootIssuance(a.peer, capEntity); err != nil {
-			return entity.Entity{}, entity.Entity{}, err
+			return entity.Entity{}, entity.Entity{}, time.Time{}, err
 		}
 	}
 
-	return capEntity, sigEntity, nil
+	return capEntity, sigEntity, expiresAt, nil
 }
 
 // deliveryResourceScope is a delivery token's resource scope: **BOTH

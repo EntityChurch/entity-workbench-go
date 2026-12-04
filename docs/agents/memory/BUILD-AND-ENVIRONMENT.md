@@ -8,6 +8,19 @@ Toolchain pins, the sibling-checkout requirement, what each entry-point target d
 
 ---
 
+- **⚠ `entity-shell` DEFAULTS TO AN IN-PROCESS STORE, so a one-shot invocation persists nothing —
+  and that reads exactly like a persistence defect.** Measured 2026-11-21 while smoke-driving the
+  folder verbs: `folder new` reports a created folder with its id and record path, the next
+  invocation's `folder ls` says *"no folders in your files yet"*, and `find $HOME` shows **no file
+  at all**. Nothing is wrong. `shellboot.Config.StorageKind` is the in-process default and
+  `sqlite` is the persistent one, and **sqlite requires an identity** (a persistent store needs a
+  persistent peer-id), so the drive you want is:
+  `entity-shell identity create <name>` then
+  `entity-shell -storage=sqlite -identity=<name> <verb>`. ⇒ **Before reading a cross-invocation
+  state loss as a bug, check which store you are on.** The honest half: the success message says
+  *created* without saying *where it will still be in a second*, and a person running the shipped
+  binary for the first time meets this before they meet anything else.
+
 - **Go pinned to 1.25.1** (forced by core-go's `ext/go.mod` `go 1.25.0`) — the Makefile
   pins it. Per AGENTS-STANDARD, never set `GOTOOLCHAIN=` inline.
 - **Sibling `../entity-core-go/` is required.** Every `go.mod` uses `replace` directives

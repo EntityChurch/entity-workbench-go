@@ -410,8 +410,17 @@ func IngestMissingFiles(ap *entitysdk.AppPeer, rootName string) (added int, errs
 			errs = append(errs, fmt.Sprintf("%s: read: %s", path, err))
 			return nil
 		}
+		// ⚠ L0, and therefore NOT servable: no §6.4.2 binding, so a
+		// counterpart's `content:get` for this hash is answered as a hash
+		// not held. The sweep's bytes are the same bytes the kernel's own
+		// `local/files` handler writes on the watcher road, and core-go
+		// says those are *correctly* missing from `system/content:get` —
+		// so making this one call dispatch would not close the gap, it
+		// would only widen this half of it. The gap is item 1 of the
+		// 2026-11-20 backlog and it is a spec question, not a call-site
+		// fix.
 		ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
-		blobHash, err := content.IngestBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, cs)
+		blobHash, err := content.StoreBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, cs)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: ingest blob: %s", path, err))
 			return nil

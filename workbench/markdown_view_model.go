@@ -174,9 +174,18 @@ func (m *MarkdownViewModel) Save() error {
 	// blob hash. Mirrors the localfiles handler's read/write paths and
 	// matches the ingest_transform output shape — large drafts no longer
 	// re-encode the whole payload inside the typed entity.
+	//
+	// ⚠ **L0: store only, no §6.4.2 binding, so the draft's bytes are
+	// not servable to another peer.** For an editor's own draft that is
+	// the right default — it is this person's working copy on this
+	// device, and a draft nobody has shared has no business being
+	// fetchable. When a draft becomes a FILE in a shared folder it goes
+	// through `workbench.WriteFilesFile`, which takes the dispatched
+	// road (`entitysdk.ContentClient.IngestBlob`) for exactly this
+	// reason.
 	body := []byte(m.draft.content)
 	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
-	blobHash, err := content.IngestBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, m.peerCtx.Store().ContentStore())
+	blobHash, err := content.StoreBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize, m.peerCtx.Store().ContentStore())
 	if err != nil {
 		return fmt.Errorf("ingest blob: %w", err)
 	}

@@ -8,6 +8,46 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
 
 ---
 
+- **⛔ THE GRANT FOR A REVISION OPERATION IS NOT A REVISION GRANT — IT IS A `system/tree` `get`,
+  AND THE REFUSAL NEVER SAYS SO.** `[source]` `../entity-core-go/ext/revision/admit.go`:
+  `historyReadable` → `principalMayGet` → `CheckPathPermission("get", path, …, "system/tree", …)`.
+  That read gates `versionReachable` (`diff`, `fetch-diff`, `find-ancestor`, `cherry-pick`,
+  `revert`, `tag`), `rootAdmitted` (`fetch-entities`), and `newPathReader` applies it **per leaf
+  path** to filter what is served. So a capability naming only `system/revision:<op>` passes the
+  operation's own `check_caller_path` and then fails the admission of every version, snapshot and
+  leaf it names. **Found three times in one session (2026-11-21) at three different doors, none of
+  them looking related**: `shellcmd.installFollowChain` (shipped — `revision follow` answered `404
+  base_not_found` on every advance, forwarded by the chain's merge as a 400 into a marker nobody
+  watches), and the two sdk reds `TestTreeFollowSinceWiring_RevisionFetchDiff` and
+  `TestContinuationMergeMode_MultiFieldFlatAssembly` (`404 version_not_found`).
+  ⚠ **The two failure modes are a refusal AND A LIE, and the lie is what the refusal recommends**:
+  with a base, `404 base_not_found: "caller may retry with base unset (full closure)"`; with the
+  base unset, **200 carrying an envelope the per-leaf filter has emptied**, so a follower merges an
+  empty source and every surface reports a healthy mirror. Both measured in
+  `entitysdk/revision_fetch_diff_grant_test.go`; the production sets are
+  `shellcmd.followChainGrants` and `workbench.FolderPullSenderGrants`. Routed as `A-21a-1`/`-2` and
+  `K-21b-1`/`-2`.
+- **⭐ THE F-11 PULL ROAD'S GRANT SET EXISTS, IS MEASURED, AND NEEDS ONE DIRECTION ONLY.**
+  `workbench.FolderPullSenderGrants` (`workbench/files_pull_grants.go`): revision
+  `fetch`+`fetch-entities`, tree `get`, content `get`, all scoped to `files/{id}/*` per folder. The
+  2026-11-20 claim that *folder pull under scoped grants does not work* is **falsified** —
+  `workbench/files_pull_grants_twopeer_test.go`, no wildcard anywhere, record + label + file +
+  F-14's byte leg all arrive. Each entry has a negative arm, and what they measure is worth knowing
+  before you debug one: no revision ⇒ `403 insufficient capability for handler scope`; **no tree
+  `get` ⇒ `502 incomplete_fetch: 1 entities still missing, remote returned 0`, with no refusal
+  anywhere in it**; no content ⇒ the folder arrives and the bytes do not (F-14's split); an
+  ungranted folder ⇒ a clean `403` naming the path. ⇒ **Unlike the mirror road, pull needs
+  ONE-DIRECTIONAL authorization** — the follower makes every call, so only the leader writes a
+  policy entry (in every arm the follower granted the leader nothing). `access_policy.go`'s
+  property 1 (*a sync is mutual authorization*) is true of the mirror road and **false of this
+  one**; reading it as general gets you two policy writes and a confusing afternoon.
+- **⚠ `system/content:get` NEEDS TWO RESOURCE PATTERNS, AND A SET WITH ONE SERVES NOTHING.** The
+  dispatch's resource target is the bare namespace (§6.3), and `-L`'s `getAdmitted` additionally
+  checks the caller's `get` on `{namespace}/{hex(H)}` **per hash**, in the content frame — a
+  refusal answered exactly as a hash not held. So an entry must carry **both** `system/content` and
+  `system/content/*`. Ours carried only the bare form on both roads until 2026-11-21, which reads
+  as correct and serves no byte while reporting `missing`.
+
 - **⛔ A GRANT ANSWERS *MAY YOU CALL ME*. IT NEVER ANSWERS *WHAT MAY YOU SAY* — and a handler that
   routes on its payload decides authorization where no capability check can reach.** Found
   2026-11-19 in `workbench/blob_resolve.go`: the file-delivery handler took the **source peer-id

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/fxamacker/cbor/v2"
+
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -12,6 +14,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
+	"go.entitychurch.org/entity-core-go/ext/content/chunker"
 )
 
 // ContentClient wraps system/content EXECUTE operations behind typed
@@ -261,4 +264,107 @@ func decodeContentGetResponse(ent entity.Entity, out *types.ContentGetResponseDa
 // decodeBlob decodes a system/content/blob entity into its typed shape.
 func decodeBlob(ent entity.Entity, out *types.ContentBlobData) error {
 	return ecf.Decode(ent.Data, out)
+}
+
+// IngestBlob chunks data and ingests the resulting blob + chunk
+// entities through the **dispatched** `system/content:ingest`
+// operation, returning the blob's content hash.
+//
+// ⛔ **Use this and not [content.StoreBlob], which is the kernel's L0
+// helper and performs HALF of the ingest.** CONTENT §6.4.1 is a single
+// MUST with two parts — *ingest into namespace P writes to the content
+// store AND binds at the canonical path in the tree* — and the exported
+// helper does only the first. The second part is the §6.4.2 Hash Tree
+// Presence binding at `{namespace}/{hex(H)}`, written by the handler's
+// `bindHashTreePresence`, and it is **what makes the bytes servable at
+// all**: since core-go `e6acd925`, `system/content:get` resolves a
+// requested hash through that binding and a hash *held but not bound
+// there takes exactly the not-held branch* — reported `missing`, with
+// nothing in `included`, deliberately so the refusal is not an oracle
+// for what the peer holds.
+//
+// ⇒ **An L0 ingest produces content this peer will not serve to
+// anybody, and nothing says so at the time.** The write succeeds, the
+// bytes are readable locally through [store.ContentStore], every local
+// test passes, and the failure appears only at a counterpart as
+// `404 … not delivered` — which reads as a network or closure problem.
+// That is how it was found: a folder pull converged its records and
+// delivered none of its files.
+//
+// The chunks are carried as the envelope's `included` and are bound
+// individually, which is also required: `buildIncludeGroup` admits each
+// inline chunk the same way, so a blob whose chunks are unbound serves
+// as a blob with no chunks.
+//
+// ⚠ **This dispatches, so it is capability-checked and it is not free.**
+// `content.StoreBlob` remains the right call for content that is
+// deliberately local-only and never served — and if you reach for it,
+// say which of those two you mean at the call site.
+//
+// ⭐ **The helper was called `IngestBlob` when this was written, and that
+// was the whole defect.** We routed it (`ROUTING-2026-11-20-b-entity-core-go-…`)
+// and core-go took the rename the same day (`3bc228db`): the L0 helper is
+// `content.StoreBlob`, its doc names `system/content:ingest` as the road
+// to servable content, and there is **no alias**, so every caller had to
+// look at the call and decide. They also exported `content.BindingPath`
+// and deliberately did **not** add an L0 helper that writes the binding,
+// because that would bypass the tree handler's own effects — which means
+// *dispatch* is the only road to a bound hash, and this method is it.
+func (cc *ContentClient) IngestBlob(
+	ctx context.Context,
+	data []byte,
+	ranges []chunker.ChunkRange,
+	chunking uint64,
+	chunkSize uint64,
+) (hash.Hash, error) {
+	blobEnt, chunkEnts, err := content.BuildBlob(data, ranges, chunking, chunkSize)
+	if err != nil {
+		return hash.Hash{}, WrapError(500, "build_blob", "build blob + chunks", err)
+	}
+
+	included := make(map[hash.Hash]entity.Entity, len(chunkEnts))
+	for _, c := range chunkEnts {
+		included[c.ContentHash] = c
+	}
+	env := entity.Envelope{Root: blobEnt, Included: included}
+	envRaw, err := ecf.Encode(env)
+	if err != nil {
+		return hash.Hash{}, WrapError(500, "encode_envelope", "encode ingest envelope", err)
+	}
+	raw := cbor.RawMessage(envRaw)
+	paramEnt, err := types.ContentIngestRequestData{Envelope: &raw}.ToEntity()
+	if err != nil {
+		return hash.Hash{}, WrapError(500, "encode_request", "encode ContentIngestRequest", err)
+	}
+
+	// The resource target IS the namespace the binding is written under
+	// — `ExtractResourcePath` on the handler side — so it has to match
+	// what Get asks for. Both are "system/content", the §6.4.2 canonical
+	// default namespace. An EMPTY resource would short-circuit the
+	// binding entirely and leave the legacy flat-KV topology, which is
+	// the silent half-ingest this method exists to prevent.
+	resource := &types.ResourceTarget{Targets: []string{"system/content"}}
+	resp, err := cc.ap.executor.ExecuteOnResource(cc.contentURI, "ingest", paramEnt, resource)
+	if err != nil {
+		return hash.Hash{}, err
+	}
+	if resp == nil {
+		return hash.Hash{}, NewError(500, "no_response",
+			fmt.Sprintf("%s:ingest: no response", cc.contentURI))
+	}
+	if resp.Status >= 400 {
+		return hash.Hash{}, NewError(resp.Status, "ingest_failed",
+			fmt.Sprintf("%s:ingest returned %d", cc.contentURI, resp.Status))
+	}
+
+	var result types.ContentIngestResultData
+	if err := ecf.Decode(resp.Entity().Data, &result); err != nil {
+		return hash.Hash{}, WrapError(500, "decode_result", "decode ContentIngestResult", err)
+	}
+	if result.RootHash != blobEnt.ContentHash {
+		return hash.Hash{}, NewError(500, "ingest_mismatch",
+			fmt.Sprintf("ingest bound %s but the blob we built is %s",
+				result.RootHash, blobEnt.ContentHash))
+	}
+	return result.RootHash, nil
 }

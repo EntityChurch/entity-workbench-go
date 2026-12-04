@@ -310,9 +310,25 @@ func classifyConvergedHeadFailure(
 			"either peer, which is its own finding: both advanced to a head neither can read."
 	}
 
-	committed := tree.CollectAllBindings(a.RawContentStore(), root, "")
-	if len(committed) == 0 {
-		committed = tree.CollectAllBindings(b.RawContentStore(), root, "")
+	// ⚠ `CollectAllBindings` answers `(map, error)` — it did not always, and
+	// the second value is the point. A walk that cannot complete is NOT a
+	// trie with no bindings in it, and reading it as one is AP119's shape
+	// (*could not look is not nothing to see*) at the place this helper
+	// decides a verdict. So the fallback to `b` fires on **either** an
+	// unreadable walk or an empty one, and two unreadable walks are
+	// inconclusive with the reason said out loud rather than a confident
+	// "nothing is committed".
+	committed, aErr := tree.CollectAllBindings(a.RawContentStore(), root, "")
+	if aErr != nil || len(committed) == 0 {
+		bound, bErr := tree.CollectAllBindings(b.RawContentStore(), root, "")
+		switch {
+		case bErr == nil:
+			committed = bound
+		case aErr != nil:
+			return fmt.Sprintf("VERDICT INCONCLUSIVE — the agreed head's trie root %s could not be "+
+				"walked on either peer (alice: %v; bob: %v), so whether the missing paths are "+
+				"committed is unestablished.", root, aErr, bErr)
+		}
 	}
 
 	var inTrie, notInTrie []string

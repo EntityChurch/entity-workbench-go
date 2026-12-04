@@ -26,7 +26,7 @@ import (
 //	revision status <prefix>
 //	revision show <prefix> <ref>           — resolve ref + show version metadata
 //	revision diff <prefix> <base> <target>
-//	revision find-ancestor <a> <b>
+//	revision find-ancestor <prefix> <a> <b>
 //	revision branch list|create|delete|switch <prefix> [args]
 //	revision tag    list|create|delete         <prefix> [args]
 //	revision checkout <prefix> <branch-or-version>
@@ -100,9 +100,26 @@ func cmdRevision(sh *Shell, args []string) (Result, error) {
 	}
 }
 
-// cmdRevisionSync wraps RevisionClient.Sync — one-shot fetch + merge
-// from a connected remote into the local DAG. Pre-condition: remote
-// is in the connection table (use `connect <alias> <addr>` first).
+// cmdRevisionSync is a one-shot pull from a connected remote into the
+// local DAG. Pre-condition: remote is in the connection table (use
+// `connect <alias> <addr>` first).
+//
+// ⛔ **It dispatches `pull` as ONE operation and no longer composes
+// fetch → fetch-entities → merge in this process.** FILES F-11 says a
+// host MUST reach `pull` as one dispatchable operation and MUST NOT
+// write its own convergence walk in its place, because between the two
+// fetches `pull` ingests into the store and walks the version's trie for
+// what is still missing — and both need the store, which a dispatch
+// caller does not have.
+//
+// That was an argument until the kernel made it a measurement. Under
+// -L's admission rule `merge` admits a remote version only if it was
+// SUPPLIED in that operation or is reachable by a reference in the
+// prefix's history the caller may read; the composed road named it by
+// hash after fetching it into the store, and the store is exactly what
+// stopped counting. The verb answered `404 not_found: remote version not
+// found` on every invocation. ⇒ *the composition did not become
+// forbidden and then break; it broke because it was forbidden.*
 func cmdRevisionSync(sh *Shell, args []string) (Result, error) {
 	if len(args) < 2 {
 		return Result{}, fmt.Errorf("usage: revision sync <prefix> <remote-alias>")
@@ -113,7 +130,11 @@ func cmdRevisionSync(sh *Shell, args []string) (Result, error) {
 	if !ok {
 		return Result{}, fmt.Errorf("not connected: %s (use 'connect <alias> <addr>' first)", alias)
 	}
-	res, err := sh.Local.Peer.Revision().Pull(context.Background(), prefix, pc.PeerID)
+	// `Revision()` and not `RevisionAt(pc.PeerID)`: pull is dispatched on
+	// the FOLLOWER — us — and the remote is a parameter. PullOp refuses the
+	// other spelling by name, because it would ask them to pull.
+	res, err := sh.Local.Peer.Revision().PullOp(context.Background(),
+		types.RevisionPullParamsData{Prefix: prefix, Remote: pc.PeerID})
 	if err != nil {
 		return Result{}, fmt.Errorf("revision sync: %w", err)
 	}
@@ -267,19 +288,26 @@ func cmdRevisionDiff(sh *Shell, args []string) (Result, error) {
 	return LinesResult(lines), nil
 }
 
+// cmdRevisionFindAncestor takes the PREFIX first, like every other
+// revision verb here. It used to take the two hashes alone, because the
+// operation did; the kernel now requires the prefix — a version is
+// admitted only as history of a prefix the caller may read — so the
+// argument is not a convenience and the verb cannot supply a default
+// for it.
 func cmdRevisionFindAncestor(sh *Shell, args []string) (Result, error) {
-	if len(args) < 2 {
-		return Result{}, fmt.Errorf("usage: revision find-ancestor <a-hash> <b-hash>")
+	if len(args) < 3 {
+		return Result{}, fmt.Errorf("usage: revision find-ancestor <prefix> <a-hash> <b-hash>")
 	}
-	a, err := parseHashHex(args[0])
+	prefix := args[0]
+	a, err := parseHashHex(args[1])
 	if err != nil {
 		return Result{}, fmt.Errorf("a: %w", err)
 	}
-	b, err := parseHashHex(args[1])
+	b, err := parseHashHex(args[2])
 	if err != nil {
 		return Result{}, fmt.Errorf("b: %w", err)
 	}
-	anc, err := sh.Local.Peer.Revision().FindAncestor(context.Background(), a, b)
+	anc, err := sh.Local.Peer.Revision().FindAncestor(context.Background(), prefix, a, b)
 	if err != nil {
 		return Result{}, fmt.Errorf("revision find-ancestor: %w", err)
 	}

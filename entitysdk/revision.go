@@ -131,8 +131,24 @@ func (rc *RevisionClient) Log(ctx context.Context, params types.RevisionLogParam
 
 // FindAncestor returns the lowest common ancestor of two version
 // hashes, or zero hash when none exists.
-func (rc *RevisionClient) FindAncestor(ctx context.Context, versionA, versionB hash.Hash) (hash.Hash, error) {
-	params := types.RevisionAncestorParamsData{VersionA: versionA, VersionB: versionB}
+//
+// ⛔ **`prefix` is REQUIRED, and it is required for an authorization
+// reason rather than a lookup one.** Under the core's hash rule a
+// version is admitted only as history of a prefix whose bindings the
+// caller may `get`; **a hash alone admits nothing**, because no peer
+// can tell one of your versions from one of anybody else's by its hash.
+// So the prefix is the thing being authorized and the two hashes are
+// what is asked about within it. An inadmissible version answers as a
+// version not held — *no common ancestor* — and not as a refusal.
+//
+// This method sent no prefix until 2026-11-20 and the kernel accepted
+// it; the requirement landed in `ext/revision/ancestor.go` and the call
+// then answered `400 invalid_params: prefix is required`, with
+// `revision find-ancestor` — a shipped verb — refused on every
+// invocation. It compiled throughout, which is AP127's shape: the break
+// a protocol change leaves in a Go caller is not a build failure.
+func (rc *RevisionClient) FindAncestor(ctx context.Context, prefix string, versionA, versionB hash.Hash) (hash.Hash, error) {
+	params := types.RevisionAncestorParamsData{Prefix: prefix, VersionA: versionA, VersionB: versionB}
 	paramEnt, err := params.ToEntity()
 	if err != nil {
 		return hash.Hash{}, WrapError(500, "encode_request", "encode RevisionAncestorParams", err)
@@ -526,7 +542,62 @@ func (rc *RevisionClient) FetchDiff(ctx context.Context, params types.RevisionFe
 // Pull blocks until convergence (or the iterative-fetch loop hits
 // the safety ceiling). For background / on-write convergence, use
 // the follow chain (revision follow / unfollow shell verbs).
+//
+// ⛔ **SUPERSEDED BY [RevisionClient.PullOp], AND IT DOES NOT WORK ANY
+// MORE. Everything above this line describes a road that is closed.**
+// It is kept, unedited, because what it records is the shape this SDK
+// shipped and the reasoning that looked sound at the time.
+//
+// Two independent reasons, and the order matters:
+//
+//  1. **FILES F-11 forbids it.** *"[MUST] A host reaches `pull` as one
+//     dispatchable operation … and MUST NOT write its own convergence
+//     walk in its place."* The stated reason is that between the two
+//     fetches `pull` ingests the fetched entities into the local store
+//     and walks the version's trie for what is still missing, and both
+//     of those need the store — which a caller composing over dispatch
+//     does not have. REVISION §4.2 classes `pull` as *convenience*,
+//     which means an implementation holding the content store may
+//     compose it; it never meant a host could.
+//  2. **The kernel then made the prohibition enforceable.** Under -L's
+//     admission rule `merge` admits a remote version only when it was
+//     SUPPLIED in that operation, or is reachable through a reference in
+//     the prefix's history the caller may read. Step 3 below names the
+//     version by hash, having put it in the store in step 1 — and *the
+//     store is precisely what stopped counting.* Measured at core-go
+//     `4e084ff3`: `404 not_found: remote version not found`, on this
+//     method, from seven tests and the `revision sync` verb.
+//
+// ⇒ **The sequence is worth keeping in mind for its own sake: this did
+// not become forbidden and later break. It broke because it was
+// forbidden, by a rule written before the enforcement existed.** A
+// prohibition whose reason is *you do not hold the thing this needs* is
+// a prediction, and this one came true.
+//
+// Callers go to [RevisionClient.PullOp], which dispatches the single
+// operation. It takes the remote as a parameter and is dispatched on the
+// follower, so it is `peer.Revision().PullOp(…)` and never
+// `peer.RevisionAt(them).PullOp(…)` — that spelling is refused by name.
 func (rc *RevisionClient) Pull(ctx context.Context, prefix, remoteID string) (types.RevisionMergeResultData, error) {
+	return types.RevisionMergeResultData{}, NewError(400, "composed_pull_withdrawn",
+		"RevisionClient.Pull composed fetch → fetch-entities → merge in the caller, which FILES "+
+			"F-11 forbids ('a host reaches pull as one dispatchable operation ... and MUST NOT "+
+			"write its own convergence walk in its place') and which the kernel now refuses "+
+			"'404 not_found: remote version not found', because a version named by hash out of "+
+			"the local store is not admitted. Use peer.Revision().PullOp(ctx, "+
+			"types.RevisionPullParamsData{Prefix: prefix, Remote: remoteID}).")
+}
+
+// pullComposed is the withdrawn body of [RevisionClient.Pull], kept
+// compiling and unreachable on purpose.
+//
+// ⚠ **This is not a fallback and must not be given a caller.** It is
+// here because the leaf-walk it contains ([collectMissingLeafHashes] and
+// the bounded round loop) is the only written record of what the second
+// leg of a pull has to do, and the F-11 migration of the delivery road
+// still has to answer that question for bytes. Delete it once that road
+// is on `pull` and nothing is learned from it.
+func (rc *RevisionClient) pullComposed(ctx context.Context, prefix, remoteID string) (types.RevisionMergeResultData, error) {
 	// 1. Fetch the remote's current head. Side effect: env.Included
 	//    (version entries + trie nodes) lands in our local content
 	//    store via the Fetch wrapper's ingest logic.

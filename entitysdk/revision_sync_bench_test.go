@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/peer"
+	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/entitysdk"
 )
@@ -195,12 +196,12 @@ func TestDiag_CrossPeerSync_ReadDuringWrite(t *testing.T) {
 			// into the local store (with signature verification). That's
 			// the write pressure the reader is racing against.
 			syncStart := time.Now()
-			if _, err := alice.Revision().Pull(ctx, "shared/", bob.PeerID()); err != nil {
+			if _, err := alice.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: "shared/", Remote: bob.PeerID()}); err != nil {
 				stop.Store(true)
 				readerDone.Wait()
 				t.Fatalf("alice Pull from bob: %v", err)
 			}
-			if _, err := bob.Revision().Pull(ctx, "shared/", alice.PeerID()); err != nil {
+			if _, err := bob.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: "shared/", Remote: alice.PeerID()}); err != nil {
 				stop.Store(true)
 				readerDone.Wait()
 				t.Fatalf("bob Pull from alice: %v", err)

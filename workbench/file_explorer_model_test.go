@@ -79,7 +79,7 @@ func explorerFixtureOn(t *testing.T, st *Store) (*Store, *FileExplorerModel) {
 func putSourceFile(t *testing.T, st *Store, rel string, body []byte) {
 	t.Helper()
 	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
-	blobHash, err := content.IngestBlob(body, ranges, types.ChunkingFastCDC,
+	blobHash, err := content.StoreBlob(body, ranges, types.ChunkingFastCDC,
 		types.DefaultChunkSize, st.ContentStore())
 	if err != nil {
 		t.Fatalf("ingest blob for %s: %v", rel, err)

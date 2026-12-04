@@ -96,7 +96,7 @@ func TestTreeFollowSinceWiring_RevisionFetchDiff(t *testing.T) {
 	if _, err := alice.Revision().Commit(ctx, prefix, "initial"); err != nil {
 		t.Fatalf("alice commit X: %v", err)
 	}
-	if _, err := bob.Revision().Pull(ctx, prefix, aliceID); err != nil {
+	if _, err := bob.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: prefix, Remote: aliceID}); err != nil {
 		t.Fatalf("bob initial pull: %v", err)
 	}
 
@@ -108,11 +108,29 @@ func TestTreeFollowSinceWiring_RevisionFetchDiff(t *testing.T) {
 	// not the dispatch target (alice). MintCrossPeerChainCapability also
 	// rewrites bare `*` to this form, but the canonical shape is named
 	// here so the test documents what's required.
-	crossPeerGrants := []types.GrantEntry{{
-		Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
-		Operations: types.CapabilityScope{Include: []string{"fetch-diff"}},
-		Resources:  types.CapabilityScope{Include: []string{fmt.Sprintf("/%s/*", aliceID)}},
-	}}
+	//
+	// ⛔ **And `system/tree:get`, which is why this test was red.** The
+	// cap named only `fetch-diff` for months. `fetch-diff` admits its
+	// `base` through `historyReadable` → `principalMayGet(prefix)` — a
+	// `system/tree` `get` — and filters each leaf of the target trie the
+	// same way (core `-L` Amendment 3 item 6). With a base and no tree
+	// grant the answer is 404 `base_not_found`, forwarded by the chain's
+	// merge step as a 400 into a `chain-error-lost` marker; with no base
+	// it is a 200 carrying an empty closure. Measured both ways in
+	// `revision_fetch_diff_grant_test.go`; the production grant set is
+	// `shellcmd.followChainGrants`.
+	crossPeerGrants := []types.GrantEntry{
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
+			Operations: types.CapabilityScope{Include: []string{"fetch-diff"}},
+			Resources:  types.CapabilityScope{Include: []string{fmt.Sprintf("/%s/*", aliceID)}},
+		},
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+			Resources:  types.CapabilityScope{Include: []string{fmt.Sprintf("/%s/*", aliceID)}},
+		},
+	}
 	crossPeerCapEnt, err := bob.MintCrossPeerChainCapability(aliceID, crossPeerGrants, nil)
 	if err != nil {
 		t.Fatalf("mint cross-peer cap: %v", err)

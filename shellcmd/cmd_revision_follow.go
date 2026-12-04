@@ -264,6 +264,60 @@ func InstallRevisionMirrorChain(ctx context.Context, local *entitysdk.AppPeer, r
 	return installFollowChain(ctx, local, remoteID, dest.SourcePrefix, dest.TargetPrefix, mergeCap)
 }
 
+// followChainGrants is the cross-peer capability the fetch-diff step
+// dispatches under — **two handlers, and the second one is the finding.**
+//
+// ⛔ **`system/revision:fetch-diff` alone authorizes nothing readable.**
+// This grant set carried exactly that entry, on `*`, from the day the
+// chain was written, and it worked for as long as the counterpart ran a
+// wildcard. Under core's `-L` admission the operation reads its own
+// inputs in the **`system/tree` `get`** frame, twice, neither of them
+// obvious from the operation's name (`ext/revision/{fetch_diff,admit}.go`):
+//
+//   - the BASE is admitted by `versionReachable` → `historyReadable` →
+//     `principalMayGet(prefix)`, a `system/tree` `get`. Without it the
+//     base is refused as *not held* — **404 `base_not_found`**, whose
+//     message invites the caller to retry with no base.
+//   - every LEAF of the target trie is then filtered by `pathReader`,
+//     the same `get` per bound path.
+//
+// ⚠ **So the two failure modes are a refusal and a LIE, and the lie is
+// the one that follows the error message's own advice.** With a base:
+// 404, and the chain's `tree:merge` step forwards it as a 400 into a
+// `chain-error-lost` marker nobody watches. With the base unset — which
+// is what *"caller may retry with base unset"* tells you to do — the
+// operation answers **200 with an envelope whose included map has been
+// emptied leaf by leaf**, and the follower mirrors nothing while every
+// surface reports a healthy follow.
+//
+// Scoped to the followed prefix rather than `*`: a follower has no
+// business reading the publisher's whole tree, and the resource has to be
+// the explicit `/{remote}/…` form because a bare pattern canonicalizes
+// against the leaf's granter (us) under §PR-8 rather than against the
+// dispatch target. An empty prefix means *the publisher's whole declared
+// subtree*, which is `/{remote}/*` and is the mirror road's own choice.
+func followChainGrants(remoteID, prefix string) []types.GrantEntry {
+	// The subtree form needs the trailing slash before the star, or
+	// MatchesPattern degrades to an exact match: `…/deep*` is not a
+	// subtree pattern, `…/deep/*` is.
+	res := "/" + remoteID + "/*"
+	if p := strings.TrimSuffix(strings.TrimPrefix(prefix, "/"), "/"); p != "" {
+		res = "/" + remoteID + "/" + p + "/*"
+	}
+	return []types.GrantEntry{
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
+			Operations: types.CapabilityScope{Include: []string{"fetch-diff"}},
+			Resources:  types.CapabilityScope{Include: []string{res}},
+		},
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+			Resources:  types.CapabilityScope{Include: []string{res}},
+		},
+	}
+}
+
 // installFollowChain is the shared body. sourcePrefix is what we pull
 // from the remote; targetPrefix is where it lands locally; mergeCap is
 // the capability the local merge step dispatches under. The two
@@ -276,11 +330,7 @@ func installFollowChain(ctx context.Context, local *entitysdk.AppPeer, remoteID,
 	mergePath := followMergePath(remoteID, prefix)
 
 	localCap := mergeCapEnt.ContentHash
-	crossPeerGrants := []types.GrantEntry{{
-		Handlers:   types.CapabilityScope{Include: []string{"system/revision"}},
-		Operations: types.CapabilityScope{Include: []string{"fetch-diff"}},
-		Resources:  types.CapabilityScope{Include: []string{"*"}},
-	}}
+	crossPeerGrants := followChainGrants(remoteID, prefix)
 	crossPeerCapEnt, err := local.MintCrossPeerChainCapability(remoteID, crossPeerGrants, nil)
 	if err != nil {
 		return nil, fmt.Errorf("mint cross-peer follow-chain cap: %w", err)

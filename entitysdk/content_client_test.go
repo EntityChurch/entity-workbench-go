@@ -26,13 +26,45 @@ func TestContentClient_LocalGet_HappyPath(t *testing.T) {
 
 	body := []byte("# A small probe file\n\nfor ContentClient.Get round-trip.\n")
 	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
-	blobHash, err := content.IngestBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize,
-		ap.RawContentStore())
+
+	cc := ap.Content()
+
+	// ⛔ **This used to call `content.StoreBlob` into the raw content
+	// store, and the whole test is why that is wrong.** `get` resolves a
+	// requested hash through the §6.4.2 binding at `{namespace}/{hex(H)}`
+	// and a hash held-but-not-bound takes the not-held branch, so the L0
+	// ingest produced a blob this peer would not serve — to this test, or
+	// to any counterpart. The assertions below are exactly the ones that
+	// then failed, which makes this the arm that keeps the two halves of
+	// CONTENT §6.4.1 together.
+	blobHash, err := cc.IngestBlob(context.Background(), body, ranges,
+		types.ChunkingFastCDC, types.DefaultChunkSize)
 	if err != nil {
 		t.Fatalf("IngestBlob: %v", err)
 	}
 
-	cc := ap.Content()
+	// The L0 helper is still right for content that is deliberately never
+	// served, so this asserts the DIFFERENCE rather than deprecating it:
+	// the same bytes ingested at L0 are held and are not gettable.
+	l0Hash, err := content.StoreBlob([]byte("local-only\n"),
+		chunker.ChunkFastCDC([]byte("local-only\n"), types.DefaultChunkSize),
+		types.ChunkingFastCDC, types.DefaultChunkSize, ap.RawContentStore())
+	if err != nil {
+		t.Fatalf("L0 IngestBlob: %v", err)
+	}
+	if _, held := ap.RawContentStore().Get(l0Hash); !held {
+		t.Error("the L0-ingested blob is not even in the store")
+	}
+	l0Resp, err := cc.Get(context.Background(), []hash.Hash{l0Hash})
+	if err != nil {
+		t.Fatalf("Get (L0 blob): %v", err)
+	}
+	if len(l0Resp.Missing) != 1 || l0Resp.Missing[0] != l0Hash {
+		t.Errorf("an L0-ingested blob reported Missing=%v Found=%v — if this starts "+
+			"passing, either the kernel dropped the §6.4.2 admission or something "+
+			"else began writing the binding, and ContentClient.IngestBlob's reason "+
+			"for existing needs rechecking", l0Resp.Missing, l0Resp.Found)
+	}
 	if got := cc.PeerID(); got != ap.PeerID() {
 		t.Errorf("Local ContentClient targets %s, want %s", got, ap.PeerID())
 	}
@@ -90,7 +122,7 @@ func TestContentClient_FetchBlobClosure_LocalNoOp(t *testing.T) {
 
 	body := []byte("body for closure-fetch local-noop test\n")
 	ranges := chunker.ChunkFastCDC(body, types.DefaultChunkSize)
-	blobHash, err := content.IngestBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize,
+	blobHash, err := content.StoreBlob(body, ranges, types.ChunkingFastCDC, types.DefaultChunkSize,
 		ap.RawContentStore())
 	if err != nil {
 		t.Fatalf("IngestBlob: %v", err)

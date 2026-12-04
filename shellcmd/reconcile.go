@@ -131,6 +131,13 @@ type ReconcileOutcome struct {
 	// peer has deliberately stopped materializing deliveries, which is
 	// neither healthy nor broken and is said nowhere else.
 	ConflictHealth workbench.ConflictHealth
+
+	// UnarmedSubscriptions are the stored subscription records this peer
+	// will NOT arm on open — see subscription_rearm_note.go. Carried for
+	// Conflicts' reason, and it is the sharpest instance of that reason:
+	// the record is in the tree, the mount reports healthy, and nothing
+	// watching that pattern will ever fire again.
+	UnarmedSubscriptions []entitysdk.UnarmedSubscription
 }
 
 // Settled reports whether the pass found nothing to do and nothing wrong.
@@ -421,6 +428,7 @@ func (ws *ShellWorkspace) Reconcile(ctx context.Context) (ReconcileOutcome, erro
 	ws.noteSaturation(&out)
 	ws.noteHistoryLimits(&out)
 	ws.noteConflicts(&out)
+	ws.noteUnarmedSubscriptions(&out)
 
 	devices, devProblems := workbench.LoadDevices(st)
 	folders, folderProblems := workbench.LoadFolders(st)

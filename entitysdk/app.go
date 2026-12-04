@@ -1048,7 +1048,16 @@ func assembleAppPeer(bo *builtOptions) (*AppPeer, error) {
 		// the ENGINE's registered set rather than on the tree, because the
 		// tree keeps the entity either way and a test that re-read it
 		// would pass against the broken build.
-		bo.subEngine.Load()
+		//
+		// The peer id is not bookkeeping: as of core-go `7ef9f367` each
+		// stored record's disclosure verdict is **re-decided** at load under
+		// this peer's id, the way `subscribe` decided it under
+		// `hctx.LocalPeerID` (SUBSCRIPTION §13.1). Passing an empty one arms
+		// nothing — silently, by design, since a load that cannot re-decide
+		// must not trust — so this argument is the difference between a
+		// reopened peer whose subscriptions are live and one whose mounts
+		// never fire again. Same end state the call itself exists to prevent.
+		bo.subEngine.Load(p.PeerID())
 
 		bo.subEngine.Deliver = subscription.MakeDeliveryFunc(
 			p.Keypair(), p.Identity(), p.Store(), p.LocationIndex(), p.Dispatcher(),

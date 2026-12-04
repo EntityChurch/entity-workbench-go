@@ -81,7 +81,7 @@ func TestRevisionSync_TwoPeerConvergence(t *testing.T) {
 	}
 
 	// --- Bob pulls + merges via Sync -------------------------------
-	mergeRes, err := bob.Revision().Pull(ctx, "docs/", alice.PeerID())
+	mergeRes, err := bob.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: "docs/", Remote: alice.PeerID()})
 	if err != nil {
 		t.Fatalf("bob Sync: %v", err)
 	}
@@ -200,10 +200,10 @@ func TestRevisionSync_BidirectionalConvergence(t *testing.T) {
 	_ = bobCommit
 
 	// Each pulls from the other.
-	if _, err := bob.Revision().Pull(ctx, "shared/", alice.PeerID()); err != nil {
+	if _, err := bob.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: "shared/", Remote: alice.PeerID()}); err != nil {
 		t.Fatalf("bob Sync from alice: %v", err)
 	}
-	if _, err := alice.Revision().Pull(ctx, "shared/", bob.PeerID()); err != nil {
+	if _, err := alice.Revision().PullOp(ctx, types.RevisionPullParamsData{Prefix: "shared/", Remote: bob.PeerID()}); err != nil {
 		t.Fatalf("alice Sync from bob: %v", err)
 	}
 

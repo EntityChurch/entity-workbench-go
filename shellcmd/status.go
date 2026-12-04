@@ -91,6 +91,7 @@ func (ws *ShellWorkspace) StatusSnapshot() (ReconcileOutcome, error) {
 	ws.noteSaturation(&out)
 	ws.noteHistoryLimits(&out)
 	ws.noteConflicts(&out)
+	ws.noteUnarmedSubscriptions(&out)
 
 	devices, devProblems := workbench.LoadDevices(st)
 	folders, folderProblems := workbench.LoadFolders(st)

@@ -98,11 +98,30 @@ func TestSubscriptionExtensionDeliversThroughDispatch(t *testing.T) {
 		Operation: "subscribe",
 		Params:    subReqEntity,
 		Context: &handler.HandlerContext{
-			AuthorHash:    identity.ContentHash,
-			LocalPeerID:   kp.PeerID(),
-			Store:         cs,
-			LocationIndex: ap.peer.LocationIndex(),
-			Resource:      &types.ResourceTarget{Targets: []string{"workspace/data/*"}},
+			AuthorHash:  identity.ContentHash,
+			LocalPeerID: kp.PeerID(),
+			Store:       cs,
+			// ⭐ The caller capability, which this rig did without for as
+			// long as the kernel did. As of core-go `7ef9f367`
+			// (SUBSCRIPTION §13.1) `subscribe` decides a DISCLOSURE VERDICT
+			// over the pattern under the caller's capability and stores
+			// both, so a record can be re-decided at load — and a context
+			// with no caller capability is now `500 internal_error:
+			// subscribe: no caller capability in the request context`.
+			//
+			// ⚠ The failure that led here printed `status=500` and nothing
+			// else for a day, and the diagnosis carried into a handoff as
+			// *"probably a stale rig, unverified"*. The kernel had written
+			// the sentence; the harness threw it away. `refusalOf` is now
+			// how this file reports a status (see refusal_text_test.go).
+			//
+			// The peer's own owner capability is the right one for a
+			// white-box call the peer makes about its own namespace: it is
+			// the subscriber's own (same identity), and it is what a
+			// dispatched `Subscribe` would carry here.
+			CallerCapability: ap.OwnerCapability(),
+			LocationIndex:    ap.peer.LocationIndex(),
+			Resource:         &types.ResourceTarget{Targets: []string{"workspace/data/*"}},
 			Included: map[hash.Hash]entity.Entity{
 				capEntity.ContentHash: capEntity,
 				sigEntity.ContentHash: sigEntity,
@@ -111,7 +130,11 @@ func TestSubscriptionExtensionDeliversThroughDispatch(t *testing.T) {
 		},
 	})
 	if err != nil || resp.Status != 200 {
-		t.Fatalf("subscribe: status=%d err=%v", resp.Status, err)
+		t.Fatalf("subscribe: %s (err=%v)\n"+
+			"  => this call hand-builds a HandlerContext, so a refusal here is as likely to be a "+
+			"stale rig as a product defect: compare against what the dispatcher populates "+
+			"(CallerCapability, ServeBound) before reading it as the latter.",
+			refusalOf(resp), err)
 	}
 
 	// Dispatched L1 put on a matching path. Traverses:
