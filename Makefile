@@ -296,6 +296,22 @@ doctor:
 	else \
 		echo "FAIL  IN_CONTAINER relabels or mounts the parent — see its comment"; fail=1; \
 	fi; \
+	printf '  %-22s ' "build cache mounts"; \
+	cf="$(CURDIR)/avalonia/Containerfile"; \
+	if [ ! -r "$$cf" ]; then \
+		echo "FAIL  cannot read avalonia/Containerfile — could not look is not clean"; fail=1; \
+	else \
+		total=$$(grep -c -e '--mount=type=cache' "$$cf"); \
+		unnamed=$$(grep -e '--mount=type=cache' "$$cf" | grep -vc -e 'id=entity-workbench-go-'); \
+		if [ "$$unnamed" -eq 0 ]; then echo "ok  $$total of $$total named id=entity-workbench-go-*"; \
+		else \
+			echo "FAIL  $$unnamed of $$total cache mount(s) in avalonia/Containerfile carry no id="; \
+			echo "  $(shell printf '%22s' '')     an unnamed cache mount is shared by every image on the"; \
+			echo "  $(shell printf '%22s' '')     host, and another project's build can poison ours (or ours"; \
+			echo "  $(shell printf '%22s' '')     theirs). fix:  --mount=type=cache,id=entity-workbench-go-<purpose>,..."; \
+			fail=1; \
+		fi; \
+	fi; \
 	printf '  %-22s ' "competing mounts"; \
 	grabbers=$$(for c in $$(podman ps -q 2>/dev/null); do \
 		podman inspect "$$c" --format '{{.Name}}|{{range .Mounts}}{{.Source}},{{end}}' 2>/dev/null; \
