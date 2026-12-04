@@ -285,10 +285,38 @@ const (
 // **Nothing is ambient** (R5): a host **[MUST NOT]** provide a service, a
 // mount, a handle or reach that the release did not declare and the person did
 // not grant.
+// # DRAFT 4 renamed every key here, and the renaming is the design
+//
+// DRAFT 3 had one vague `services` list beside `mounts` and `handles`. DRAFT 4
+// §6's rule is that **each key says what it gives the app**, so a person
+// reading a manifest cold can tell what was asked for without the document:
+//
+//	services: ["files", "workspace"]  →  files: true, workspace: true
+//	handles                           →  opens        (media OR ext, not media-only)
+//	—                                 →  folder_pick  (a folder, while the app runs)
+//
+// This repo's review of DRAFT 3 asked for exactly that split and arch adopted
+// all of it (`ROUTING-2026-11-04-c-entity-workbench-go-…` §3). The old
+// spellings are gone rather than aliased — see [Requests.UnknownKeys] for why
+// that costs nothing and reports itself.
 type Requests struct {
-	Services []string `cbor:"services,omitempty"`
-	Mounts   []Mount  `cbor:"mounts,omitempty"`
-	Handles  []Handle `cbor:"handles,omitempty"`
+	// Files is §6.1 — hand a file to the person, and take files they pick. A
+	// standing channel in both directions; a single pick for a single use
+	// needs no request at all (R5's second exception).
+	Files bool `cbor:"files,omitempty"`
+	// Workspace is §6.1 — the app's own bulk storage, **outside the entity
+	// system** (R17) and keyed by R12.
+	Workspace bool `cbor:"workspace,omitempty"`
+	// Mounts is §6.2 — standing folders, each named by a slot.
+	Mounts []Mount `cbor:"mounts,omitempty"`
+	// FolderPick is §6.4 — a folder the person picks **while the app runs,
+	// for that use**, at [AccessModeRead] or [AccessModeWrite]. The pick is
+	// the grant, and it ends with the run; an app wanting the same folder
+	// every time asks for a mount slot so the person sees a standing grant
+	// as one.
+	FolderPick string `cbor:"folder_pick,omitempty"`
+	// Opens is §6.3 — the kinds of file the app can open.
+	Opens []Opens `cbor:"opens,omitempty"`
 	// Reach is §7. Carried verbatim: its vocabulary is the network half of
 	// the convention and this host grants none of it, so decoding it into a
 	// shape would be inventing a reading of a field we never act on.
@@ -310,12 +338,52 @@ type Mount struct {
 	Why string `cbor:"why,omitempty"`
 }
 
-// Handle is §6.3 — a media type the app opens, and whether it may write the
+// Opens is §6.3 — a kind of file the app opens, and whether it may write that
 // file back.
-type Handle struct {
-	Media string   `cbor:"media"`
+//
+// ⚠ **`media` is OPTIONAL as of DRAFT 4, and that is a correction to how this
+// type used to read.** An entry carries `media`, `ext`, or both, and a host
+// **[MUST NOT]** supply a `media` an entry does not carry or drop an entry for
+// lacking one. The reasoning is worth keeping beside the field: an extension
+// is what a file actually carries and what a person sees, while a media type
+// is usually a host's guess FROM the extension — so a guessed declaration
+// differs between two hosts, and an app that opens `.m3u` playlists can now
+// say so by extension alone instead of inventing a media type.
+type Opens struct {
+	Media string   `cbor:"media,omitempty"`
 	Ext   []string `cbor:"ext,omitempty"`
 	Mode  string   `cbor:"mode"`
+}
+
+// Matches reports whether a file with this extension and media type matches
+// the entry, per §6.3: an extension compared **without the leading dot and
+// without regard to case**, and a `type/*` media type matching every subtype
+// of `type`. Either argument may be empty.
+//
+// Here rather than in a renderer because *Open with* is built from this
+// answer, and two surfaces computing it separately is how one of them ends up
+// offering an app a file it declared it cannot read.
+func (o Opens) Matches(ext, media string) bool {
+	ext = strings.ToLower(strings.TrimPrefix(ext, "."))
+	if ext != "" {
+		for _, e := range o.Ext {
+			if strings.ToLower(strings.TrimPrefix(e, ".")) == ext {
+				return true
+			}
+		}
+	}
+	if media == "" || o.Media == "" {
+		return false
+	}
+	media = strings.ToLower(media)
+	want := strings.ToLower(o.Media)
+	if want == media {
+		return true
+	}
+	if suffix, ok := strings.CutSuffix(want, "/*"); ok {
+		return strings.HasPrefix(media, suffix+"/")
+	}
+	return false
 }
 
 // The `access-mode` vocabulary (§6).
@@ -504,45 +572,139 @@ func (d Dataset) Validate() error {
 	return nil
 }
 
-// Validate enforces §6's shapes.
+// RequestDrop is one request entry this host will not provide, and why.
 //
-// ⚠ **An unknown SERVICE is ignored, not refused** (§6's `service` CDDL:
-// *unknown → not provided*). That is the opposite of `requires`, and the
-// difference is the design result §5.1 states once: a request names something
-// the entity system can refuse, a requirement names something only the runner
-// can. So an unrecognised service costs the app a feature; an unrecognised
-// requirement costs it the run.
-func (r Requests) Validate() error {
-	for i, m := range r.Mounts {
-		if !appNameRE.MatchString(m.Name) {
-			return NewError(400, "invalid_release",
-				fmt.Sprintf("mount %d requests slot %q, which is not an §6.2 slot-name (%s)",
-					i, m.Name, appNameRE))
-		}
-		if m.Mode != AccessModeRead && m.Mode != AccessModeWrite {
-			return NewError(400, "invalid_release",
-				fmt.Sprintf("mount slot %q declares mode %q; §6 admits %q and %q",
-					m.Name, m.Mode, AccessModeRead, AccessModeWrite))
-		}
-		if strings.Contains(m.Suggest, "/") {
-			return NewError(400, "invalid_release",
-				fmt.Sprintf("mount slot %q suggests %q; §6.2 makes `suggest` a hint for where a picker "+
-					"starts and NEVER a path", m.Name, m.Suggest))
-		}
-	}
-	for i, h := range r.Handles {
-		if h.Media == "" {
-			return NewError(400, "invalid_release",
-				fmt.Sprintf("handle %d names no media type", i))
-		}
-		if h.Mode != AccessModeRead && h.Mode != AccessModeWrite {
-			return NewError(400, "invalid_release",
-				fmt.Sprintf("handle %q declares mode %q; §6 admits %q and %q",
-					h.Media, h.Mode, AccessModeRead, AccessModeWrite))
-		}
-	}
-	return nil
+// It exists because §6 requires the host to **say** so: *"The host says why
+// the request was not provided."* A dropped request that nobody is told about
+// is an app silently missing a feature, which reads to the person as the app
+// being broken and to the publisher as the host being broken.
+type RequestDrop struct {
+	// Key is the §6 request key the entry came from (`mounts`, `opens`, …).
+	Key string
+	// Which identifies the entry inside its list — a slot name, a media type
+	// or extension list, or an index when it has no name.
+	Which string
+	// Why is the operator-facing reason.
+	Why string
 }
+
+// Drops lists the request entries this host will not provide.
+//
+// ⚠ **THIS REPLACED FOUR `400 invalid_release` REFUSALS, and the refusals were
+// wrong as of DRAFT 4.** §6 is explicit in three sentences that nothing under
+// `requests` refuses a release:
+//
+//	An unknown key ... is never a reason to refuse the release, so a
+//	misspelled request is a request for nothing.
+//	A request a host cannot read is not provided — never narrowed to one it
+//	can. ... The host says why the request was not provided.
+//	The unit dropped is the single entry: one mount, one opens entry, one
+//	origin — never the whole list or the whole `requests`.
+//
+// So a mount declaring an unreadable `mode` used to make [ReleaseFromEntity]
+// return `400 invalid_release` for the whole release — which is R4's own
+// prohibition in the one place this seat is supposed to demonstrate it, since
+// a release we hold and show is the entire posture `APP-4` measures here. A
+// bad entry now costs the app that entry.
+//
+// **Never narrowed is the load-bearing half.** Downgrading an unknown `mode`
+// to `read` would be a grant the person was never asked for, and it is the
+// intuitive repair, so it is named here rather than left to a reader's
+// judgement.
+func (r Requests) Drops() []RequestDrop {
+	var out []RequestDrop
+	for i, m := range r.Mounts {
+		switch {
+		case !appNameRE.MatchString(m.Name):
+			out = append(out, RequestDrop{"mounts", fmt.Sprintf("#%d %q", i, m.Name),
+				fmt.Sprintf("not an §6.2 slot-name (%s), so there is no slot to fill", appNameRE)})
+		case m.Mode != AccessModeRead && m.Mode != AccessModeWrite:
+			out = append(out, RequestDrop{"mounts", m.Name,
+				fmt.Sprintf("declares mode %q, which this host cannot read; §6 admits %q and %q, and "+
+					"a mode we cannot read is NOT narrowed to %q — that would grant what the person "+
+					"was never asked for", m.Mode, AccessModeRead, AccessModeWrite, AccessModeRead)})
+		case strings.Contains(m.Suggest, "/"):
+			out = append(out, RequestDrop{"mounts", m.Name,
+				fmt.Sprintf("suggests %q; §6.2 makes `suggest` a hint for where a picker starts and "+
+					"NEVER a path", m.Suggest)})
+		}
+	}
+	for i, o := range r.Opens {
+		which := o.Media
+		if which == "" {
+			which = strings.Join(o.Ext, ",")
+		}
+		if which == "" {
+			which = fmt.Sprintf("#%d", i)
+		}
+		switch {
+		case o.Media == "" && len(o.Ext) == 0:
+			out = append(out, RequestDrop{"opens", which,
+				"carries neither `media` nor `ext`; §6.3 [MUST]s at least one, so this entry " +
+					"is dropped as a publisher error"})
+		case o.Mode != AccessModeRead && o.Mode != AccessModeWrite:
+			out = append(out, RequestDrop{"opens", which,
+				fmt.Sprintf("declares mode %q; §6 admits %q and %q", o.Mode,
+					AccessModeRead, AccessModeWrite)})
+		}
+	}
+	if fp := r.FolderPick; fp != "" && fp != AccessModeRead && fp != AccessModeWrite {
+		out = append(out, RequestDrop{"folder_pick", fp,
+			fmt.Sprintf("§6.4 admits %q and %q", AccessModeRead, AccessModeWrite)})
+	}
+	return out
+}
+
+// Provided is `r` with every [Requests.Drops] entry removed — what a host
+// would actually act on.
+//
+// `files`, `workspace` and `reach` pass through: the first two are booleans
+// with nothing to be malformed about, and `reach` is carried verbatim because
+// this host grants none of it (§7 enforcement is per payload kind, and ours
+// runs nothing).
+func (r Requests) Provided() Requests {
+	dropped := map[string]map[string]bool{}
+	for _, d := range r.Drops() {
+		if dropped[d.Key] == nil {
+			dropped[d.Key] = map[string]bool{}
+		}
+		dropped[d.Key][d.Which] = true
+	}
+	out := Requests{Files: r.Files, Workspace: r.Workspace, Reach: r.Reach}
+	for i, m := range r.Mounts {
+		if dropped["mounts"][m.Name] || dropped["mounts"][fmt.Sprintf("#%d %q", i, m.Name)] {
+			continue
+		}
+		out.Mounts = append(out.Mounts, m)
+	}
+	for i, o := range r.Opens {
+		which := o.Media
+		if which == "" {
+			which = strings.Join(o.Ext, ",")
+		}
+		if which == "" {
+			which = fmt.Sprintf("#%d", i)
+		}
+		if dropped["opens"][which] {
+			continue
+		}
+		out.Opens = append(out.Opens, o)
+	}
+	if len(dropped["folder_pick"]) == 0 {
+		out.FolderPick = r.FolderPick
+	}
+	return out
+}
+
+// Validate is retained and now reports nothing, because §6 gives it nothing
+// to report: every malformed unit under `requests` is an entry-level drop
+// ([Requests.Drops]) and none of them refuses the release.
+//
+// Kept rather than deleted so that a caller doing the right thing — validating
+// a release before acting on it — does not silently stop calling something.
+// It returns `nil` on purpose, and the godoc says so, which is the difference
+// between a stub and a hole.
+func (r Requests) Validate() error { return nil }
 
 // RunRefusal answers *may this host run this release* and returns the reason
 // it may not — `nil` meaning it may.
@@ -617,7 +779,6 @@ func (d CatalogData) Validate() error {
 			"catalog declares no content_namespace; §3 makes it where every blob a listed release "+
 				"names is bound on the live road")
 	}
-	seen := make(map[string]struct{}, len(d.Entries))
 	for i, e := range d.Entries {
 		if !appNameRE.MatchString(e.ID) {
 			return NewError(400, "invalid_catalog",
@@ -629,18 +790,56 @@ func (d CatalogData) Validate() error {
 				fmt.Sprintf("catalog entry %q names no release; R3 makes the entry's release "+
 					"authoritative and a zero hash names nothing", e.ID))
 		}
-		// Not a rule in DRAFT 3, and flagged as a measurement rather than
-		// quoted as one: two rows for one `id` make "the current release"
-		// ambiguous inside a single publisher, which R1's identity
-		// `{publisher, id}` cannot disambiguate. Refused here, and routed.
-		if _, dup := seen[e.ID]; dup {
-			return NewError(400, "invalid_catalog",
-				fmt.Sprintf("catalog lists id %q twice; `{publisher, id}` is the app identity (R1), so "+
-					"two rows name one app and neither is `the current release`", e.ID))
-		}
-		seen[e.ID] = struct{}{}
 	}
 	return nil
+}
+
+// DuplicateIDs lists each `id` the catalog carries more than once.
+//
+// ⭐ **Arch ruled our ask (DRAFT 4 §2.4): a catalog [MUST NOT] list an `id`
+// twice, and a reader treats a duplicate as a publisher error FOR THAT `id`
+// ONLY — not the whole catalog.** They then asked us to check that our own
+// refusal was per-`id`, and ⛔ **it was not**: [CatalogData.Validate] returned
+// `400 invalid_catalog` on the first duplicate, so one bad row took down every
+// other app in the catalog. Moved here, where the unit is the id.
+//
+// The refusal itself was ours before it was a rule — two rows for one `id`
+// make *the current release* ambiguous inside one publisher, which R1's
+// `{publisher, id}` identity cannot disambiguate — and it survived the ruling
+// unchanged in substance. Only its blast radius was wrong.
+func (d CatalogData) DuplicateIDs() []string {
+	count := make(map[string]int, len(d.Entries))
+	for _, e := range d.Entries {
+		count[e.ID]++
+	}
+	var dups []string
+	for _, e := range d.Entries {
+		if count[e.ID] > 1 && !containsString(dups, e.ID) {
+			dups = append(dups, e.ID)
+		}
+	}
+	return dups
+}
+
+// UsableEntries is the catalog's rows with every duplicated `id` dropped.
+//
+// **All rows for a duplicated id go, not the first or the last.** §2.4 makes
+// the entry's release authoritative and gives a reader no tie-break, so
+// picking one is a reader inventing the answer — and two hosts would invent
+// different ones on the same input, which is the divergence our ask was about.
+func (d CatalogData) UsableEntries() []CatalogEntry {
+	dups := d.DuplicateIDs()
+	if len(dups) == 0 {
+		return d.Entries
+	}
+	out := make([]CatalogEntry, 0, len(d.Entries))
+	for _, e := range d.Entries {
+		if containsString(dups, e.ID) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // Validate enforces §2.5's shape — the two reference TAGS above all.

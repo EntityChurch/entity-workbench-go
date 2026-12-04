@@ -46,34 +46,28 @@ import (
 // putting the test here keeps `fetch`'s module requirements free of
 // `ext` — the dependency `entity-fetch` exists to avoid.
 //
-// # What it currently measures: a live divergence, not agreement
+// # What it measures: AGREEMENT, as of 2026-11-04
 //
-// Run against `entity-browser-rust`'s frozen federation, **core-go's
-// backend cannot resolve a single name.** It fails inside its own
-// binding decode:
+// Both resolvers resolve all four of `entity-browser-rust`'s names to the
+// same peer-ids, and both refuse the same substitution. That is the state
+// `TestBothResolversAgreeOnEveryRustName` pins.
 //
-//	peerissued: decode binding: hash unmarshal:
-//	cbor: cannot unmarshal map into Go value of type []uint8
-//
-// The cause is `transports`, which EXTENSION-REGISTRY §3 declares as
-// `[<endpoint per NETWORK §6.5>]`. `entity-core-rust` reads it as
-// `Vec<Value>` (opaque, passed through) and their emitter writes whole
-// http-poll profiles inline; core-go's `types.BindingData` fixes it to
-// `[]hash.Hash`. So a Go peer pinning a Rust registry gets a CBOR error
-// rather than a resolution — for every name, on the only live federation
-// in this cohort.
-//
-// Routed as `docs/outbox/REGISTRY-BINDING-TRANSPORTS-DIVERGENCE-2026-08-21.md`.
-// The tests below pin the divergence as *measured state*: they fail if
-// it widens AND they fail if it silently closes, because the day
-// core-go can decode these bindings is the day this file goes back to
-// asserting full agreement and the packet gets closed.
+// ⚠ **It measured a divergence instead, for sixteen weeks.** The 2026-08
+// fixture carried `transports` as endpoint objects inline, which core-go's
+// `types.BindingData` — fixing the field to `[]hash.Hash` — could not
+// decode, so a Go peer pinning a Rust registry got
+// `decode binding: hash unmarshal` for every name. `EXTENSION-REGISTRY`
+// §246 ruled for hashes on 2026-08-21 (`[MUST, v1.21]`, our reading) and
+// the emitter followed, but the fixture was frozen with the old form, so
+// the test standing in for agreement could not tell that it was obsolete.
+// `docs/outbox/REGISTRY-BINDING-TRANSPORTS-DIVERGENCE-2026-08-21.md` is
+// closed by the re-cut, not by an argument.
 //
 // Tier: integration + cross-implementation differential.
 
 const (
 	diffRegistryPeer = "2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr"
-	diffFixtureRoot  = "../fetch/testdata/crossimpl-rust-federation"
+	diffFixtureRoot  = "../fetch/testdata/crossimpl-rust-registry-federation"
 )
 
 var diffNames = map[string]string{
@@ -215,69 +209,76 @@ func TestOurResolverResolvesEveryRustName(t *testing.T) {
 	}
 }
 
-// TestKernelCannotDecodeARustBinding pins the divergence.
+// TestBothResolversAgreeOnEveryRustName — **the assertion this file was
+// built for, live again after sixteen weeks of standing in for it.**
 //
-// **This test failing is good news in one direction and bad in the
-// other, and it says which.** If core-go starts resolving these
-// bindings, the packet is answered: delete this test, restore full
-// agreement assertions, and close
-// `docs/outbox/REGISTRY-BINDING-TRANSPORTS-DIVERGENCE-2026-08-21.md`. If it
-// starts failing for a *different* reason, the divergence moved and the
-// packet is stale.
+// Two independently-written §6a.4 resolvers, one set of bytes neither of
+// them authored, same clock, same answer for every name. That is the only
+// place in this repo where resolution agreement is a MEASUREMENT rather
+// than an expectation.
 //
-// # THE DIVERGENCE CLOSED ON 2026-09-09 AND THIS TEST CANNOT NOTICE
+// # What used to be here, and why its replacement is the whole point
 //
-// `EXTENSION-REGISTRY` §246 ruled it on 2026-08-21 — `[MUST, v1.21]`,
-// hashes and not endpoint objects, our reading — and core-rust is
-// conformant. Measured at the live federation the same day with
-// `make consume-live`: `transport carried hash in the binding`, on a
-// binding reissued 2026-08-24.
+// `TestKernelCannotDecodeARustBinding` pinned a real divergence: the
+// 2026-08 fixture carried `transports` as **endpoint objects inline**,
+// `entity-core-rust` read them as opaque values and passed them through,
+// and core-go's `types.BindingData` fixes the field to `[]hash.Hash` — so
+// a Go peer pinning a Rust registry got `decode binding: hash unmarshal`
+// for every name. Routed as
+// `docs/outbox/REGISTRY-BINDING-TRANSPORTS-DIVERGENCE-2026-08-21.md`.
 //
-// **So the exit condition written above is unreachable by construction.**
-// This fixture is FROZEN, and those bytes carry the inline form forever;
-// core-go will never resolve them however conformant everyone becomes.
-// The test will keep passing, in perpetuity, as a monument to a defect
-// that no longer exists — and, worse, the full agreement assertions it
-// disabled are the thing actually worth having, since they are the only
-// place two independent resolvers are required to agree on one set of
-// bytes.
+// `EXTENSION-REGISTRY` §246 then ruled it on 2026-08-21 — hashes, not
+// endpoint objects, `[MUST, v1.21]`, our reading — and the emitter
+// followed. **But the test could not notice**, because its exit condition
+// was checkable only against bytes it owned, and those bytes were frozen
+// with the inline form in them forever. It passed for sixteen weeks as a
+// monument to a defect that no longer existed, while the agreement
+// assertions it displaced stayed switched off.
 //
-// The action is a RE-CUT, not a deletion: re-emit the fixture from a
-// current `entity-browser-rust` federation, restore the agreement
-// assertions, and drop the vacuity caveat on
-// `TestBothResolversRefuseASubstitutedBinding` below. Kept until then,
-// because deleting it first would leave the differential harness with no
-// coverage at all in the window between.
+// ⭐ **The 2026-11-04 re-cut is what retired it**, in the one way available:
+// new bytes, carrying the by-hash form, on which core-go resolves all four
+// names. The test went red with its own retirement instructions and this is
+// them, carried out.
 //
-// **Generalisation worth more than the fix: a self-retiring test whose
-// retirement depends on data the test itself owns can never retire.**
-// The exit condition has to be checkable against something that moves.
-func TestKernelCannotDecodeARustBinding(t *testing.T) {
+// **The generalisation outlived the bug and belongs in the charter: a
+// self-retiring test whose exit condition depends on data the test itself
+// owns can never retire.** The condition has to be checkable against
+// something that moves — here, a fixture with an upstream.
+func TestBothResolversAgreeOnEveryRustName(t *testing.T) {
 	srv := diffServer(t, nil)
 	be, hctx := kernelBackend(t, srv.URL)
+	ours := ourRegistry(t, srv.URL)
 
-	for name := range diffNames {
-		v := askKernel(be, hctx, name)
-		if v.resolved {
-			t.Fatalf("core-go RESOLVED %s → %s. The transports divergence has closed: restore the "+
-				"full agreement assertions in this file, delete this test, and close "+
-				"docs/outbox/REGISTRY-BINDING-TRANSPORTS-DIVERGENCE-2026-08-21.md", name, v.peerID)
+	for name, wantPeer := range diffNames {
+		kernel := askKernel(be, hctx, name)
+		if kernel.err != nil {
+			t.Errorf("%s: core-go failed where it used to fail at `decode binding` — if this is "+
+				"`decode binding` again the fixture has regressed to the inline `transports` "+
+				"form; any other error is a NEW divergence and wants measuring before it is "+
+				"explained: %v", name, kernel.err)
+			continue
 		}
-		if v.err == nil {
-			t.Fatalf("%s: core-go returned a clean not_found rather than a decode failure — the "+
-				"divergence has MOVED (it used to fail inside the binding decode); re-measure "+
-				"before trusting the packet", name)
+		if !kernel.resolved {
+			t.Errorf("%s: core-go reported not_found for a name the registry carries", name)
+			continue
 		}
-		if !strings.Contains(v.err.Error(), "decode binding") {
-			t.Errorf("%s: core-go failed as %q; the pinned divergence is a `decode binding` "+
-				"failure on `transports`", name, v.err)
+		if kernel.peerID != wantPeer {
+			t.Errorf("%s: core-go → %s, MAPPING.txt says %s", name, kernel.peerID, wantPeer)
 		}
-		// Step 1 DID find the pointer — the failure is the body, not the
-		// name. Stated because "core-go can't find these names" and
-		// "core-go can't read these bindings" are different bug reports
-		// and only the second one is true.
-		if !v.foundPointer {
-			t.Errorf("%s: core-go did not locate the by-name pointer at all", name)
+
+		got, err := ours.Resolve(context.Background(), name)
+		if err != nil {
+			t.Errorf("%s: ours failed where core-go succeeded: %v", name, err)
+			continue
+		}
+		// The agreement, stated as agreement rather than as two separate
+		// expectations both happening to hold. A resolver pair that both
+		// resolve to the WRONG peer is caught by the MAPPING.txt checks;
+		// this is the one that catches them resolving to different ones.
+		if got.PeerID() != kernel.peerID {
+			t.Errorf("%s: THE TWO RESOLVERS DISAGREE — core-go → %s, ours → %s. The same name "+
+				"resolves differently depending on which surface the user opened",
+				name, kernel.peerID, got.PeerID())
 		}
 	}
 }
@@ -287,13 +288,14 @@ func TestKernelCannotDecodeARustBinding(t *testing.T) {
 // Agreement on an honest origin is cheap: a resolver that skips every
 // check agrees too. What has to match is the REFUSAL.
 //
-// **And there is a caveat this test states rather than hides.** While
-// the decode divergence stands, core-go refuses this substitution for
-// the wrong reason — it refuses *everything* from this registry — so its
-// half of this assertion is currently vacuous. Ours is not: it is
-// checked against the specific §6a.4 association failure. When the
-// divergence closes, core-go's half becomes meaningful and this comment
-// comes out.
+// ⭐ **Both halves are meaningful as of the 2026-11-04 re-cut.** Until
+// then core-go refused this substitution for the wrong reason — it refused
+// *everything* from this registry, on the decode divergence — so its half
+// was vacuous and said so. It now resolves this registry's honest bindings
+// (`TestBothResolversAgreeOnEveryRustName`), which is what makes its
+// refusal here evidence of the association check rather than of the
+// decode failure. The anti-vacuity arm is in the other test, by
+// construction: a resolver that refuses everything fails it.
 func TestBothResolversRefuseASubstitutedBinding(t *testing.T) {
 	swapped := filepath.Join(diffFixtureRoot, "registry", diffRegistryPeer,
 		"system", "registry", "binding", "by-name", "lab.entitychurch.org.bin")

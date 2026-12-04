@@ -463,7 +463,7 @@ func TestDatasetIndex_KeyRules(t *testing.T) {
 // app identity (R1), so two rows name one app and neither is *the current
 // release*. Recorded as a measurement, and routed as an ask rather than
 // presented as a rule.
-func TestCatalog_ShapeAndTheDuplicateIDWeRefuse(t *testing.T) {
+func TestCatalog_ShapeAndTheDuplicateIDIsDroppedPerID(t *testing.T) {
 	relA := mustHash(t, "release A")
 	relB := mustHash(t, "release B")
 
@@ -514,33 +514,64 @@ func TestCatalog_ShapeAndTheDuplicateIDWeRefuse(t *testing.T) {
 			{ID: "calculator", Release: relB},
 		},
 	}
-	if err := dup.Validate(); err == nil {
-		t.Error("a catalog listing one id twice was accepted; this refusal is ours and not DRAFT 3's, " +
-			"and it is routed as an ask")
+	// ⭐ **DRAFT 4 §2.4 ruled our ask, and the ruling moved the UNIT.** A
+	// catalog [MUST NOT] list an `id` twice, and a reader treats a duplicate as
+	// a publisher error *for that `id` only*. Our refusal predated the rule and
+	// was per-CATALOG: `Validate` returned `400 invalid_catalog`, so one
+	// duplicated row took down every other app the publisher listed.
+	dup.Entries = append(dup.Entries, CatalogEntry{ID: "notepad", Release: relB})
+	if err := dup.Validate(); err != nil {
+		t.Errorf("a catalog with one duplicated id was REFUSED WHOLE; §2.4 drops the id, not the "+
+			"catalog: %v", err)
+	}
+	if got := dup.DuplicateIDs(); len(got) != 1 || got[0] != "calculator" {
+		t.Errorf("DuplicateIDs = %v, want [calculator]", got)
+	}
+	usable := dup.UsableEntries()
+	if len(usable) != 1 || usable[0].ID != "notepad" {
+		t.Errorf("UsableEntries = %+v, want the one unambiguous row (notepad)", usable)
+	}
+	// Both rows for the duplicated id go. Picking one would be this reader
+	// inventing a tie-break §2.4 does not give, and two hosts would invent
+	// different ones on the same bytes — which is what the ask was about.
+	for _, e := range usable {
+		if e.ID == "calculator" {
+			t.Error("a duplicated id survived in UsableEntries; neither row is `the current release`")
+		}
 	}
 }
 
-// §6 — the request shapes, and the asymmetry between an unknown SERVICE and an
-// unknown REQUIREMENT.
+// §6 — the DRAFT 4 request keys, and the asymmetry between an unreadable
+// REQUEST and an unknown REQUIREMENT.
 //
-// ⭐ **This is the pair that is easy to implement backwards.** §6's CDDL says
-// an unknown service is *not provided* — ignored. §5.1 says an unknown
-// requirement means *do not run* — fails closed. A validator that treats them
-// alike breaks one of them, and which one it breaks decides whether an app
-// loses a feature or loses the run.
-func TestRequests_UnknownServiceIsIgnoredWhileUnknownRequirementRefuses(t *testing.T) {
+// ⭐ **This is the pair that is easy to implement backwards.** §6 says a
+// request a host cannot read is *not provided*, entry by entry, and never a
+// reason to refuse the release. §5.1 says an unknown requirement means *do not
+// run* — fails closed. A validator that treats them alike breaks one of them,
+// and which one it breaks decides whether an app loses a feature or loses the
+// run.
+//
+// ⛔ **We had it backwards for the request half until DRAFT 4 landed**, and the
+// shape of the error is worth naming because it is the attractive one: the
+// checks were real §6 shape rules, they were enforced the only way a decoder
+// usually can, and enforcing them there made a well-formed release
+// `400 invalid_release`. R4's *hold and show* is this seat's whole
+// demonstration, so refusing a release over one mount's spelling was the
+// failure in the place we are supposed to be the proof against it.
+func TestRequests_AnUnreadableRequestDropsOneEntryWhileAnUnknownRequirementRefusesTheRun(t *testing.T) {
 	rel := goodRelease(t)
 	rel.Requests = &Requests{
-		Services: []string{"datasets", "a-service-from-the-future"},
-		Mounts:   []Mount{{Name: "music", Mode: AccessModeRead, Suggest: "Music", Why: "to play your library"}},
-		Handles:  []Handle{{Media: "audio/flac", Ext: []string{"flac"}, Mode: AccessModeRead}},
+		Files:      true,
+		Workspace:  true,
+		FolderPick: AccessModeRead,
+		Mounts:     []Mount{{Name: "music", Mode: AccessModeRead, Suggest: "Music", Why: "to play your library"}},
+		Opens:      []Opens{{Media: "audio/flac", Ext: []string{"flac"}, Mode: AccessModeRead}},
 	}
 	if err := rel.Validate(); err != nil {
-		t.Fatalf("an unknown SERVICE made the release invalid; §6 makes it `not provided`, not a "+
-			"refusal: %v", err)
+		t.Fatalf("a well-formed DRAFT 4 request set made the release invalid: %v", err)
 	}
-	if err := rel.RunRefusal([]string{PayloadKindWebDocument}, nil); err != nil {
-		t.Errorf("a release whose only oddity is an unknown service was not run: %v", err)
+	if drops := rel.Requests.Drops(); len(drops) != 0 {
+		t.Errorf("a well-formed request set reported drops: %+v", drops)
 	}
 
 	// The requirement side of the same release refuses. Same bytes otherwise.
@@ -548,29 +579,93 @@ func TestRequests_UnknownServiceIsIgnoredWhileUnknownRequirementRefuses(t *testi
 	withReq.Requires = []string{"a-requirement-from-the-future"}
 	if err := withReq.RunRefusal([]string{PayloadKindWebDocument}, nil); err == nil {
 		t.Error("an unknown REQUIREMENT did not refuse the run; §5.1 fails closed, and this is the " +
-			"exact asymmetry with services that an implementation gets backwards")
+			"exact asymmetry with requests that an implementation gets backwards")
 	}
 
-	badMode := goodRelease(t)
-	badMode.Requests = &Requests{Mounts: []Mount{{Name: "music", Mode: "readwrite"}}}
-	if err := badMode.Validate(); err == nil {
-		t.Error("a mount declaring mode `readwrite` was accepted; §6 admits `read` and `write`")
+	// Every one of these used to be a 400 on the whole release.
+	for _, tc := range []struct {
+		what  string
+		req   Requests
+		key   string
+		which string
+	}{
+		{"a mode this host cannot read", Requests{
+			Mounts: []Mount{{Name: "music", Mode: "readwrite"}}}, "mounts", "music"},
+		{"a slot name that is not a slot name", Requests{
+			Mounts: []Mount{{Name: "My Music", Mode: AccessModeRead}}}, "mounts", `#0 "My Music"`},
+		{"a suggest that is a PATH", Requests{
+			Mounts: []Mount{{Name: "music", Mode: AccessModeRead, Suggest: "/home/me/Music"}}}, "mounts", "music"},
+		{"an opens entry with neither media nor ext", Requests{
+			Opens: []Opens{{Mode: AccessModeRead}}}, "opens", "#0"},
+		{"a folder_pick mode out of vocabulary", Requests{
+			FolderPick: "readwrite"}, "folder_pick", "readwrite"},
+	} {
+		held := goodRelease(t)
+		held.Requests = &tc.req
+		if err := held.Validate(); err != nil {
+			t.Errorf("%s REFUSED THE RELEASE: %v", tc.what, err)
+			continue
+		}
+		drops := tc.req.Drops()
+		if len(drops) != 1 || drops[0].Key != tc.key || drops[0].Which != tc.which {
+			t.Errorf("%s: drops = %+v, want one on %s/%s", tc.what, drops, tc.key, tc.which)
+			continue
+		}
+		if drops[0].Why == "" {
+			t.Errorf("%s: the drop carries no reason, and §6 requires the host to say why", tc.what)
+		}
 	}
 
-	badSlot := goodRelease(t)
-	badSlot.Requests = &Requests{Mounts: []Mount{{Name: "My Music", Mode: AccessModeRead}}}
-	if err := badSlot.Validate(); err == nil {
-		t.Error("a mount slot named `My Music` was accepted; §6.2's slot-name is lowercase-and-dashes")
+	// Never narrowed: an unreadable mode loses the mount, it does not become
+	// `read`. This is the repair an implementer reaches for, and it grants
+	// what the person was never asked for.
+	unreadable := Requests{Mounts: []Mount{
+		{Name: "music", Mode: "readwrite"},
+		{Name: "photos", Mode: AccessModeRead},
+	}}
+	provided := unreadable.Provided()
+	if len(provided.Mounts) != 1 || provided.Mounts[0].Name != "photos" {
+		t.Fatalf("Provided().Mounts = %+v, want only the readable one", provided.Mounts)
+	}
+	for _, m := range provided.Mounts {
+		if m.Name == "music" {
+			t.Errorf("the unreadable mount was provided as mode %q — §6 forbids narrowing it", m.Mode)
+		}
+	}
+}
+
+// §6.3 — a file matches an opens entry by EXTENSION or by media type, and
+// `media` is optional.
+//
+// This is the review item of ours arch adopted: an app that opens `.m3u`
+// playlists can declare that by extension alone rather than inventing a media
+// type, because an extension is what a file carries and what a person sees
+// while a media type is usually the host's guess from the extension — so a
+// guessed declaration differs between two hosts on identical bytes.
+func TestOpens_MatchesByExtensionOrMediaAndMediaIsOptional(t *testing.T) {
+	extOnly := Opens{Ext: []string{"m3u", ".M3U8"}, Mode: AccessModeRead}
+	if drops := (Requests{Opens: []Opens{extOnly}}).Drops(); len(drops) != 0 {
+		t.Fatalf("an ext-only entry was dropped; DRAFT 4 makes `media` optional: %+v", drops)
+	}
+	for _, ext := range []string{"m3u", ".m3u", "M3U", "m3u8"} {
+		if !extOnly.Matches(ext, "") {
+			t.Errorf("%q did not match; extensions compare without the leading dot and without "+
+				"regard to case", ext)
+		}
+	}
+	if extOnly.Matches("mp3", "audio/mpeg") {
+		t.Error("an unrelated file matched an ext-only entry")
 	}
 
-	pathSuggest := goodRelease(t)
-	pathSuggest.Requests = &Requests{
-		Mounts: []Mount{{Name: "music", Mode: AccessModeRead, Suggest: "/home/me/Music"}},
+	wildcard := Opens{Media: "audio/*", Mode: AccessModeRead}
+	if !wildcard.Matches("", "audio/flac") {
+		t.Error("`audio/*` did not match `audio/flac`; a type/* media type matches every subtype")
 	}
-	if err := pathSuggest.Validate(); err == nil {
-		t.Error("a mount suggesting a PATH was accepted; §6.2 makes `suggest` a hint for where a " +
-			"picker starts and never a path — the whole reason an app names a slot is that it must " +
-			"not name a place in someone else's files")
+	if wildcard.Matches("", "video/mp4") {
+		t.Error("`audio/*` matched a video media type")
+	}
+	if wildcard.Matches("flac", "") {
+		t.Error("a media-only entry matched on extension alone — it carries no `ext` to match")
 	}
 }
 

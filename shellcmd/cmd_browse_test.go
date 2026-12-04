@@ -25,7 +25,7 @@ import (
 // Tier: integration (real HTTP, real verification, another impl's bytes).
 
 const (
-	fedRoot         = "../fetch/testdata/crossimpl-rust-federation"
+	fedRoot         = "../fetch/testdata/crossimpl-rust-registry-federation"
 	fedRegistryPeer = "2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr"
 )
 
@@ -78,19 +78,30 @@ func browseShell(t *testing.T) *Shell {
 //
 // The shell's browser runs on the real clock (there is no operator flag
 // to move it, and inventing one to make a test pass would be inventing a
-// surface). The frozen federation's bindings carry a real 30-day TTL, so
-// after it lapses every one of these tests fails at `binding freshness`
-// — correctly, and for a reason that has nothing to do with the code
+// surface). The frozen federation's bindings carry a real TTL, so after it
+// lapses every one of these tests fails at `binding freshness` —
+// correctly, and for a reason that has nothing to do with the code
 // under test. `fetch`'s TestFedExpiredBindingIsRefused is where the
 // expiry check itself is measured, on a clock it controls.
+//
+// ⏳ **The current corpus expires 2027-10-02** (pinned `issued_at`
+// 2026-10-02 + a 365-day TTL). The previous one carried the 30-day
+// operational default and sat expired for six weeks, red for a date rather
+// than a defect — which is why the re-cut took their **committed** vectors
+// corpus (`tests/fixtures/registry-federation`, regenerable with `make
+// federation-vectors`) instead of another copy of their gitignored
+// `dist-federation/` build artifact. A fixture copied from bytes no commit
+// contains cannot be diffed against anything, so drift in it is
+// undetectable; ours is now byte-identical to a path in their git.
 func requireFixtureUnexpired(t *testing.T, out string) {
 	t.Helper()
 	if strings.Contains(out, "FAIL ] binding freshness") ||
 		strings.Contains(out, "past issued_at + ttl") {
-		t.Fatalf("the frozen crossimpl-rust-federation fixture's bindings have EXPIRED — this is " +
-			"the fixture asking to be re-cut, not a regression here. Take a fresh `make federation` " +
-			"emission from entity-browser-rust into fetch/testdata/crossimpl-rust-federation and " +
-			"update its README's date and revision.")
+		t.Fatalf("the crossimpl-rust-registry-federation fixture's bindings have EXPIRED — this " +
+			"is the fixture asking to be re-cut, not a regression here. In entity-browser-rust " +
+			"run `make federation-vectors`, then copy tests/fixtures/registry-federation over " +
+			"fetch/testdata/crossimpl-rust-registry-federation and update crossimpl-rust-registry-federation-PROVENANCE.md's cut " +
+			"date, expiry date and upstream commit.")
 	}
 }
 

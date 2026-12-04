@@ -305,16 +305,49 @@ func LocalFilesUnmount(peerHandle C.int64_t, rootName *C.char) (result *C.char) 
 // bindings, and a surface that says "removed 12" without saying which
 // twelve is asking the operator to trust a destructive operation they
 // cannot inspect.
+//
+// `sourceHeld` and `sourceConflicted` carry the paths the sweep declined to
+// touch (DOMAIN-LOCAL-FILES DRAFT 3 §8). They are on the DTO for the same
+// reason the removals are: a sweep that held a path reports counts identical
+// to a sweep with nothing to do, and the panel would then show a successful
+// reconciliation for a folder that has stopped converging.
 type localFilesSweepResultDTO struct {
-	OK              bool     `json:"ok"`
-	Error           string   `json:"error"`
-	RootName        string   `json:"rootName"`
-	FilesystemFiles int      `json:"filesystemFiles"`
-	SourcePresent   int      `json:"sourcePresent"`
-	SourceRemoved   []string `json:"sourceRemoved"`
-	TargetRemoved   []string `json:"targetRemoved"`
-	Added           int      `json:"added"`
-	AddErrors       []string `json:"addErrors"`
+	OK               bool     `json:"ok"`
+	Error            string   `json:"error"`
+	RootName         string   `json:"rootName"`
+	FilesystemFiles  int      `json:"filesystemFiles"`
+	SourcePresent    int      `json:"sourcePresent"`
+	SourceRemoved    []string `json:"sourceRemoved"`
+	TargetRemoved    []string `json:"targetRemoved"`
+	SourceHeld       []string `json:"sourceHeld"`
+	SourceConflicted []string `json:"sourceConflicted"`
+	Added            int      `json:"added"`
+	AddErrors        []string `json:"addErrors"`
+}
+
+// localFilesPendingDTO is one root's disk-state record for the GUI.
+type localFilesPendingDTO struct {
+	OK       bool                      `json:"ok"`
+	Error    string                    `json:"error"`
+	RootName string                    `json:"rootName"`
+	Full     bool                      `json:"full"`
+	Limit    int                       `json:"limit"`
+	Entries  []localFilesPendingRowDTO `json:"entries"`
+}
+
+// localFilesPendingRowDTO is one refused write.
+//
+// `summary` is composed in `workbench`, not here: the sentence an operator
+// reads about a refused write is model logic and must be identical in the
+// shell and the GUI (AGENTS.md — workbench is the brain, renderers are thin).
+type localFilesPendingRowDTO struct {
+	TreePath     string `json:"treePath"`
+	DiskState    string `json:"diskState"`
+	Refusal      string `json:"refusal"`
+	SourcePeerID string `json:"sourcePeerId"`
+	AtMillis     uint64 `json:"atMillis"`
+	Attempts     uint32 `json:"attempts"`
+	Summary      string `json:"summary"`
 }
 
 //export LocalFilesSweep
@@ -338,13 +371,15 @@ func LocalFilesSweep(peerHandle C.int64_t, rootName *C.char, addMissing C.int64_
 	}
 
 	dto := localFilesSweepResultDTO{
-		OK:              true,
-		RootName:        root,
-		FilesystemFiles: res.FilesystemFiles,
-		SourcePresent:   res.SourcePresent,
-		SourceRemoved:   nonNilStrings(res.SourceRemoved),
-		TargetRemoved:   nonNilStrings(res.TargetRemoved),
-		AddErrors:       []string{},
+		OK:               true,
+		RootName:         root,
+		FilesystemFiles:  res.FilesystemFiles,
+		SourcePresent:    res.SourcePresent,
+		SourceRemoved:    nonNilStrings(res.SourceRemoved),
+		TargetRemoved:    nonNilStrings(res.TargetRemoved),
+		SourceHeld:       nonNilStrings(res.SourceHeld),
+		SourceConflicted: nonNilStrings(res.SourceConflicted),
+		AddErrors:        []string{},
 	}
 	if int64(addMissing) != 0 {
 		added, errs, err := wb.IngestMissingFiles(hp.AppPeer, root)
@@ -357,6 +392,43 @@ func LocalFilesSweep(peerHandle C.int64_t, rootName *C.char, addMissing C.int64_
 		dto.AddErrors = nonNilStrings(errs)
 	}
 	return C.CString(marshalOrError(dto, "local-files sweep"))
+}
+
+//export LocalFilesPending
+func LocalFilesPending(peerHandle C.int64_t, rootName *C.char, clear C.int64_t) (result *C.char) {
+	defer recoverToErrorEnvelope("LocalFilesPending", &result)
+	if manager == nil {
+		return C.CString(errNotInit)
+	}
+	hp := manager.Get(int64(peerHandle))
+	if hp == nil {
+		return C.CString(errBadPeer)
+	}
+	root := C.GoString(rootName)
+	pend := wb.PendingWritesFor(hp.AppPeer, root)
+	entries := pend.List()
+	dto := localFilesPendingDTO{
+		OK:       true,
+		RootName: root,
+		Full:     pend.Full(),
+		Limit:    wb.PendingWriteLimit,
+		Entries:  []localFilesPendingRowDTO{},
+	}
+	for _, e := range entries {
+		dto.Entries = append(dto.Entries, localFilesPendingRowDTO{
+			TreePath:     e.TreePath,
+			DiskState:    string(e.DiskState),
+			Refusal:      e.Refusal,
+			SourcePeerID: e.SourcePeerID,
+			AtMillis:     e.AtMillis,
+			Attempts:     e.Attempts,
+			Summary:      e.Summary(),
+		})
+	}
+	if int64(clear) != 0 {
+		pend.Clear()
+	}
+	return C.CString(marshalOrError(dto, "local-files pending"))
 }
 
 //export LocalFilesDefaultExclude

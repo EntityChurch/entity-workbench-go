@@ -18,10 +18,12 @@ import (
 
 // registry_test.go — hop 1, against another implementation's bytes.
 //
-// The fixture is `entity-browser-rust`'s `make federation` emission,
-// frozen: a static registry signing four names, and the four static
-// domains those names point at, each under its own key. Provenance is in
-// testdata/crossimpl-rust-federation/README.md.
+// The fixture is `entity-browser-rust`'s COMMITTED vectors corpus
+// (`make federation-vectors`): a static registry signing four names, and
+// the four static domains those names point at, each under its own key.
+// Provenance — including the expiry, which is a property of the bytes
+// rather than of the copy — is in
+// testdata/crossimpl-rust-registry-federation-PROVENANCE.md.
 //
 // **What makes these tests worth their runtime is the negative
 // controls.** A resolver that returns the right peer-id for four names
@@ -41,7 +43,7 @@ const (
 	fedLab          = "2KEb7HgmoCRF1VpNeCYusiubnn94ke4uK1hUxBcQ1PTtNA"
 )
 
-const fedRoot = "testdata/crossimpl-rust-federation"
+const fedRoot = "testdata/crossimpl-rust-registry-federation"
 
 // fedMapping is MAPPING.txt, transcribed. The fixture ships it as prose;
 // asserting against a transcription is what turns "the names resolved"
@@ -112,10 +114,10 @@ func fedRegistry(t *testing.T, hook func(http.ResponseWriter, *http.Request) boo
 
 // atIssue pins the clock just after a resolved binding was issued.
 //
-// The fixture's bindings carry a real 30-day TTL from the day they were
-// emitted, so a test that used the wall clock would pass now and fail
-// silently later — the fixture would rot into a broken build with no
-// diff to blame. Expiry is asserted deliberately in
+// The fixture's bindings carry a real TTL from a pinned `issued_at`
+// (2026-10-02 + 365 days), so a test that used the wall clock would pass
+// now and fail silently later — the fixture would rot into a broken
+// build with no diff to blame. Expiry is asserted deliberately in
 // TestFedExpiredBindingIsRefused instead, which is the honest place for
 // it: one test proves the check fires, and no test depends on today.
 func atIssue(reg *fetch.Registry, ctx context.Context, t *testing.T, name string) {
@@ -460,11 +462,27 @@ func TestFedTheWholeJourney(t *testing.T) {
 		t.Fatalf("resolve docs.entitychurch.org: %v", err)
 	}
 
-	// The transports came inline in the binding body — their shape, not
-	// core-go's. Asserted so a fixture re-cut that moved to bare hashes
-	// says so here rather than as an empty origin three lines down.
-	if got := res.Transports(); len(got) == 0 || got[0].Kind != fetch.TransportInline {
-		t.Fatalf("expected an inline transport; got %+v", got)
+	// ⭐ **The re-cut moved this, and it moved in the right direction.** The
+	// 2026-08 corpus carried the transport INLINE in the binding body — the
+	// pre-ruling shape, where `transport_type` is the only discriminator
+	// there is. The 2026-10-02 corpus carries it **by content hash**, which
+	// is what `EXTENSION-REGISTRY` §3 has `[MUST, v1.21]`'d since, because
+	// the referenced entity's TYPE is then the authority (§6.5.1a D5).
+	//
+	// This assertion is the one place the shape is pinned, exactly as the
+	// comment it replaces intended: *"so a fixture re-cut that moved to bare
+	// hashes says so here rather than as an empty origin three lines down."*
+	// It did, and it said so. Both kinds stay readable (`fetch/transports.go`
+	// `candidateFor`), so this pins which one THEIR emission is on rather
+	// than what we can parse.
+	//
+	// ⚠ A by-hash transport only resolves because the registry serves the
+	// entity its binding names — §6a.3's publish obligation, which we argued
+	// for in our own divergence packet. A registry that published the
+	// reference and not the referent dead-ends here, and that is a registry
+	// defect, not a consumer one.
+	if got := res.Transports(); len(got) == 0 || got[0].Kind != fetch.TransportByHash {
+		t.Fatalf("expected a by-hash transport (REGISTRY §3 MUST, v1.21); got %+v", got)
 	}
 
 	origin, err := reg.OriginFor(ctx, res, "")

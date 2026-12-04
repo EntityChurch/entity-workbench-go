@@ -125,3 +125,32 @@ The two layers of a mount, what persists where, watcher liveness, history record
   re-cast as their anti-vacuity control — *"a second write lands"* is satisfied just as well by a
   build with the echo guard deleted, which is a peer in a write loop with itself. Read the file
   header; it keeps the whole history and the reason the tripwires were replaced rather than deleted.
+- **The disk-state record exists now, and this is where it is bound** (2026-11-04, arch's
+  `DOMAIN-LOCAL-FILES` DRAFT 3 §8 / `A-51`, which pins the shape from the first implementation to
+  build it — us). `workbench/pending_writes.go`, at
+  **`app/workbench/localfiles/pending/{root}/{key}`**, keyed on the **tree path alone** because a
+  pending write is *current state* and a path has exactly one (the opposite of `ConflictKey`, which
+  keys on path + both hashes because a conflict record is *history*). Deliberately **not** under
+  `local/files/` — that prefix is what a share grants on, and a record of our disk failures must
+  not be readable or writable by a sync counterpart.
+  **The field that does the work is `disk_state`** (`absent` / `present`, plus `disk_blob` when
+  known): it is what tells *the write never landed* from *the person deleted the old file while the
+  new one waited*, which are identical from the disk alone and want opposite answers — hold versus
+  conflict-and-keep-both. The bound is **per root** and a full record **stops reconciliation for
+  that root rather than evicting**, because a dropped pending write reads to the sweep as *no
+  pending write*, which is the deletion the record exists to prevent.
+  ⚠ **Two discharges, and the second is easy to miss**: a later successful write, and a **delete of
+  the path** — a pending write whose file the sender has since deleted names a version that exists
+  nowhere and no later delivery will arrive, so without it the path is held out of reconciliation
+  for good. A guard that cannot drain is a slower version of the bug. `mount pending <root>` is the
+  surface; `mount sweep` reports held and conflicted paths rather than skipping them silently.
+- ⛔ **A refused write leaves NO binding in our path, and that is why arch's derivation of the
+  sweep hazard does not compose here** (measured 2026-11-04). `local/files:write` writes the disk
+  **first** and binds the tree second (`ext/localfiles/operations.go` `handleWrite`:
+  `streamReassembleToFile` → `TreeSet`), and our materialization is a dispatched write rather than
+  the kernel's reverse-write loop (bullet above) — so a refusal produces nothing for a sweep to
+  misread. **What IS reachable here is one step along:** a refused *update* leaves the OLD binding
+  and the OLD file, and then the person deletes that file. Keep the two apart when reading any
+  cross-impl rule about refused writes: the rule is right, its stated precondition is somebody
+  else's topology, and ours needs the extra step. Both arms are pinned —
+  `shellboot/pending_write_refusal_e2e_test.go` for the reachable one.

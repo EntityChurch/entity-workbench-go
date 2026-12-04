@@ -2,8 +2,17 @@
 
 _Updated: 2026-11-04 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §63, then §62, then run two things before you believe anything else in
-> this file.** §63 is the newest: the application exchange plane now has an operator surface
+> **STARTING WORK? Read §64, then §63, then run two things before you believe anything else in
+> this file.** §64 is the newest, and it opens with a **data-loss defect that was live in the
+> shipped binaries**: `mount sweep` treated a root directory that was *absent* — an unplugged
+> drive, an unmounted share — as a disk with no files in it, and unbound every file under the root,
+> which in a shared folder propagates. **An unbind requires positive evidence that the file is
+> gone.** §64 also re-cut the expired cross-implementation fixture (four red tests since
+> 2026-09-20, now green), which retired a test that had been standing in for resolver agreement
+> since August and could not retire itself, and it tracks DRAFT 4's renamed request keys.
+> **Tree state at §64: 5 failures in 1 suite**, all the disclosed continuation blocker.
+>
+> §63: the application exchange plane now has an operator surface
 > (`app list / show / payload / audit`, with attribution kept as three states rather than a
 > boolean), the recommendation on whether to embed a web engine is written down in
 > `docs/architecture/DIRECTION-PAYLOAD-RUNTIME.md`, and **two filesystem defects were measured
@@ -261,6 +270,98 @@ _Updated: 2026-11-04 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > project's own state lives in `docs/status/`, which publishes nothing: dated snapshots,
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
+
+## §64 NEW (2026-11-04) — the sweep could delete a folder off an unplugged drive, and a fixture re-cut retired a test that had been standing in for agreement since August
+
+**Three pieces, and the first one is a data-loss defect that was live in the shipped binaries.**
+
+### A reconciliation that unbound a whole folder on no evidence at all
+
+`DOMAIN-LOCAL-FILES` DRAFT 3 §8 arrived naming our `mount sweep` as the instance of a rule written
+from our own measurement: *no reconciliation unbinds or rebinds a path while a write to it is
+pending and the disk still matches what the record held; if the disk changed since, it is a
+conflict and both versions are kept.* The derivation was that a refused write is silent, so the
+sweep reads the missing file as stale and unbinds it — and in a shared folder an unbind propagates,
+so our disk problem deletes somebody else's file.
+
+⛔ **Tracing the value before theorizing found a second road to the same deletion, wider than the
+derived one and needing no refusal at all.** `SweepMount` treated `fs.ErrNotExist` on the root walk
+as *nothing on disk* and swept on with an empty disk set. So a root whose directory is absent — an
+unplugged drive, an unmounted network share, a folder somebody renamed — **unbound every file under
+it in one pass, reported success, and propagated the deletions.** Measured before it was fixed:
+three bindings in, `err == nil`, three removals out.
+
+Both roads are one invariant: **an unbind requires positive evidence that the file is gone, which
+means a disk view we actually obtained.** Absence of evidence is not evidence. The root is now
+stat'd before any walk, every walk error is carried out instead of one being swallowed, and the
+legitimate case is the anti-vacuity arm of the test — a present, readable, *empty* directory is
+positive evidence, and the operator who deleted everything while the peer was off is who the sweep
+is for.
+
+The pending-write half is built too, and arch pins its shape from the first implementation
+(`A-51`): host-local, never on the file entity, never replicated; holding **what the disk held when
+the write became pending**, which is the field that tells *the write never landed* from *the person
+deleted the old file while the new one waited*; bounded, and a full record **stops reconciliation
+for that root rather than dropping entries**, because a dropped pending write reads to the sweep as
+no pending write. It is reachable as `mount pending <root>`, because a guard that silently stops a
+folder converging is indistinguishable from sync being broken.
+
+⚠ **And it corrects arch's derivation of where the hazard is here.** Their first step does not
+compose in our binaries: our materialization goes through `local/files:write`, which writes the disk
+**before** it binds the tree, so a refused write leaves no binding to misread. Our shipped path has
+no reverse-write loop at all. What is reachable, and what the real-session test drives, is one step
+along — a refused *update* leaves the old binding and the old file, and then the person deletes that
+file.
+
+### The fixture question, answered by going to the latest
+
+Four `shellcmd` tests had been red since 2026-09-20 on an expired cross-implementation fixture. The
+old one was a copy of `entity-browser-rust`'s **gitignored build artifact**, so no commit anywhere
+held those bytes and drift in them was undetectable; it also carried the 30-day operational TTL,
+which is right for a live name binding and wrong for a fixture. They have since committed a vectors
+corpus with a pinned clock and a 365-day TTL, crediting this repo's `B-15` for the sentence about
+writing the expiry where a person will see it. **The re-cut takes those bytes, byte-identical, so
+`diff -r` against their tree is the whole provenance claim.** Valid to 2027-10-02.
+
+⭐ **The re-cut then retired a test that could not retire itself.**
+`TestKernelCannotDecodeARustBinding` pinned a real divergence — their emitter wrote `transports` as
+endpoint objects inline, core-go fixes the field to `[]hash.Hash` — which `EXTENSION-REGISTRY` §246
+ruled on 2026-08-21 and the emitter fixed. **The test could not notice, because its exit condition
+was checkable only against bytes the test itself owned, and those were frozen with the old form.**
+It passed for sixteen weeks as a monument to a defect that no longer existed, while the full
+agreement assertions it displaced stayed switched off. Both resolvers now agree on all four names,
+measured, and the substitution test's two halves are both meaningful for the first time.
+
+> **The generalisation outlived the bug: a self-retiring test whose exit condition depends on data
+> the test itself owns can never retire.** The condition has to be checkable against something that
+> moves.
+
+### The app convention's request keys, and a refusal with the wrong blast radius
+
+DRAFT 4 renamed `requests` so that each key says what it gives the app — `files`, `workspace`,
+`mounts`, `folder_pick`, `opens`, `reach` — adopting this repo's review in full. Our reader follows.
+Two corrections came with it:
+
+- ⛔ **Four of our request checks were `400 invalid_release`, and §6 says nothing under `requests`
+  refuses a release.** The unit dropped is the single entry, never the list and never the release.
+  So a mount declaring an unreadable `mode` used to refuse the whole release — R4's own prohibition,
+  in the one place this seat exists to demonstrate it. It costs the app that entry now, with a
+  reason a surface can show, and **never a narrowing**: an unreadable `mode` does not become `read`,
+  because that grants what the person was never asked for.
+- ⛔ **Our duplicate-`id` refusal was per-catalog and the ruling is per-id.** Arch adopted the
+  refusal and asked us to check its blast radius; one duplicated row was taking down every other app
+  the publisher listed.
+
+`media` is optional on an `opens` entry now, so an app that opens `.m3u` playlists says so by
+extension alone instead of inventing a media type — an extension is what a file carries and what a
+person sees, while a media type is usually the host's guess from the extension.
+
+**Tree state at §64: 5 failures in 1 suite** (`entitysdk`), all the disclosed cross-peer
+continuation blocker — `missing_deliver_token`, unrelated to anything above. The four fixture
+failures are gone. ⚠ **`origin/dev` is behind this tree, so a seat that fetches us sees none of the
+packets in `docs/outbox/` — including the one `entity-browser-rust` is holding a red suite waiting
+for.** Publication is the release act and not a session's to perform; it is named here because the
+delay is now costing another seat.
 
 ## §63 NEW (2026-11-04) — the application exchange plane reaches a person, and a watcher reports healthy for a folder it cannot read
 

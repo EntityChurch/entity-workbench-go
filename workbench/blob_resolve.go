@@ -351,6 +351,11 @@ func (h *BlobResolveHandler) Handle(ctx context.Context, req *handler.Request) (
 				dispatched = true
 			}
 		}
+		// A pending write at this path names a version that no longer exists
+		// at the sender, so holding the path out of reconciliation for it
+		// would be holding it for nothing — and forever, since no later
+		// delivery will arrive to discharge it. The delete is the discharge.
+		h.dischargePendingWrite(hctx, localTargetPath, targetPrefix)
 		return ackEntity(200, map[string]interface{}{
 			"deleted":     dispatched,
 			"source_path": localTargetPath,
@@ -536,20 +541,35 @@ func (h *BlobResolveHandler) Handle(ctx context.Context, req *handler.Request) (
 		return handler.NewErrorResponse(500, "build_write_request",
 			"build write request entity: "+err.Error())
 	}
+	// A refused write is RECORDED before it is reported, and that ordering
+	// is the point: the report goes to whoever triggered this delivery, and
+	// the thing that deletes the file is a sweep running later with nobody
+	// watching (`pending_writes.go`, arch DRAFT 3 §8). Both arms below are a
+	// refusal — a dispatch that errored and a response that came back 4xx/5xx
+	// — and only one of them used to be reachable in the shapes we tested.
 	writeResp, err := hctx.Execute(ctx, "local/files", "write", writeReqEnt,
 		handler.WithResource(&types.ResourceTarget{Targets: []string{targetTreePath}}))
 	if err != nil {
+		h.recordPendingWrite(hctx, targetTreePath, targetPrefix, sourcePeerID,
+			file.Content, mineHash, "dispatch failed: "+err.Error())
 		return handler.NewErrorResponse(500, "write_dispatch_failed",
-			"dispatch local/files:write: "+err.Error())
+			"dispatch local/files:write: "+err.Error()+
+				" — recorded as pending, so reconciliation will not read this path as deleted")
 	}
 	if writeResp == nil || writeResp.Status >= 400 {
 		status := uint(500)
 		if writeResp != nil {
 			status = writeResp.Status
 		}
+		h.recordPendingWrite(hctx, targetTreePath, targetPrefix, sourcePeerID,
+			file.Content, mineHash, fmt.Sprintf("local/files:write returned status %d", status))
 		return handler.NewErrorResponse(status, "write_failed",
-			fmt.Sprintf("local/files:write returned status %d", status))
+			fmt.Sprintf("local/files:write returned status %d — recorded as pending, "+
+				"so reconciliation will not read %s as deleted", status, targetTreePath))
 	}
+	// It landed. Whatever was pending here is discharged, which is what keeps
+	// a transient refusal from holding a path out of reconciliation forever.
+	h.dischargePendingWrite(hctx, targetTreePath, targetPrefix)
 
 	// The conflict is recorded AFTER the write, and that ordering is the
 	// safe one in both directions. A record written first and a write
@@ -734,6 +754,121 @@ func (h *BlobResolveHandler) recordConflict(hctx *handler.HandlerContext, c Conf
 	// bare path there is a different path (AP58's shape at the write end).
 	path := qualify(string(hctx.LocalPeerID), ConflictPrefix+c.Key())
 	_, _ = hctx.TreeSet(path, stored, "record-conflict")
+}
+
+// rootOfTargetPrefix recovers the mount root name from a target prefix.
+func rootOfTargetPrefix(targetPrefix string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(targetPrefix, LocalFilesSourcePrefix), "/")
+}
+
+// recordPendingWrite notes that a delivery could not be written to disk, so
+// that nothing later reads the missing file as a deletion.
+//
+// # What it records as the disk state, and why that is a proxy
+//
+// Arch's §8 says the entry holds *what the disk held* when the write became
+// pending. This handler cannot see the disk — the filesystem path is
+// `local/files`' business and deliberately not ours — so what it records is
+// **the local tree binding at the moment of refusal**, which is the thing the
+// sweep will later compare against. `mine` non-zero means a version was bound
+// here and the disk is expected to hold it; zero means nothing was.
+//
+// The approximation is in the safe direction. If the tree said a file was
+// there and the disk did not, we record `present` and a later sweep raises a
+// CONFLICT instead of unbinding — a surplus record for a person to dismiss,
+// rather than a deleted file.
+//
+// Best-effort and never fatal, like [BlobResolveHandler.recordConflict]: the
+// delivery has already failed, and turning a failed record into a second
+// failure would lose the refusal report as well as the write. ⚠ What it does
+// cost when it fails is the sweep's protection for that path, which is why the
+// record's own bound REFUSES new entries rather than evicting old ones.
+func (h *BlobResolveHandler) recordPendingWrite(hctx *handler.HandlerContext,
+	targetTreePath, targetPrefix, sourcePeerID string, incoming, mine hash.Hash, refusal string) {
+
+	if hctx == nil || hctx.Store == nil || hctx.LocationIndex == nil {
+		return
+	}
+	root := rootOfTargetPrefix(targetPrefix)
+	if root == "" {
+		return
+	}
+	pw := PendingWrite{
+		TreePath:     targetTreePath,
+		Root:         root,
+		DiskState:    DiskAbsent,
+		IncomingBlob: incoming,
+		SourcePeerID: sourcePeerID,
+		Refusal:      refusal,
+		AtMillis:     uint64(time.Now().UnixMilli()),
+		Attempts:     1,
+	}
+	if !mine.IsZero() {
+		pw.DiskState = DiskPresent
+		pw.DiskBlob = mine
+	}
+
+	path := PendingWritePrefix + root + "/" + pw.Key()
+	// Carry the attempt count and the FIRST disk observation across, the same
+	// way [PendingWrites.Record] does — a second refusal must not rewrite
+	// `present` to `absent` and turn a conflict into a hold.
+	if prevEnt, ok := hctx.Store.Get(mustHashAt(hctx, path)); ok && prevEnt.Type == PendingWriteType {
+		var prev PendingWrite
+		if err := ecf.Decode(prevEnt.Data, &prev); err == nil {
+			pw.Attempts = prev.Attempts + 1
+			if prev.DiskState == DiskPresent {
+				pw.DiskState = DiskPresent
+				if pw.DiskBlob.IsZero() {
+					pw.DiskBlob = prev.DiskBlob
+				}
+			}
+		}
+	}
+
+	raw, err := ecf.Encode(pw)
+	if err != nil {
+		return
+	}
+	ent, err := entity.NewEntity(PendingWriteType, cbor.RawMessage(raw))
+	if err != nil {
+		return
+	}
+	stored, err := hctx.Store.Put(ent)
+	if err != nil {
+		return
+	}
+	_, _ = hctx.TreeSet(qualify(string(hctx.LocalPeerID), path), stored, "record-pending-write")
+}
+
+// dischargePendingWrite drops the record for a path whose write has landed.
+func (h *BlobResolveHandler) dischargePendingWrite(hctx *handler.HandlerContext,
+	targetTreePath, targetPrefix string) {
+
+	if hctx == nil || hctx.LocationIndex == nil {
+		return
+	}
+	root := rootOfTargetPrefix(targetPrefix)
+	if root == "" {
+		return
+	}
+	path := PendingWritePrefix + root + "/" + PendingWriteKey(targetTreePath)
+	if _, ok := hctx.LocationIndex.Get(qualify(string(hctx.LocalPeerID), path)); !ok {
+		return
+	}
+	_, _, _ = hctx.TreeRemove(qualify(string(hctx.LocalPeerID), path), "discharge-pending-write")
+}
+
+// mustHashAt resolves a bare-or-qualified tree path to the hash bound there,
+// returning the zero hash when nothing is. A zero hash never resolves in the
+// content store, so a caller may pass the result straight to `Store.Get`.
+func mustHashAt(hctx *handler.HandlerContext, path string) hash.Hash {
+	if hctx == nil || hctx.LocationIndex == nil {
+		return hash.Hash{}
+	}
+	if h, ok := hctx.LocationIndex.Get(qualify(string(hctx.LocalPeerID), path)); ok {
+		return h
+	}
+	return hash.Hash{}
 }
 
 // qualify prefixes a bare tree path with a peer-id. A path that already

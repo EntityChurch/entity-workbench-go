@@ -16,16 +16,17 @@ import (
 // browse_model_test.go — the journey, at the model layer, over another
 // implementation's bytes.
 //
-// The fixture lives in `fetch/testdata/crossimpl-rust-federation`
-// (provenance in its README) and is reached from here by relative path
-// rather than copied: one frozen emission, one place to re-cut.
+// The fixture lives in `fetch/testdata/crossimpl-rust-registry-federation`
+// (provenance, and the expiry, in the `-PROVENANCE.md` beside it) and is
+// reached from here by relative path rather than copied: one corpus, one
+// place to re-cut.
 //
 // Tier: integration (real HTTP, real verification, another impl's bytes).
 
 const (
 	fedRegistryPeer = "2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr"
 	fedDocs         = "2KFRBJ9feEPCZZiNaCEKsCAVkGkp1htWZk9a8jz5n5D2sS"
-	fedRoot         = "../fetch/testdata/crossimpl-rust-federation"
+	fedRoot         = "../fetch/testdata/crossimpl-rust-registry-federation"
 )
 
 func serveFederation(t *testing.T) *httptest.Server {

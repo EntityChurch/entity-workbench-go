@@ -110,6 +110,8 @@ func cmdMount(sh *Shell, args []string) (Result, error) {
 		switch args[0] {
 		case "sweep":
 			return cmdMountSweep(sh, args[1:])
+		case "pending":
+			return cmdMountPending(sh, args[1:])
 		case "include":
 			return cmdMountFilterUpdate(sh, args[1:], "include")
 		case "exclude":
@@ -119,7 +121,7 @@ func cmdMount(sh *Shell, args []string) (Result, error) {
 		}
 	}
 	if len(args) < 2 {
-		return Result{}, fmt.Errorf("usage: mount <fs-dir> <tree-prefix> [-include PATTERNS] [-exclude PATTERNS] [-force] [-readonly]\n   or: mount sweep <root> [-add]\n   or: mount include|exclude <root> PATTERNS\n   or: mount filter <root>")
+		return Result{}, fmt.Errorf("usage: mount <fs-dir> <tree-prefix> [-include PATTERNS] [-exclude PATTERNS] [-force] [-readonly]\n   or: mount sweep <root> [-add]\n   or: mount pending <root> [-clear]\n   or: mount include|exclude <root> PATTERNS\n   or: mount filter <root>")
 	}
 
 	// Strip flags out of args so the positional parse below stays
@@ -322,6 +324,26 @@ func cmdMountSweep(sh *Shell, args []string) (Result, error) {
 			lines = append(lines, fmt.Sprintf("    - %s", rel))
 		}
 	}
+	// Held and conflicted paths are REPORTED, not just skipped. A sweep that
+	// quietly declined to act looks identical to a sweep with nothing to do,
+	// and the operator's next question — why is this file still listed — then
+	// has no answer on the surface that declined.
+	if len(res.SourceHeld) > 0 {
+		lines = append(lines, fmt.Sprintf("  held (a delivery here has not reached the disk): %d",
+			len(res.SourceHeld)))
+		for _, rel := range res.SourceHeld {
+			lines = append(lines, fmt.Sprintf("    = %s", rel))
+		}
+		lines = append(lines, fmt.Sprintf("    run `mount pending %s` for what refused them", rootName))
+	}
+	if len(res.SourceConflicted) > 0 {
+		lines = append(lines, fmt.Sprintf("  conflicted (deleted here while an update waited): %d",
+			len(res.SourceConflicted)))
+		for _, rel := range res.SourceConflicted {
+			lines = append(lines, fmt.Sprintf("    ! %s", rel))
+		}
+		lines = append(lines, "    both versions are kept; run `conflicts` to decide")
+	}
 
 	if addMode {
 		added, errs, err := workbench.IngestMissingFiles(sh.Local.Peer, rootName)
@@ -334,6 +356,78 @@ func cmdMountSweep(sh *Shell, args []string) (Result, error) {
 		}
 	}
 
+	return LinesResult(lines), nil
+}
+
+// cmdMountPending lists one root's disk-state record: deliveries that could
+// not be written to disk, and what refused them.
+//
+// Usage:
+//
+//	mount pending <root>          — list the refusals
+//	mount pending <root> -clear   — drop the record
+//
+// # Why this verb exists at all
+//
+// `DOMAIN-LOCAL-FILES` DRAFT 3 §8's record changes what reconciliation does:
+// a path in it is held out of the sweep, which means the folder stops
+// converging at that path and SAYS NOTHING. That is the right trade — the
+// alternative deletes files — but it is only the right trade if the operator
+// can find out. A guard that silently stops a folder syncing is
+// indistinguishable from sync being broken.
+//
+// `-clear` is the escape hatch, and it is honest about what it does: it does
+// not fix the disk, it tells us to stop holding the paths. The next sweep is
+// then free to unbind them, which is why the output says so rather than
+// reporting a count.
+func cmdMountPending(sh *Shell, args []string) (Result, error) {
+	if len(args) < 1 {
+		return Result{}, fmt.Errorf("usage: mount pending <root> [-clear]")
+	}
+	rootName := args[0]
+	clear := false
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "-clear":
+			clear = true
+		default:
+			return Result{}, fmt.Errorf("unknown flag: %s", args[i])
+		}
+	}
+
+	pend := workbench.PendingWritesFor(sh.Local.Peer, rootName)
+	entries := pend.List()
+
+	if clear {
+		if len(entries) == 0 {
+			return LinesResult([]string{
+				fmt.Sprintf("pending %s: nothing recorded, nothing to clear", rootName),
+			}), nil
+		}
+		pend.Clear()
+		return LinesResult([]string{
+			fmt.Sprintf("pending %s: dropped %d record(s)", rootName, len(entries)),
+			"  the disk is unchanged. These paths are no longer held, so the next",
+			fmt.Sprintf("  `mount sweep %s` may unbind any whose file is still missing", rootName),
+		}), nil
+	}
+
+	if len(entries) == 0 {
+		return LinesResult([]string{
+			fmt.Sprintf("pending %s: no refused writes recorded", rootName),
+		}), nil
+	}
+
+	lines := []string{fmt.Sprintf("pending %s: %d refused write(s)", rootName, len(entries))}
+	if pend.Full() {
+		lines = append(lines,
+			fmt.Sprintf("  ⛔ the record is FULL at %d entries, so this folder is not being",
+				workbench.PendingWriteLimit),
+			"     reconciled at all until the disk accepts writes and it drains")
+	}
+	for _, e := range entries {
+		lines = append(lines, "  "+e.Summary())
+	}
 	return LinesResult(lines), nil
 }
 

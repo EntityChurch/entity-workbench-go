@@ -329,8 +329,8 @@ func init() {
 	})
 	r.Register(Command{
 		Name:    "mount",
-		Usage:   "mount <fs-dir> <tree-prefix> [-include GLOB] [-exclude GLOB] [-readonly] [-force]",
-		Help:    "Bridge a filesystem directory into a revision-tracked tree prefix. File changes propagate through the workbench's ingest chain into the entity tree.",
+		Usage:   "mount <fs-dir> <tree-prefix> [-include GLOB] [-exclude GLOB] [-readonly] [-force]  |  mount sweep|pending|filter|include|exclude <root>",
+		Help:    "Bridge a filesystem directory into a revision-tracked tree prefix. File changes propagate through the workbench's ingest chain into the entity tree. Sub-verbs: `sweep` reconciles the tree against the disk, `pending` lists deliveries the disk refused (and which paths the sweep is therefore holding), `filter`/`include`/`exclude` manage the pattern set.",
 		Handler: cmdMount,
 	})
 	r.Register(Command{

@@ -233,3 +233,28 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   must override the default flags (`GOTEST_FLAGS="-count=1"`); never trust SQL bench numbers
   taken with `-race`. To reconcile store/index count discrepancies, `SqliteStore.DB()` lets
   you `SELECT` the `entities` table directly.
+- **The baseline moved on 2026-11-04 and one whole CLASS of it is gone: 5 failures in 1 suite
+  (`entitysdk`), all the disclosed cross-peer continuation blocker** (`missing_deliver_token`).
+  It had been 9 in 2 suites, of which **four were an expired cross-implementation fixture** —
+  red since 2026-09-20 for a date rather than a defect. Before quoting a count, note which of
+  these you are looking at: a continuation failure names `missing_deliver_token` in its
+  lost-error marker, and a fixture failure names `binding freshness` / `past issued_at + ttl` and
+  tells you how to re-cut in its own message.
+- ⛔ **A frozen fixture with a TTL is a test that passes today and fails on a date nobody wrote
+  down** (AP120's corollary, and `B-15` coming back to us from the other side). Two rules, both
+  cheap: **write the EXPIRY where a person scanning the tree sees it**, not the cut date — the
+  other is arithmetic nobody does — and **cut from bytes that are COMMITTED somewhere.** Our old
+  federation fixture was a copy of the other implementation's *gitignored* `dist-federation/`, so
+  no commit in any repo held those bytes: drift in it was undetectable and the only provenance it
+  could claim was *"the tree it was cut beside."* The replacement is byte-identical to their
+  committed vectors corpus, so `diff -r` IS the provenance claim —
+  `fetch/testdata/crossimpl-rust-registry-federation-PROVENANCE.md` carries the command, the
+  expiry (**2027-10-02**) and the upstream commit.
+- ⭐ **A self-retiring test whose exit condition depends on data the test itself owns can never
+  retire** (AP120). `TestKernelCannotDecodeARustBinding` pinned a divergence, said in its own
+  words what would retire it, and measured a frozen fixture carrying the obsolete form — so it
+  passed for sixteen weeks after the divergence was ruled and fixed, **with the agreement
+  assertions it displaced switched off the whole time.** When you write a tripwire for somebody
+  else's defect, ask what moves when they fix it: a refusal they emit moves (AP116), a fixture you
+  froze does not. And when a tripwire fires, read its message — this one came with its own
+  retirement instructions and they were correct.

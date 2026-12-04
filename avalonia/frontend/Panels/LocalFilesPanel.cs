@@ -428,6 +428,21 @@ public sealed class LocalFilesPanel : UserControl, IPanelPreferredHeight
         };
         foreach (var p in res.SourceRemoved ?? new List<string>()) lines.Add($"    - {p}");
         foreach (var p in res.TargetRemoved ?? new List<string>()) lines.Add($"    - {p}");
+        // A sweep that HELD a path reports counts identical to a sweep with
+        // nothing to do, so silence here sends the operator looking for the
+        // wrong fault. Both lists are named, with the verb that explains them.
+        if (res.SourceHeld is { Count: > 0 })
+        {
+            lines.Add($"held {res.SourceHeld.Count} path(s) — a delivery here has not reached the disk");
+            foreach (var p in res.SourceHeld) lines.Add($"    = {p}");
+            lines.Add("    use \"Pending\" for what refused them");
+        }
+        if (res.SourceConflicted is { Count: > 0 })
+        {
+            lines.Add($"conflicted {res.SourceConflicted.Count} path(s) — deleted here while an update waited");
+            foreach (var p in res.SourceConflicted) lines.Add($"    ! {p}");
+            lines.Add("    both versions are kept; the Conflicts panel has the decision");
+        }
         if (addMissing)
         {
             lines.Add($"ingested {res.Added} file(s) missing from the tree");
@@ -435,6 +450,46 @@ public sealed class LocalFilesPanel : UserControl, IPanelPreferredHeight
         }
         SetStatus(string.Join("\n", lines), Brushes.Gainsboro);
         Refresh();
+        return res;
+    }
+
+    // PerformPending shows one root's disk-state record — the deliveries the
+    // disk refused, and therefore the paths the sweep is holding.
+    //
+    // It is a surface rather than a diagnostic: a held path means the folder
+    // has stopped converging there, and a guard that silently stops a folder
+    // syncing is indistinguishable, from the operator's chair, from sync being
+    // broken. `-clear` is deliberately NOT offered here — dropping the record
+    // frees the next sweep to unbind those paths, which is a destructive
+    // decision and belongs where it can be explained, not behind a row button.
+    public PendingResult PerformPending(string rootName)
+    {
+        var reply = Bridge.TakeString(Bridge.LocalFilesPending(_peerHandle, rootName, 0));
+        var res = Decode<PendingResult>(reply, out var decodeErr);
+        if (res == null)
+        {
+            SetStatus($"pending reply did not decode: {decodeErr}", Brushes.IndianRed);
+            return new PendingResult { Error = decodeErr };
+        }
+        if (!res.Ok)
+        {
+            SetStatus($"pending failed: {res.Error}", Brushes.IndianRed);
+            return res;
+        }
+        var entries = res.Entries ?? new List<PendingRow>();
+        if (entries.Count == 0)
+        {
+            SetStatus($"pending {res.RootName}: no refused writes recorded", Brushes.PaleGreen);
+            return res;
+        }
+        var lines = new List<string> { $"pending {res.RootName}: {entries.Count} refused write(s)" };
+        if (res.Full)
+        {
+            lines.Add($"the record is FULL at {res.Limit} entries, so this folder is not being");
+            lines.Add("reconciled at all until the disk accepts writes and it drains");
+        }
+        foreach (var e in entries) lines.Add($"  {e.Summary}");
+        SetStatus(string.Join("\n", lines), res.Full ? Brushes.IndianRed : Brushes.Orange);
         return res;
     }
 
@@ -588,6 +643,8 @@ public sealed class LocalFilesPanel : UserControl, IPanelPreferredHeight
             () => PerformSweep(rootName, addMissing: false)));
         verbs.Children.Add(RowButton("Sweep + ingest", "Also ingest files on disk that are missing from the tree",
             () => PerformSweep(rootName, addMissing: true)));
+        verbs.Children.Add(RowButton("Pending", "Deliveries this folder's disk refused — and therefore the paths a sweep is holding rather than unbinding",
+            () => PerformPending(rootName)));
         verbs.Children.Add(RowButton("Unmount", "Drop the ingest mapping and cancel the subscription. Does NOT stop the filesystem watcher.",
             () => PerformUnmount(rootName)));
         stack.Children.Add(verbs);
@@ -696,8 +753,40 @@ public sealed class LocalFilesPanel : UserControl, IPanelPreferredHeight
         [JsonPropertyName("sourcePresent")] public int SourcePresent { get; set; }
         [JsonPropertyName("sourceRemoved")] public List<string>? SourceRemoved { get; set; }
         [JsonPropertyName("targetRemoved")] public List<string>? TargetRemoved { get; set; }
+        // Paths the sweep deliberately did NOT touch. Declared here because
+        // System.Text.Json drops an undeclared field in silence (AP49), and a
+        // held path dropped on this boundary is a folder that has stopped
+        // converging with the panel reporting a clean sweep.
+        [JsonPropertyName("sourceHeld")] public List<string>? SourceHeld { get; set; }
+        [JsonPropertyName("sourceConflicted")] public List<string>? SourceConflicted { get; set; }
         [JsonPropertyName("added")] public int Added { get; set; }
         [JsonPropertyName("addErrors")] public List<string>? AddErrors { get; set; }
+    }
+
+    // PendingResult is one root's disk-state record: deliveries the disk
+    // refused (DOMAIN-LOCAL-FILES DRAFT 3 §8).
+    public sealed class PendingResult
+    {
+        [JsonPropertyName("ok")] public bool Ok { get; set; }
+        [JsonPropertyName("error")] public string Error { get; set; } = "";
+        [JsonPropertyName("rootName")] public string RootName { get; set; } = "";
+        [JsonPropertyName("full")] public bool Full { get; set; }
+        [JsonPropertyName("limit")] public int Limit { get; set; }
+        [JsonPropertyName("entries")] public List<PendingRow>? Entries { get; set; }
+    }
+
+    public sealed class PendingRow
+    {
+        [JsonPropertyName("treePath")] public string TreePath { get; set; } = "";
+        [JsonPropertyName("diskState")] public string DiskState { get; set; } = "";
+        [JsonPropertyName("refusal")] public string Refusal { get; set; } = "";
+        [JsonPropertyName("sourcePeerId")] public string SourcePeerId { get; set; } = "";
+        [JsonPropertyName("atMillis")] public ulong AtMillis { get; set; }
+        [JsonPropertyName("attempts")] public uint Attempts { get; set; }
+        // Composed in `workbench`, never here: the sentence an operator reads
+        // about a refused write is model logic and must be identical in the
+        // shell and the GUI.
+        [JsonPropertyName("summary")] public string Summary { get; set; } = "";
     }
 
     private sealed class DefaultExcludeEnvelope

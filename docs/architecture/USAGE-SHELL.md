@@ -424,10 +424,13 @@ entity-publish -prefix system/ -out ./reg -origin https://your-host/reg
 them, enumeration works, and every resolve 404s at the signature step. Measured; routed to
 arch as a defect in §6a.3a's recommended prefix.
 
-Worked example, against the frozen cross-impl federation in the tree:
+Worked example, against the frozen cross-impl federation in the tree. **It carries signed name
+bindings, so it expires** — `fetch/testdata/crossimpl-rust-registry-federation-PROVENANCE.md`
+names the date (2027-10-02) and how to re-cut it. A federation past its TTL fails at the
+freshness step and says so; that is the fixture aging out, not this recipe being wrong.
 
 ```bash
-python3 -m http.server 8731 --directory fetch/testdata/crossimpl-rust-federation &
+python3 -m http.server 8731 --directory fetch/testdata/crossimpl-rust-registry-federation &
 P=2KBLkCxvkgobuauPA6zPfKarpuRRnnWHL98n8Gv1GNmybr
 make run                       # a REPL: the pin is workspace state, so one-shot won't do
 ```

@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 	"go.entitychurch.org/entity-core-go/ext/content"
 	"go.entitychurch.org/entity-core-go/ext/content/chunker"
@@ -39,6 +41,22 @@ type SweepResult struct {
 	// already ran for the live root). v1: counts only; actual
 	// re-binding is left to a watcher rescan in a follow-on commit.
 	SourceAdded []string
+
+	// SourceHeld lists paths the sweep found absent from disk and
+	// deliberately did NOT unbind, because a reverse write for them is
+	// pending and the disk still matches what the record held
+	// (DOMAIN-LOCAL-FILES DRAFT 3 §8).
+	//
+	// Reported rather than skipped silently: a held path is the sweep
+	// doing its job and looking like it did nothing, and an operator
+	// comparing counts would otherwise go looking for the wrong fault.
+	SourceHeld []string
+
+	// SourceConflicted lists paths where a reverse write was pending AND
+	// the disk changed underneath it — the person deleted the old file
+	// while the new version waited. Both versions are kept: the binding
+	// stays and a conflict record is written for a surface to show.
+	SourceConflicted []string
 
 	// FilesystemFiles is the count of files seen on disk under the
 	// mount root (excluding directories). For operator reporting.
@@ -71,6 +89,38 @@ type SweepResult struct {
 // The notification-ingest registry is consulted to derive the
 // target prefix; if `ingest` is nil or the mount isn't registered,
 // only the source prefix is swept.
+//
+// # An unbind requires POSITIVE evidence, and twice it did not
+//
+// *"Uses the actual filesystem as authority"* was the intent above and was
+// not what the code did. Two ways a path can be absent from the disk view
+// without being deleted, and this function unbound the folder in both —
+// which in a shared folder propagates, so the sweep deleted a person's file
+// on the other machine:
+//
+//   - ⛔ **The disk view was never obtained.** `fs.ErrNotExist` on the root
+//     walk was tolerated as *nothing on disk*, so an unplugged drive, an
+//     unmounted share or a renamed folder swept with an EMPTY set and
+//     unbound every file under the root in one pass. Measured in
+//     `mount_sweep_safety_test.go`: three bindings in, `err == nil`, three
+//     removals out. **Absence of evidence is not evidence** — the root is
+//     now stat'd first and a missing or unreadable root is a refusal that
+//     names the directory.
+//   - ⛔ **A refused write looks exactly like a deletion.** Arch derived
+//     this one from our WGO-2 measurement and wrote it as
+//     `DOMAIN-LOCAL-FILES` DRAFT 3 §8; [PendingWrites] is the record and
+//     its file comment carries the rule. A pending path is HELD when the
+//     disk still matches what the record held, and is a CONFLICT when it
+//     does not.
+//
+// A full pending record stops the sweep for that root, by arch's §8: a
+// record that could not take every refusal cannot be asked whether a path
+// is pending, and the wrong answer deletes files.
+//
+// The legitimate case still works and is the anti-vacuity arm of the test:
+// a present, readable, EMPTY directory is positive evidence, and the
+// operator who deleted every file while the peer was off is who the sweep
+// is for.
 func SweepMount(ap *entitysdk.AppPeer, ingest *NotificationIngestHandler, rootName string) (SweepResult, error) {
 	res := SweepResult{RootName: rootName}
 
@@ -86,6 +136,37 @@ func SweepMount(ap *entitysdk.AppPeer, ingest *NotificationIngestHandler, rootNa
 	sourcePrefix := root.Prefix
 	if !strings.HasSuffix(sourcePrefix, "/") {
 		sourcePrefix += "/"
+	}
+
+	// The pending-write record is consulted BEFORE any disk work, because a
+	// full record means no path's pending-ness can be established and the
+	// sweep has nothing safe to do (arch DRAFT 3 §8).
+	pending := PendingWritesFor(ap, rootName)
+	if pending.Full() {
+		return res, fmt.Errorf(
+			"not sweeping %s: its pending-write record is full at %d entries, so "+
+				"whether a missing file is deleted or merely unwritten cannot be "+
+				"established. Fix what is refusing writes to %s, then sweep",
+			rootName, PendingWriteLimit, root.FilesystemRoot)
+	}
+
+	// Positive evidence first: the disk view has to be one we actually got.
+	// A root that is absent or unreadable is a refusal, never an empty set.
+	info, err := os.Stat(root.FilesystemRoot)
+	if err != nil {
+		return res, fmt.Errorf(
+			"not sweeping %s: its directory %s could not be read (%v). An empty "+
+				"disk view is not evidence that files were deleted, and sweeping on "+
+				"one would unbind every file under this root — which propagates to "+
+				"anyone the folder is shared with",
+			rootName, root.FilesystemRoot, err)
+	}
+	// A root that is not a directory is not a disk view either — the same
+	// invariant, and the case a bare existence check passes.
+	if !info.IsDir() {
+		return res, fmt.Errorf(
+			"not sweeping %s: %s is not a directory, so there is no folder here to "+
+				"compare the tree against", rootName, root.FilesystemRoot)
 	}
 
 	// Build the set of relative paths actually on disk.
@@ -105,8 +186,15 @@ func SweepMount(ap *entitysdk.AppPeer, ingest *NotificationIngestHandler, rootNa
 		res.FilesystemFiles++
 		return nil
 	})
-	if walkErr != nil && !errors.Is(walkErr, fs.ErrNotExist) {
-		return res, fmt.Errorf("walk fs root %s: %w", root.FilesystemRoot, walkErr)
+	// Every walk error is carried out, `fs.ErrNotExist` included: the root
+	// was there a moment ago (stat'd above), so NotExist now means it
+	// vanished mid-walk and the view is partial. It used to be the one error
+	// swallowed, and swallowing it was the whole defect.
+	if walkErr != nil {
+		return res, fmt.Errorf(
+			"not sweeping %s: walking %s failed partway (%v), so the disk view is "+
+				"incomplete and anything missing from it may simply not have been "+
+				"seen", rootName, root.FilesystemRoot, walkErr)
 	}
 
 	// Walk the tree's local-peer slice under the source prefix.
@@ -135,6 +223,41 @@ func SweepMount(ap *entitysdk.AppPeer, ingest *NotificationIngestHandler, rootNa
 		if _, onDisk := fsRel[rel]; onDisk {
 			continue
 		}
+
+		// Absent from disk — but a pending reverse write means the absence
+		// is OUR failure to write, not somebody's deletion (DRAFT 3 §8).
+		if pw, ok := pending.Get(relInTree); ok {
+			if pw.DiskState == DiskPresent {
+				// The disk changed under the pending write: the old file was
+				// there when the write was refused and is gone now. Keep both
+				// — the binding stays, and the divergence becomes a record a
+				// person can act on instead of a silent rollback either way.
+				res.SourceConflicted = append(res.SourceConflicted, rel)
+				h := pw.IncomingBlob
+				if h.IsZero() {
+					if cur, ok := treeFileBlob(store, relInTree); ok {
+						h = cur
+					}
+				}
+				// QUALIFIED, like every other conflict record. `ConflictKey`
+				// hashes the path, so a bare one here would key the same file
+				// differently from the handler's records and show the operator
+				// a row whose address does not match its neighbours.
+				_ = SaveConflict(store, ConflictData{
+					Path:         qualify(ap.PeerID(), relInTree),
+					Root:         rootName,
+					RemotePeerID: pw.SourcePeerID,
+					MineHash:     pw.DiskBlob,
+					TheirsHash:   h,
+					Recoverable:  !pw.DiskBlob.IsZero(),
+					AtMillis:     uint64(time.Now().UnixMilli()),
+				})
+				continue
+			}
+			res.SourceHeld = append(res.SourceHeld, rel)
+			continue
+		}
+
 		// File is in tree but not on disk — remove the binding.
 		// Use Level 0 Store.Remove since this is a sweep dispatched
 		// by an operator; we're not going through cap-checked dispatch.
@@ -153,7 +276,27 @@ func SweepMount(ap *entitysdk.AppPeer, ingest *NotificationIngestHandler, rootNa
 
 	sort.Strings(res.SourceRemoved)
 	sort.Strings(res.TargetRemoved)
+	sort.Strings(res.SourceHeld)
+	sort.Strings(res.SourceConflicted)
 	return res, nil
+}
+
+// treeFileBlob reads the blob hash of the file entity bound at a bare tree
+// path. Used by the sweep's conflict arm to name the version that is still
+// bound when the pending record did not carry it.
+func treeFileBlob(st *Store, treePath string) (hash.Hash, bool) {
+	if st == nil {
+		return hash.Hash{}, false
+	}
+	ent, ok := st.Get(treePath)
+	if !ok || ent.Type != localfiles.TypeFile {
+		return hash.Hash{}, false
+	}
+	file, err := localfiles.FileDataFromEntity(ent)
+	if err != nil {
+		return hash.Hash{}, false
+	}
+	return file.Content, true
 }
 
 // IngestMissingFiles is the second half of sweep: re-ingest files
@@ -170,10 +313,29 @@ func SweepMount(ap *entitysdk.AppPeer, ingest *NotificationIngestHandler, rootNa
 // This is intentionally additive: SweepMount handles removals,
 // IngestMissingFiles handles additions. Operators typically call
 // both via the shell verb's --add flag.
+//
+// # Rebinding is the half that reads safe and is not
+//
+// Arch's DRAFT 3 §8 forbids a reconciliation from unbinding **or
+// rebinding** a path with a pending reverse write, and the review that
+// found the second verb was right: re-ingesting the file on disk at a path
+// whose incoming version has not landed republishes the version the
+// delivery was about to replace. That is a rollback, and because it is
+// written as a fresh local edit, it syncs — so the sender's newer version
+// loses to the bytes their update was replacing. Nothing about it looks
+// like a deletion, which is why it needs its own arm and its own test.
 func IngestMissingFiles(ap *entitysdk.AppPeer, rootName string) (added int, errs []string, retErr error) {
 	root, ok := lookupRoot(ap, rootName)
 	if !ok {
 		return 0, nil, fmt.Errorf("no mount with root name %q", rootName)
+	}
+	pending := PendingWritesFor(ap, rootName)
+	if pending.Full() {
+		return 0, nil, fmt.Errorf(
+			"not re-ingesting %s: its pending-write record is full at %d entries, "+
+				"so a file on disk cannot be told apart from one whose incoming "+
+				"version has not landed. Fix what is refusing writes to %s first",
+			rootName, PendingWriteLimit, root.FilesystemRoot)
 	}
 	sourcePrefix := root.Prefix
 	if !strings.HasSuffix(sourcePrefix, "/") {
@@ -199,6 +361,10 @@ func IngestMissingFiles(ap *entitysdk.AppPeer, rootName string) (added int, errs
 		}
 		sourcePath := sourcePrefix + filepath.ToSlash(rel)
 		if store.Has(sourcePath) {
+			return nil
+		}
+		// A pending incoming version owns this path until it lands.
+		if _, pendingHere := pending.Get(sourcePath); pendingHere {
 			return nil
 		}
 		body, err := os.ReadFile(path)

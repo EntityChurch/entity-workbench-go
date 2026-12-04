@@ -622,6 +622,9 @@ public static class Bridge
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, EntryPoint = "LocalFilesSweep", CharSet = CharSet.Ansi)]
     public static extern IntPtr LocalFilesSweep(long peerHandle, string rootName, long addMissing);
 
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, EntryPoint = "LocalFilesPending", CharSet = CharSet.Ansi)]
+    public static extern IntPtr LocalFilesPending(long peerHandle, string rootName, long clear);
+
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl, EntryPoint = "LocalFilesDefaultExclude")]
     public static extern IntPtr LocalFilesDefaultExclude();
 
