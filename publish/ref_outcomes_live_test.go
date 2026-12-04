@@ -158,10 +158,14 @@ func TestRefOutcomes_TheFourLiveRowsAndTheFifthState(t *testing.T) {
 	// Both legs, because "any reachable source that has it" is the whole
 	// reason this row does not need a link database, and one leg passing
 	// says nothing about the other.
-	if !pair.publisher.Store().Remove("app/refs/gone") {
+	if unbound, err := pair.publisher.Store().Remove("app/refs/gone"); err != nil {
+		t.Fatalf("unbinding `gone`: %v", err)
+	} else if !unbound {
 		t.Fatal("unbinding `gone` did nothing, so the row-3 condition was never created")
 	}
-	if !pair.publisher.Store().Remove("app/refs/unread") {
+	if unbound, err := pair.publisher.Store().Remove("app/refs/unread"); err != nil {
+		t.Fatalf("unbinding `unread`: %v", err)
+	} else if !unbound {
 		t.Fatal("unbinding `unread` did nothing")
 	}
 	republish(t, pair.publisher, prefix)
@@ -217,7 +221,9 @@ func TestRefOutcomes_TheFourLiveRowsAndTheFifthState(t *testing.T) {
 	// 4b: `seen` was offered and no reachable source has those bytes. The
 	// interesting arm — 4a and 4b are the same row and different situations,
 	// and only 4b exercises the fallback failing.
-	if !pair.publisher.Store().Remove("app/refs/ghost") {
+	if unbound, err := pair.publisher.Store().Remove("app/refs/ghost"); err != nil {
+		t.Fatalf("unbinding `ghost`: %v", err)
+	} else if !unbound {
 		t.Fatal("unbinding `ghost` did nothing")
 	}
 	if !pair.publisher.RawContentStore().Remove(ghostV1) {

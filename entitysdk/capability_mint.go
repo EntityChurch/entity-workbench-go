@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/capability"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/peer"
@@ -107,6 +108,47 @@ func keepSignature(p *peer.Peer, target hash.Hash, sigEnt entity.Entity) error {
 	return nil
 }
 
+// recordRootIssuance writes the issuance record for a root capability
+// this peer has just signed — `system/capability/issued/{hex(h)}` → h,
+// in the local peer's namespace.
+//
+// ⛔ **A root with no issuance record is refused `403
+// capability_denied`, and the token verifies perfectly.** core
+// post-0.8.3.33 **-K** (§5.1 issuance records, §5.5 root trust) makes a
+// root this peer signed honored *only while this peer holds its own
+// record of having issued it*. Before -K, root trust consulted nothing
+// stored, so a token was its own evidence and a peer that kept its key
+// and lost its tree re-admitted every root it had ever issued — revoked
+// ones included (keystone F271). The record is written before the root
+// leaves the peer.
+//
+// **A record is not authority, and three distinctions matter:** a root
+// still needs its signature and its chain (`VerifyChain`); a record
+// cannot un-revoke, because `IsRevoked` is consulted beside it and never
+// instead; and a record may be dropped at any time, after which the root
+// is refused — which is not revocation.
+//
+// ⚠ **This is the SECOND pointer the kernel looks at that a mint has to
+// write, and we shipped the first one unwritten for eight months** —
+// see `keepSignature` above, where the signature existed, verified, and
+// was unreachable because nothing bound it at the V7 §3.5 invariant
+// pointer. Same shape, same cost: a thing minted correctly and not bound
+// where the reader looks. That is why both live in this one file, next
+// to each other: **a new root-minting site needs both calls, and the
+// place to find that out is here.**
+//
+// Absent-by-design cases are left to the caller: a token WITH a parent
+// is not a root and `capability.RecordIssuance` refuses it by name, so
+// callers that may mint either must only call this for the root case.
+func recordRootIssuance(p *peer.Peer, root entity.Entity) error {
+	if err := capability.RecordIssuance(p.Store(), p.LocationIndex().Set, root); err != nil {
+		return fmt.Errorf(
+			"record issuance of root %s (without it this peer refuses every "+
+				"delivery under it, core -K §5.5): %w", root.ContentHash, err)
+	}
+	return nil
+}
+
 // MintChainCapability mints a single-sig self-capability scoped to
 // the supplied grants and persists the resulting cap entity + its
 // signature in the local content store. The returned entity's
@@ -192,6 +234,16 @@ func (a *AppPeer) MintChainCapability(grants []types.GrantEntry) (entity.Entity,
 	if err := keepSignature(a.peer, capEnt.ContentHash, sigEnt); err != nil {
 		return entity.Entity{}, WrapError(500, "persist_signature",
 			"keep capability signature", err)
+	}
+	// This cap's whole purpose is to be a continuation's
+	// `dispatch_capability`, and that is one of the three places core-go
+	// gates on root trust: `ext/continuation/install.go` at install and
+	// `core/protocol/local.go` on every stored-capability dispatch both
+	// call `capability.IssuedHere`. Without the record the chain verifies
+	// and is then refused `403 capability_denied`. See recordRootIssuance.
+	if err := recordRootIssuance(a.peer, capEnt); err != nil {
+		return entity.Entity{}, WrapError(500, "record_issuance",
+			"record issuance of chain capability", err)
 	}
 	return capEnt, nil
 }

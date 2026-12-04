@@ -84,7 +84,7 @@ func TestSpecVersionPins(t *testing.T) {
 		},
 		{
 			path:    "docs/proposals/active/applications/PROPOSAL-APP-CONVENTION-FILES.md",
-			version: "5",
+			version: "6",
 			draft:   true,
 			derivedAt: "workbench/filesplane (package doc, which carries the DRAFT 3 and DRAFT 4 " +
 				"readings in full) + workbench/filesplane/mergerule.go + workbench/files_folder.go. " +
@@ -151,7 +151,49 @@ func TestSpecVersionPins(t *testing.T) {
 				"at every decoder we wrote, but its listing clause — one undecodable row costs that row " +
 				"and never the listing — has no arm of its own yet. §7 Q7 is open and owes " +
 				"FILES-EDIT-APART, which arch asked this seat to run. A move in any of those is new " +
-				"work rather than a correction.",
+				"work rather than a correction.\n" +
+				"DRAFT 6 (read and BUILT 2026-11-19, and the diff was walked item by item rather than " +
+				"the pin being bumped — which this gate's own message forbids):\n" +
+				"  ⭐ F-13's DEFAULT MOVED and is adopted: absent `merge` now means `keep-both` with " +
+				"`preserve-on-conflict` (Q6 closed, ruled yes). filesplane.DefaultMergeRule carries it; " +
+				"FallbackMergeRule is unchanged (`three-way` + `three-way-fallthrough`, which is a " +
+				"DIFFERENT rule and not the default). Two arms of " +
+				"TestRuleOfNeverConsultsAHostPreference pin the two halves separately, because DRAFT 6 " +
+				"moved one of them.\n" +
+				"  ⭐ A-D6-2 ANSWERED BY MEASUREMENT, which is what arch asked for before we built: " +
+				"their §2 reasoned from our SYNC-LIMITS §5 that our one-way objection does not hold on " +
+				"the pull road, and said in their own words that it was reasoning and not a " +
+				"measurement. TestFilesFolderPull_TwoPeer_KeepBoth/one-way drives that exact topology: " +
+				"the reader's path follows the owner's v2→v3→v4 while the reader's own edit stays " +
+				"beside it under ONE stable kept-copy name, no conflict entity, no accumulation, and " +
+				"the owner's folder never gains a kept copy. ⇒ arch is right on this road, and the " +
+				"property that makes it converge is §2.3's rather than F-13's: the kept copy holds the " +
+				"MERGING device's own change and the path takes the side that arrived.\n" +
+				"  §6 FILES-KEEP-BOTH is RUN (…_KeepBoth/mutual) and all four of its claims hold at " +
+				"the go kernel: both devices end with the file and one kept copy, the same two content " +
+				"hashes, zero conflict entities, and ONE head hash after one round. ⚠ One kernel, both " +
+				"sides built from the same source — the mechanism, not cross-impl agreement.\n" +
+				"  §6 FILES-RULE-OUTRANKS-CONFIG's arm 1 re-based on DRAFT 6's wording (*under the " +
+				"default keep-both, both records are bound*); the three-way shape is kept reachable " +
+				"because a person who sets `three-way` gets it. ⚠ MEASURED AND REPORTED, not filed: a " +
+				"metadata-only collision now binds a kept copy naming the SAME content hash, so a " +
+				"file whose bytes never diverged becomes two files. F-13's *skipping three-way costs " +
+				"a file record nothing* rests on F-3, which a metadata declaration does not go " +
+				"through; reachable in our tree only by a raw put.\n" +
+				"  F-12's new [MUST] on the SENTENCE is adopted at both surfaces — " +
+				"shellcmd/cmd_direction.go's directionMeaning and avalonia/bridge/status.go now say " +
+				"that a two-way folder takes the other person's changes INCLUDING DELETES, where both " +
+				"used to say the symmetric and undisclosing *changes flow both ways*. F-12's " +
+				"follow-back condition needs `copy_of`, a SHARE amendment arch owes, and we follow no " +
+				"copy back today.\n" +
+				"  ⛔ NOT ADOPTED, deliberately and with the reason in code: FolderData.Conflict — the " +
+				"DELIVERY road's policy — keeps `record` as its absent value. F-13 governs the `pull` " +
+				"road, where the kernel's merge binds the kept copy and both devices end identical; a " +
+				"delivery has no common ancestor, no merged version, and writes the sender no kept " +
+				"copy. The two defaults differ because the two ROADS differ (workbench/" +
+				"conflict_record.go and desired_state.go both carry it), and the delivery road is " +
+				"itself what F-11 forbids as a way of keeping a folder current, so this default's " +
+				"remaining life is the migration to `pull`. Routed as a question.",
 		},
 	}
 

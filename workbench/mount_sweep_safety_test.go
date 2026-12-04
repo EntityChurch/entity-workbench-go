@@ -322,7 +322,9 @@ func TestPendingWrites_AHeldPathIsNotHeldForever(t *testing.T) {
 	if res, _ := SweepMount(rig.ap, nil, rig.root); len(res.SourceHeld) != 1 {
 		t.Fatalf("the path was not held to begin with: %+v", res)
 	}
-	if !pend.Discharge(rig.prefix + "b.md") {
+	if discharged, err := pend.Discharge(rig.prefix + "b.md"); err != nil {
+		t.Fatalf("Discharge: %v", err)
+	} else if !discharged {
 		t.Fatal("Discharge reported nothing to discharge")
 	}
 	res, err := SweepMount(rig.ap, nil, rig.root)

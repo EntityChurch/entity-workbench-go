@@ -82,7 +82,9 @@ func TestObservedFolder_RoundTripsTheRuleVerbatim(t *testing.T) {
 	if all := LoadObservedFolders(st); len(all) != 1 {
 		t.Errorf("LoadObservedFolders returned %d, want 1", len(all))
 	}
-	if !RemoveObservedFolder(st, "owner.folder") {
+	if removed, err := RemoveObservedFolder(st, "owner.folder"); err != nil {
+		t.Errorf("RemoveObservedFolder: %v", err)
+	} else if !removed {
 		t.Error("remove reported nothing removed")
 	}
 	if _, ok := LoadObservedFolder(st, "owner.folder"); ok {

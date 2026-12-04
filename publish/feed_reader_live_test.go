@@ -151,7 +151,10 @@ func TestFeedReader_ResumesFromTheCursorAndFromItsPageWhenTheEntryIsGone(t *test
 	// listing and not a fetch. It reads everything above the row, stops
 	// there, and reports nothing unusual — resuming here would re-show
 	// entries on the strength of a publisher withholding one body.
-	if !pair.publisher.Store().Remove(entitysdk.FeedEntryTreePath(pair.publisher.PeerID(), cursor.Applied)) {
+	if unbound, err := pair.publisher.Store().Remove(
+		entitysdk.FeedEntryTreePath(pair.publisher.PeerID(), cursor.Applied)); err != nil {
+		t.Fatalf("unbinding the cursor's entry: %v", err)
+	} else if !unbound {
 		t.Fatal("unbinding the cursor's entry did nothing")
 	}
 	republish(t, pair.publisher, "app/feed/")
@@ -217,11 +220,17 @@ func TestFeedReader_FallsBackToEnumerationWhenTheIndexIsGone(t *testing.T) {
 	// and leaving the pages would leave a reader a route that rule 6 is
 	// not about.
 	pubID := pair.publisher.PeerID()
-	if !pair.publisher.Store().Remove(entitysdk.FeedIndexTreePath(pubID)) {
+	if unbound, err := pair.publisher.Store().Remove(entitysdk.FeedIndexTreePath(pubID)); err != nil {
+		t.Fatalf("unbinding the index head: %v", err)
+	} else if !unbound {
 		t.Fatal("unbinding the index head did nothing")
 	}
 	for p := uint64(0); p < 3; p++ {
-		pair.publisher.Store().Remove(entitysdk.FeedIndexPageTreePath(pubID, p))
+		// As above: unbound-or-absent is the setup this test wants; a
+		// refusal would leave a route it is asserting is gone.
+		if _, err := pair.publisher.Store().Remove(entitysdk.FeedIndexPageTreePath(pubID, p)); err != nil {
+			t.Fatalf("unbinding index page %d: %v", p, err)
+		}
 	}
 	republish(t, pair.publisher, "app/feed/")
 
@@ -406,7 +415,9 @@ func removeEntryFromIndex(t *testing.T, ap *entitysdk.AppPeer, entry hash.Hash) 
 			entitysdk.TypeFeedIndexPage, data); err != nil {
 			t.Fatalf("rewrite page %d: %v", page, err)
 		}
-		ap.Store().Remove(entitysdk.FeedEntryTreePath(pubID, entry))
+		if _, err := ap.Store().Remove(entitysdk.FeedEntryTreePath(pubID, entry)); err != nil {
+			t.Fatalf("unbinding entry %s: %v", entry, err)
+		}
 		return
 	}
 	t.Fatalf("entry %s is in no index page, so nothing was removed", entry)

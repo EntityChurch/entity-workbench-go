@@ -142,13 +142,28 @@ func LoadFeedFollow(st *Store, subject string) (entitysdk.FeedFollowData, bool) 
 // bookkeeping about a relationship that no longer exists, and leaving it
 // behind means re-following silently resumes from a stale position
 // instead of showing the operator the feed.
-func RemoveFeedFollow(st *Store, subject string) bool {
+// ⛔ **Both unbinds are checked, and the cursor's is the one that bites.**
+// The paragraph above is the whole reason: a cursor left behind makes a
+// later re-follow resume from a stale position instead of showing the
+// operator the feed. If the follow goes and the cursor does not, this
+// function used to return `true` — the operator is told the follow is
+// gone, it is, and the bookkeeping that silently changes what they see
+// next time is still there. The follow's own failure is reported too,
+// rather than read as "there was no follow".
+func RemoveFeedFollow(st *Store, subject string) (bool, error) {
 	if st == nil || subject == "" {
-		return false
+		return false, nil
 	}
-	existed := st.Remove(FeedFollowPrefix + subject)
-	st.Remove(FeedCursorPrefix + subject)
-	return existed
+	existed, err := st.Remove(FeedFollowPrefix + subject)
+	if err != nil {
+		return false, fmt.Errorf("remove feed follow %s: %w", subject, err)
+	}
+	if _, cerr := st.Remove(FeedCursorPrefix + subject); cerr != nil {
+		return existed, fmt.Errorf(
+			"feed follow %s removed but its cursor is still bound, so re-following "+
+				"would resume from a stale position: %w", subject, cerr)
+	}
+	return existed, nil
 }
 
 // LoadFeedFollows reads every follow with its cursor, sorted by subject.

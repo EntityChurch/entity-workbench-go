@@ -119,12 +119,14 @@ func (s *Scope) Has(relPath string) bool {
 	return s.peer.Store().Has(full)
 }
 
-// Remove unbinds prefix + relPath. Returns true if a binding was
-// removed.
-func (s *Scope) Remove(relPath string) bool {
+// Remove unbinds prefix + relPath. Returns (true, nil) if a binding was
+// removed, (false, nil) if nothing was bound there, and an error if the
+// unbind could not be established — see Store.Remove on why the bool
+// alone cannot say that.
+func (s *Scope) Remove(relPath string) (bool, error) {
 	full, err := s.resolve(relPath)
 	if err != nil {
-		return false
+		return false, err
 	}
 	return s.peer.Store().Remove(full)
 }

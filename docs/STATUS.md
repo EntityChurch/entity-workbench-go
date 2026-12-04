@@ -1,9 +1,21 @@
 # entity-workbench-go — status
 
-_Updated: 2026-11-11 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-11-19 · public: 0.10.0 (released, dated 2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
-> **STARTING WORK? Read §68, then §67, then §66, then run two things before you believe anything
-> else in this file.**
+> **STARTING WORK? Read §75 first — it is the newest.** ⛔ **Its item 3 is the one to read even if
+> nothing else:** a device that merely *touches* a file can take that file's name away from
+> another device's real edit, on both devices, reporting no conflict — because the only mount road
+> there is writes the receiving disk's mtime into a record that is supposed to carry the writer's
+> declaration. Our own write surface is clean and item 2 pins it. Item 4 is the measurement that
+> **refutes a claim we published** about keep-both converging. Then §74.
+>
+> **§74.** The five items §73 left are discharged:
+> FILES DRAFT 6 is adopted with arch's reasoning about our road turned into a measurement, the
+> deliberate red is **ruled** rather than deleted, and the channel core-go split for us is read.
+> ⛔ **§74 item 3 is the one to read even if nothing else:** our file-delivery handler routed on
+> values the *sending* peer composes, so one authorized sync partner could write into — or delete
+> from — a folder shared by somebody else. Fixed, with a gate. Then §73 (the delivery token, wrong
+> in five ways), then §72 (which carries **D29**), then §71.
 >
 > **§68 is the newest, and it is a review session rather than a feature one.** `entitysdk` is
 > **green — 11 of 11 suites** — and the four reds it closed were not ours: a spec-legal
@@ -305,6 +317,472 @@ _Updated: 2026-11-11 · public: 0.10.0 (released, dated 2026-09-20) · working b
 > project's own state lives in `docs/status/`, which publishes nothing: dated snapshots,
 > handoffs, and cross-team coordination. Write here for the next session, but a stranger reads
 > it.
+
+## §75 NEW (2026-11-19, third session) — a touch is not a write here, and one road over it takes a file's name away from the person's real edit
+
+**What this session was.** A review of six rulings we had asked for, which turned into five
+measurements, because the subject under all six is whether a timestamp is content — and that is
+not a question to settle by reading.
+
+**1. The rulings were verified in the code, not taken.** Every load-bearing claim in the incoming
+review holds: the merge sides are ordered by head hash on the default merge order
+(`normalizeMergeSides`), the kept-copy name is `hex8` of the **losing** side's content hash, core
+§5.4's subtree arm is prefix-only so `system/inbox/*` does not match `system/inbox`, and the
+coverage check that depends on the contrary reading has three callers which are all in one
+function. Four of the six rulings become specification text and one corrects a reading of ours.
+
+**2. ⭐ `modified_at` is not content at our write surface, and that is now pinned.** Same bytes
+with a later declared `modified_at` → `status: "unchanged"`, the entity at the path byte-identical,
+**no version created**. A version is what a counterpart's pull comes and fetches, so this is the
+difference between a touch that costs nothing and a touch that syncs a folder.
+
+**3. ⛔ One road over, a touch takes the file's name.** The kernel's `local/files` write and
+watcher both build the record with `ModifiedAt` from `info.ModTime()` — the receiving disk's
+observation — and a guessed `media_type` beside it. Measured consequence, two live peers: one
+device **edits** `notes.txt`, the other merely **touches** it, and after one round *both* devices
+hold the superseded bytes at `notes.txt` with the real edit exiled to
+`notes.txt.keep-both-10fdc729`, reporting `conflicts=0`. `keep-both` asks only *did both sides
+change the record at this path*, and a metadata-only act answers yes. Nothing in this tree
+produces that — our own write surface short-circuits first (item 2) — but anything that mounts a
+disk does.
+
+**4. The coin flip is measured: 8 fixtures, 8 of 8, and both outcomes appear.** Which side keeps
+the path is the order of the two version heads' raw bytes. Owner 3, reader 5, with nothing varying
+but the bytes a person typed. Over three rounds the kept copies go `1 → 2 → 3` for two
+person-changes, and **the order is re-drawn every round**, so each flip strands a binding nothing
+collects. ⛔ **Our own published claim — one stable kept-copy name, no accumulation — was true of
+one fixture and was offered as a property of the road.** The arm that found that is in the tree
+(`workbench/files_touch_and_order_twopeer_test.go`, five arms, ~1.1s).
+
+**5. What the prior art does, because none of this is new ground.** `git` keeps stat data in the
+index — a disposable local cache — and never in the object, because identical content must hash
+identically or dedup, trees and packs break; the documented cost of letting mtime into
+change-detection is exactly item 2's. **Syncthing**, the closest analogue, creates a conflict copy
+**only when content actually differs**, then prefers the newer modification time, then the device
+id — which is the incoming ruling arrived at independently, and it keeps the extension in the
+conflict name. ⇒ the rulings are right; the dependency nobody named is that ordering by
+`modified_at` needs `modified_at` to stop being a local observation first.
+
+**6. One thing we hold rather than route.** If the kernel's non-conformant `system/inbox/*`
+base-match arm is fixed *before* the subscription proposal lands, every existing subscriber token
+refuses at subscribe. The mitigation is ours and is one line: name **both** `system/inbox` and
+`system/inbox/*` in the delivery token's handler scope (`entitysdk/subscription.go:717`), which is
+conformant under either matcher. Not built this session; named here so it is not re-derived.
+
+**Ours to build next, in order:** carry a writer's `modified_at` declaration on our FILES writes
+(without it the ordering ruling is inert here) · the narrowed F-3, so a `media_type` correction is
+not dropped · the both-spellings handler scope from item 6.
+
+## §74 (2026-11-19, second session) — the four open obligations are discharged, keep-both converges on the road it governs, and a folder's routing honoured a grant it was never given
+
+**What this session was.** §73 left five named items and this one closes them, which means most of
+it is measurement rather than construction. Two of the closures found something that was not on the
+list, and the second of those is the one to read: **our file-delivery handler routed on values the
+sending peer composes, so one authorized sync partner could write into — or delete from — a folder
+shared by somebody else.**
+
+### 1. Cross-peer delivery, measured over a real network at last
+
+`twopeer-sync` **35 checks, 1 failed**; `threepeer-sync` **31 checks, 0 failed**. §73's whole
+subject was cross-peer delivery and it had only ever been measured in-process, which is not the
+same claim. The single red is the documented asymmetric-restart latency (§4 of
+`SYNC-LIMITS-AND-FAILURE-MODES.md`: the first change after a receiver restart arrives on the
+catch-up pass at ~120s, and the harness waits 30). The second change arrived; nothing about
+delivery authorization is implicated.
+
+### 2. FILES DRAFT 6 is adopted, and arch's reasoning about our road is now a measurement
+
+`A-D6-1` (the default), `A-D6-2` (answer before building) and `A-D6-3` (`FILES-KEEP-BOTH`) are all
+discharged, and the order mattered: **the falsifier was written before the default moved**, because
+F-13 compares *effective* rules, so an explicitly-written `keep-both` and an absent `merge` under
+DRAFT 6 are the same rule and the same merge.
+
+- **`FILES-KEEP-BOTH` holds at this kernel**, all four claims: both devices end with the file and
+  one kept copy, the same two content hashes — in fact the same path→hash mapping — zero conflict
+  entities, one head hash after one round. ⚠ The two pulls are **sequential**: the follower merges
+  and the leader fast-forwards onto its merged head. Two devices merging simultaneously is a
+  different run and is not covered.
+- ⭐ **Our standing objection to keep-both-as-a-default was about a different road, and it does not
+  hold on the pull road.** The one-way arm drives it: the reader's path follows the owner's
+  v2 → v3 → v4 while the reader's own edit stays beside it under **one stable** kept-copy name, no
+  conflict entity, no accumulation, and the owner's folder never gains a kept copy. Withdrawn for
+  that road rather than restated.
+- ⭐ **And the property that makes it converge is `EXTENSION-REVISION` §2.3's, not F-13's:** the
+  kept copy holds the **merging** device's own change and the path takes the side that **arrived**.
+  Reverse that binding and arch's whole argument inverts — the reader would keep its stale edit at
+  the path forever. F-13 does not say which side keeps the path; that is now an ask.
+- ⛔ **One default deliberately did NOT move**, with the reason in the code at two sites: the
+  **delivery** road's conflict policy stays `record`. A delivery is not a merge — no common
+  ancestor, no merged version, no kernel-named sidecar, nothing writes the sender a kept copy — so
+  `keep-both` there produces exactly the silent divergence our own §5 described. The honest half is
+  in the packet: **F-11 makes that road a MUST NOT**, we agree, and the migration to `pull` is ours.
+
+### 3. ⛔ The thing that was not on the list: a delivery is routed on what the sender says
+
+`BlobResolveHandler.Handle` reads the **source peer-id and the path out of the notification** — a
+value the delivering peer composes — and the mount map was keyed on the **prefix alone**. A
+delivery arriving here establishes only that the sender may deliver *here*: the delivery token our
+own `Sync` mints, and the standing policy row `accept` writes, both name the handler and the
+operation and say nothing about which folder the sender may speak for.
+
+⇒ **Any peer whose folder this one had accepted could name another peer's folder prefix and have
+its own bytes written into that folder's directory, or name a deletion and have a file in it
+removed.** The grant was for one folder; the routing honoured it for all of them.
+
+Two halves close it and **neither is sufficient alone**, which is the part worth carrying:
+
+| half | what it stops | what it leaves |
+|---|---|---|
+| the mount key carries the **peer** | a sender claiming *another* peer's id against that peer's registration | a sender claiming **its own** id against another folder's prefix |
+| `Handle` requires the notification's source peer to **be the peer that delivered it** | that second case | nothing, given the first |
+
+The sender check allows one exception by name: `hctx.Author == hctx.LocalPeerID`, which is the
+**backfill** dispatching our own synthesized notification under our own authority. An *empty*
+author is refused rather than read as local — *could not establish* is not *trusted*.
+
+The peer was in hand all along: `SyncBindingData.RemotePeerID` has always been persisted, and
+`RestoreSyncBindings` was dropping it on the floor one line later. **The wildcard form survives as
+`RegisterMountAnyPeer`, named so that it is greppable, and a gate
+(`TestNoProductionCodeRegistersAWildcardMount`, 329 files scanned) keeps it out of production** —
+an empty-peer `RegisterMount("", …)` would have been the same hole with nothing to grep for.
+
+### 4. `accept`'s receiver-side grant is no longer what authorizes a delivery — ruled, not deleted
+
+§73 left `TestFlow_ShareAloneDeliversNothing` failing on purpose: it asserted that a sync without
+`accept` delivers nothing, and it had been **passing because delivery was broken**. The ruling is
+ours because `accept` is our verb:
+
+**The premise was wrong, not the behaviour.** A subscriber's own `Sync` mints a delivery token
+whose grantee is the publisher on the subscriber's own handler, and `EXTENSION-SUBSCRIPTION` §1.2
+makes that token the receiver-side authorization by construction. So the test's control value is
+gone, and the arm now asserts the case that is still a genuine silent failure — **a share nobody
+acted on** — with the offer's visibility asserted too, so it cannot pass on a share that never
+happened. `TestFlow_SyncWithoutAcceptStillDelivers` pins the new truth, with the receiver policy
+row asserted **absent** so it cannot be measuring `accept` by another name.
+
+**`accept` keeps its grant.** It places the folder, records the person's decision, and writes the
+**operator-visible** standing row that `access` lists when a person asks *who may deliver to me* —
+a delivery token lives in the capability tree and appears in no such listing. Removing it would
+move an authorization out of the surface a person reads it from, and it is not measured across a
+subscription restored after a restart.
+
+### 5. The channel `A-G2` gave us is read now, and the SDK's `Delegate` was refused on every call
+
+- **`WriteOutcome`** (`entitysdk/store.go`): `PutWithOutcome` / `RemoveWithOutcome` hand back the
+  out-of-band half of a write — a lost change event, a halted cascade consumer — and `Put` keeps
+  its two-value answer, so no caller changes. A **lost event is logged at info level**, because a
+  write nobody was told about is what an operator is reading the log to find. The one case a
+  `(hash, error)` cannot carry at all — *the binding did not commit, with a nil error*, the
+  cascade-depth refusal — is returned as an error; unreachable from L0 today, and a guard rather
+  than a fix. Arms: `entitysdk/store_outcome_test.go`, mutation-checked by reverting to plain
+  `Set`.
+- ⛔ **`RoleClient.Delegate` had been refused `400 invalid_delegate_request: context is required`
+  on every call for a week.** §73's last red was `…AssignToTheHostItselfMintsNothing`, which pinned
+  ROLE DRAFT 2's **RD-SELF**. We adopted that draft on 2026-11-12 at 06:07; **arch declined it and
+  core-go reverted it at 10:23 the same day** — their revert *"-A and ROLE DRAFT 2 come out; the
+  core is 0.8.3.33"*, which says of both drafts *"neither was folded"*. Our adaptation had dropped `context`
+  and `role` from the delegate request body, the kernel's struct got its fields back with the
+  revert, and **our literal without them went on compiling**. ⭐ *Adapting to an unfolded draft
+  leaves a break that compiles* — the only red was an arm pointing at the wrong rule, and the
+  actual break had no arm until `TestRoleClient_Delegate`, which exists now and fails with the
+  kernel's own refusal string quoted.
+
+### The tree at this tip — measured, `make test-each`, not inferred
+
+**10 of 11 suites PASS. One red, and it is a data race in the KERNEL, filed.**
+
+| suite | | |
+|---|---|---|
+| `sdk` | **FAIL** 240s | `TestMintCrossPeerChainCapability_RootsAtTheTargetWhenBothPeersHaveDialled` — `-race` reports `core/peer.(*Connection).initServerSessionLocked` (write, the accept path's serve goroutine) against `(*Connection).Session()` (read, here). **`Session()` is `return c.session` with no lock**, and a consumer cannot work around it: the field is private, the accessor takes none, and polling it is the natural shape. Routed as `-11-19-c`; **our arm is left calling it on purpose** — rewriting it would be a green suite over an API that is unsafe to call |
+| `shellboot` `shellcmd` `workbench` `programs` `publish` `inspect` `shell` `shellpanel` `fetch` `bridge` | **PASS** | including both rewritten delivery-control arms and the three new routing gates |
+
+⚠ **The race is RARE and that is stated rather than implied**: it did not fire in §73's sweep, did
+fire here on the same tree and the same sibling tip, and did **not** reproduce in 14 targeted runs
+afterwards (six serial, four concurrent at `-count=2`). The claim rests on the code, not on the
+detector's hit rate.
+
+`make build` builds all five binaries · `make lint` vet-clean across every module · `gofmt` clean ·
+`make reachability` **ok at 34 workbench subjects** · `twopeer-sync` 35 checks 1 failed (the
+documented restart latency) · `threepeer-sync` 31 checks 0 failed.
+
+⚠ **Read `docs/agents/memory/TESTING-AND-SWEEPS.md` before quoting these numbers**, and note what
+the sweep does **not** cover: `crossimpl-go`, `consume-live`, `twopeer-gui`, `gui-drive`,
+`loadtest`, `perfreview` and the Avalonia crash hunt were **not run this session**.
+
+### What went out, and what is open
+
+**Two packets routed** (first since 11-17): `-11-19-a` carries the three held delivery-token items
+to arch, cc'd to both kernels and to browser-rust — *nothing says which spelling a deliver token's
+resource scope carries, two checks inside go want different handler strings, and five distinct
+refusals reached the subscriber as silence*. `-11-19-b` carries DRAFT 6: the two measurements arch
+asked this seat for, three new asks (`A-D6-5` which side keeps the path · `A-D6-6` a metadata-only
+collision becomes two files · `A-D6-7` F-3 appears to make a `media_type` correction
+unexpressible), and §6, where we tell them our shipped delivery road is what F-11 forbids.
+
+**Open:** the `pull` migration for the delivery road · `FILES-KEEP-BOTH` with simultaneous merges ·
+`A-D6-4` (we never relay a grant held for another peer) is **narrowed, not closed** — the chain
+topology republishes B's own mount rather than A's folder and `threepeer-sync` PHASE 4 asserts the
+safety half, but the finding in item 3 above is how close the adjacent question was to a real hole.
+
+## §73 (2026-11-19) — the kernel gave us the error channel we asked for, which broke the build; and one delivery token was wrong in five ways, the fifth only at rust
+
+**What this session was.** The tree did not compile. `entity-core-go` had answered the whole
+store-contract round from §72 — all seven asks — and two of the answers are breaking interface
+changes, so adopting them was the only way to a build. Doing that, and then measuring, found that
+**every cross-peer delivery this SDK makes had been broken for as long as the code existed**, hidden
+by a kernel bypass that closed.
+
+### 1. The build break was the fix we asked for
+
+`LocationIndex.Remove` now returns `(hash, bool, error)` and `HandlerContext.TreeRemove` gained the
+same error — our `K-1` / their `A-G1`. That is three compile errors in `entitysdk` and, behind them,
+**fourteen more in `workbench`**, because eleven state-record deletions (`RemoveDevice`,
+`RemoveFolder`, `RemoveShareOffer`, `RemoveSyncBinding`, `RemoveConflict`, …) all forwarded `Remove`
+as a bare `bool`.
+
+**Every one of those was K-1's own defect one layer up.** Over a bare `bool`, *"nothing was bound
+there"* and *"the unbind failed and the binding is still bound and still readable"* are the same
+answer — which is exactly what we filed against `tree:delete` for rendering a storage failure as
+`404 not_found`. So they are now `(bool, error)`, and D29 is why: **the type carries the third
+answer because a `(T, bool)` cannot.** The ones that mattered most:
+
+- **`notification_ingest.go`'s delete branch returned `{"deleted": true}` and `200` unconditionally.**
+  The cascade is the local half of a delete that originated at someone else's peer, so that result
+  is the only record the local copy went away. *In a sync context, already-gone is what a peer
+  records as converged.*
+- **`mount_sweep.go` — AP119's own file — scored a refused unbind as nothing-to-do.** An operator
+  comparing `SourceRemoved` counts saw a short list with nothing anywhere to explain it. There are
+  now `SourceFailed` / `TargetFailed` buckets, on the same *report-rather-than-skip* argument
+  `SourceHeld` already makes.
+- **`RegisterHandler`'s compensation ledger discarded its rollback failures.** A compensator that
+  fails leaves a binding, and the collision check at the top of that function then answers
+  `409 pattern_collision` for that pattern **forever** — a handler that can be neither registered
+  nor unregistered. The residue now rides the returned error.
+
+### 2. `bindingCommitted` was not dead code, it was a live defect
+
+We asked (`K-2`) for either the sentinel set to become contract or the channel to split. **go split
+the channel** — the option we ranked second, and the better one: a non-nil `Set` error now means the
+binding did not land, full stop, and a lost async event rides `CascadeResult.EventDeliveryErr`.
+
+Their packet said *"`bindingCommitted` is dead code, delete it."* It was worse than dead: it
+**forgave** two sentinel errors, so at our tip `Store.Put` would still answer `(hash, nil)` for a
+binding that never landed — the §72 defect, in the code §72 wrote to describe it. Deleted.
+
+⚠ **And the loose end: nothing in our tree reads `EventDeliveryErr`.** The information the predicate
+used to act on wrongly is now on a channel we ignore, so a lost Phase 2 tree event is invisible here.
+Ours to close.
+
+### 3. ⭐ One delivery token, four independent defects, and the bypass that hid all four
+
+*(a fifth, mine, is item 6 — it exists only at rust)*
+
+core-go bisected the two red tree-follow tests for us and named the cause: `mintRawDeliveryToken`
+mints a token with the subscriber as **both granter and grantee**, where the grantee must be the
+**delivering** peer (EXTENSION-SUBSCRIPTION §1.2 — *"A authorizes B's engine to deliver to A's
+inbox"*). They were right, and *"with only that changed, both tests pass"* was true — **for that
+function.** `mintSubscriberToken`, which every other cross-peer subscription uses, had three more:
+
+1. grantee was the subscriber (as above)
+2. **`Parent` pointed at the connection cap**, making the token a link whose root granter is whoever
+   granted that cap — while the sender-side check requires the chain root to be a single-sig granter
+   equal to the target
+3. **handler scope `system/inbox`**, which names no handler that exists — the inbox is registered at
+   `system/inbox/sdk-sub-{id}`. ⭐ **Two checks read this field and want different strings:** the
+   publisher's `validateDeliveryTokenScope` wants the literal `system/inbox`, the subscriber's
+   arrival check wants the registered pattern. Only `system/inbox/*` satisfies both, and core-go's
+   own matcher has an explicit arm for precisely that
+4. **resource scope in `entity://` form**, where the arrival check compares against the resource
+   normalized to `/{peer}/path`
+
+**Why none of this is a regression, and why it stayed invisible:** until core-go's subscription
+phase 2, delivery rode the connection's own wildcard capability, so the deliver token's grantee,
+chain and scope were never the ones checked. Phase 2 checks them. Each defect is as old as the code
+that wrote it.
+
+**The blast radius was much wider than the two tests we had recorded.** `shellboot` was **14+
+failures** — every two-peer folder-sync, conflict, mode-both and backfill test — all riding the same
+delivery. After the fix: **one.**
+
+⛔ **The diagnosis cost, and it was our own recorded gap.** All four presented identically — *"did
+not receive within 5s"* — with the kernel's refusal discarded at both ends, and fixing each one only
+moved the failure to the next cause. It took enabling `PeerConfig.DebugLog` by hand and reading
+core-go's checks in their source, one refusal at a time. Our tracker had already written that this
+gap was ours. ⇒ `entitysdk/delivery_token_shape_test.go` asserts the token **field by field, each
+arm naming the check that enforces it and what the refusal looks like**. Mutation-checked: revert any
+one property and its own arm fires naming the field.
+
+### 4. ⚠ A control-arm test is now failing, and it is telling the truth for the first time
+
+`TestFlow_ShareAloneDeliversNothing` asserts that a share without the receiver's `accept` delivers
+nothing. **It has been passing because delivery was broken.** With delivery fixed, a file arrives:
+bob's own `Sync` mints a delivery token, and that token **is** a receiver-side authorization — by
+construction, per §1.2. The test's premise was that only `accept` supplies that half.
+
+**Left failing on purpose.** Its own message states the ruling it needs — *"if this is genuinely
+allowed then `accept`'s receiver-side grant is unnecessary and both it and this test should go"* —
+and that is a decision about what `accept` is for, not a test to delete to get a green sweep. **This
+is the most valuable red in the tree right now**, and it is exactly the state the test was written to
+produce.
+
+### The tree at this tip — measured, `make test-each`, not inferred
+
+**9 of 11 suites PASS. Three failing tests in two suites, and all three are named above.**
+
+| suite | | |
+|---|---|---|
+| `sdk` | **FAIL** 240s | `TestRoleClient_AssignToTheHostItselfMintsNothing` · `TestSpecVersionPins` (item 5) |
+| `shellboot` | **FAIL** 389s | `TestFlow_ShareAloneDeliversNothing` — **deliberate**, item 4 |
+| `inspect` `shell` `shellcmd` `shellpanel` `workbench` `programs` `publish` `fetch` `bridge` | **PASS** | |
+
+`make build` builds all five binaries · `make lint` vet-clean across every module · `gofmt` clean.
+
+⚠ **Read `docs/agents/memory/TESTING-AND-SWEEPS.md` before quoting these numbers anywhere else**, and
+note what the sweep does **not** cover: `crossimpl-go`, `consume-live`, `twopeer-sync`,
+`twopeer-gui`, `threepeer-sync`, `gui-drive`, `loadtest`, `perfreview` and the Avalonia crash hunt
+are all outside `test-native` and **were not run this session.** Given that §73's whole subject is
+cross-peer delivery, **`twopeer-sync` and `threepeer-sync` are the obvious next measurement** — the
+in-process two-peer tests are green and that is not the same claim.
+
+### 5. Two reds that are substrate and convention, not ours
+
+- **`TestSpecVersionPins`** — `PROPOSAL-APP-CONVENTION-FILES` moved **5 → 6**. Our own tripwire,
+  firing as designed, and its message forbids the cheap fix by name: *do not bump the pin; diff the
+  document both ways and act on every added MUST, default or moved table* (D28). This is the same
+  default change a packet from arch dated **11-13** carries — keep-both becomes the default — against
+  which `workbench/desired_state.go` still says *"absent means `ConflictPolicyRecord` and never
+  keep-both"*. **Unstarted, and it is real work, not a pin edit.**
+- **`TestRoleClient_AssignToTheHostItselfMintsNothing`** — the host now mints one role-derived token
+  for itself, which our `RD-SELF` arm forbids. Not investigated this session.
+
+### 6. The fifth defect was mine, and it only exists at rust
+
+`cd180f7` made the resource scope the absolute `/{peer}/path` form — exactly what core-go asked for
+and what go's arrival check requires. **core-rust's `validate_delivery_token_scope` compares
+`resources` against the `deliver_uri` as written and tries no other spelling** (read at `e0857af`);
+go's equivalent tries three, the third dated 2026-11-16 in its own comment.
+
+⇒ **absolute-only is correct at go and refused `403 deliver_token_insufficient` at a rust publisher,
+and every two-peer test here is go-to-go so the suite is green either way.** Fixed in `7ad4298` —
+the scope names both spellings. rust's `scope_includes` is otherwise identical to go's, base-match
+arm included, so item 3's `system/inbox/*` is safe at both; read, not assumed.
+
+⭐ **The lesson is narrower and nastier than "check rust too": I adopted a counterpart's precise,
+correct instruction and it was correct *for their kernel*. A recommendation from one seat is evidence
+about that seat.**
+
+### 7. ⚠ There was no baseline to measure against, and that is a method note worth keeping
+
+`A-G1` is a breaking change, so **our tree at the previous commit does not compile against the
+sibling's current tip.** This repo's rule is to measure a red with your own edits stashed, *that way
+round first* — and here that is impossible: there is no "before" that builds. The attribution above
+rests instead on the kernel's own refusal strings and its source. That is stronger evidence than a
+stash comparison, but it is a **different kind**, and a future session should not read §73 as having
+done the stash check.
+
+**The two `entity-system-architecture` packets dated 11-13 that name this seat are READ and ROWED —
+and unstarted.** `-11-13-h` is item 5's default (`A-D6-1`, `A-D6-2` open on
+`TRACKER-entity-system-architecture.md`) and `A-D6-2` explicitly asks us to check DRAFT 6 §2 against
+our pull road **and answer before building**. `-11-13-e` is rowed beside it. Nothing here discharges
+either.
+
+---
+
+## §72 (2026-11-17) — the store contract, answered as the fourth seat: a person was told `saved` for a document that never bound, and the defect class is the signature
+
+**What this session was.** Architecture asked this seat **by name** for the angle from *a substrate
+where a synchronous call can wait*, holding DRAFT 2 of the store-contract proposal and its joint
+reply to `entity-browser-rust` and `entity-core-rust` for our answer. The round exists because a
+browser-side rebuild (`B-153`) exported *applied-but-not-saved* across five layers, and because the
+spec text that steered every reader there describes a shape **no Go peer implements**.
+
+Full reasoning: `docs/status/ANALYSIS-2026-11-17-a-…-and-the-defect-class-is-the-signature.md`.
+Routed: `ROUTING-2026-11-17-a-entity-system-architecture-…` (cc browser-rust, core-rust, core-go)
+and `ROUTING-2026-11-17-b-entity-core-go-…` (cc arch, core-rust).
+
+### 1. ⛔ We had their bug, by a different route, and it reached a person
+
+`entitysdk.Store.Put` **discarded the error from `locationIndex.Set`**. core-go's `Set` returns one
+— unlike `entity-core-rust`'s, which returns `()` and is the defect *they* filed against themselves
+the same week — so the channel was there and this tree threw the value away. Measured, both layers,
+before claiming either: `Store.Put` returns `(hash, nil)` under a failing bind, and
+`MarkdownViewModel.Save()` returns `nil`, one line from `console/markdown_view.go:153`'s
+**`markdown saved: %s`**. ⇒ **a person edits a document, presses Ctrl-S, the bind fails, and the
+shell says it saved.** The body is in the content store; the document is not at its path.
+
+**Thirteen sites in total**, and the arithmetic is the point: a hand audit found **seven**
+(`Store.Put` plus six bare `Put`s in `workspace_state.go` — a person's layout, selection, screen,
+aliases and settings, with two layers of silence), and the gate written afterwards found **six
+more** — three inside `register_handler.go`'s compensator sequence, **where every `cs.Put` is
+checked with a rollback and the three `li.Set`s that can actually fail are not**, and three in
+`identity_bootstrap.go`, where a silent bind failure leaves a peer believing its own identity,
+quorum and signatures are bound. **All thirteen fixed.**
+
+### 2. ⭐ `(T, bool)` cannot express the store contract — **D29**, and the gate that found the rest
+
+We have held *could not look is not nothing to see* for months: **AP33** (a decode is not an
+absence) and **AP119** (a mount sweep that unbound a whole shared folder off an unplugged drive).
+**Both times we fixed the call site and left the signature alone**, which is the entire reason there
+was a third domain to find. That is now **D29**, with
+`entitysdk/fallible_write_discipline_test.go` as its enforcement point — reads code not prose,
+exemptions as a written list rather than a narrowed corpus, an anti-vacuity floor, and
+mutation-checked both ways before being believed. **AP125** carries the incident.
+
+⇒ the transferable half, and it is what we asked arch to put in the guide: **a rule stated about an
+ANSWER is enforced at every site that answers; a rule stated about a SIGNATURE is enforced once.**
+
+### 3. Selection is what Go *is*, and it changes what the spec owes
+
+`cmd/entity-peer/main.go` registers **thirteen Phase 1 consumers and no position 0**;
+`WithNamedContentHook` exists with zero non-test callers. The store **is** SQLite, or **is** memory
+— the archive's *selection* model, conformant, and the only thing this cohort has ever shipped. ⇒
+for a go peer `SYSTEM-COMPOSITION` §6.7's MUSTs are not satisfied, they are **unreachable**
+(§6.7.4.1 has no in-memory copy to hydrate; §6.7.2's window does not exist). **Do not implement
+against §6.7.4.1 here.** Filed as the reason arch's scoping has to be explicit rather than implied.
+
+### 4. ⛔ Six findings in the Go kernel, and one is a defined `404` on a failed write
+
+Arch had filed **one** go item. Measured at core-go `c96f11d6`: `tree:delete` answers
+**`404 not_found`** for a storage failure (the binding is still bound and readable, and in a sync
+context *already gone* is what a peer records as converged); `Set`'s **one error channel carries
+both sides of the commit**, so a committed visible write can be answered as a refusal — K-40's
+shape in Go, from a channel instead of a disk; the read side is **eleven sites of one signature**,
+and the one nobody had filed is **`List`**, where a partial listing is indistinguishable from a
+complete one; `store.Held` is a `bool` whose SQLite halves answer *not held* on an SQL error, which
+is AP119 waiting for a collector. ⚠ **`entitysdk/store.go::bindingCommitted` is a copy of the
+kernel's sentinel set living in our tree and it goes stale the day they add a third** (`A-G2`).
+
+### 5. ⛔ Two reds that are not ours, and a watermark that was a date when it needed to be a file
+
+`make test-sdk` is **red at `cbe6446`** — the tip the previous handoff recorded as *all 11 PASS*
+— with `TestTreeFollow_DeepTreeConvergence` and `TestTreeFollowSinceWiring_RevisionFetchDiff`.
+**Both reproduce with our edits stashed**; core-go moved `e135b1bc → c96f11d6` and `core/tree`,
+`core/store` and `ext/revision` are untouched across that range. Not bisected (read-only), routed.
+⇒ **record BOTH SHAs when you record a sweep** — *green at `cbe6446`* is a fact about `cbe6446`
+**over** a named kernel, not about `cbe6446`.
+
+⛔⭐ **And the watermark scan found two packets addressed to us, dated 11-13, that nobody had
+opened — one of which MOVES A DEFAULT WE ARE BUILDING AGAINST.** FILES DRAFT 6: *absent `merge` now
+means `keep-both` with `preserve-on-conflict`*, and our `workbench/desired_state.go:365` says
+*"Absent means `ConflictPolicyRecord` and never keep-both"*. Third time a landed convention change
+has sat unread here while we built past it. The rule was in `AGENTS.md` already; **the watermark is
+what failed — it is a date, and these are files.** Rowed as `A-D6-1` … `A-D6-4`.
+
+### Where to start next session
+
+1. **`A-D6-1`/`A-D6-2`** — FILES DRAFT 6's default, and arch explicitly asks us to check their §2
+   reasoning against our `pull` road **before** building. That is a measurement, not a re-read.
+2. **The two tree-follow reds** — and instrument them first: neither prints a refusal code, which
+   is our gap, not core-go's.
+3. **`W-19`/`W-20`/`W-21` + `C-BR-9`** to browser-rust — their `-11-13-d` is four days old and its
+   named blocker (`W-11`) has been fixed since 2026-11-03, which they do not know.
+4. **`W-3`** is the one that could change our schedule: if arch rules C4 for every host, our
+   markdown save and workspace-state slots are an **L1 migration**, not a patch.
+5. ⛔ **One for the operator, found by running the check `AGENTS.md` asks for:** `pins --root .`
+   reports **189 of 193 commit citations across our 55 declared docs are unreachable to a reader of
+   public `master`** — [ADR-0012] Am. 1, at scale, on a published surface, ungated and unrecorded
+   until now. Two honest dispositions, both release-surface acts rather than tidy-ups, in
+   `docs/agents/memory/DOCS-AND-PUBLICATION.md`. **Not touched today.**
 
 ## §71 NEW (2026-11-12) — two of our own findings were wrong, both in the same shape, and the tests that said so were ones we had left pointing at the answer
 

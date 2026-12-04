@@ -30,13 +30,19 @@ const (
 	MergeRuleType = "app/files/merge-rule"
 
 	// MergeStrategyThreeWay resolves edit-against-edit from the common
-	// ancestor, and is half of the convention default.
+	// ancestor. It was half of the convention default until DRAFT 6 and
+	// is now what a person sets who wants it, plus the strategy half of
+	// [FallbackMergeRule].
 	MergeStrategyThreeWay = "three-way"
-	// MergeStrategyKeepBoth keeps both sides of an edit collision.
-	// ⚠ F-13's Q6 asks whether this should BECOME the default, on the
-	// grounds that what people expect of file sync is two files rather
-	// than a chosen winner. If it is ruled, the constant moves and this
-	// value does not need to.
+	// MergeStrategyKeepBoth keeps both sides of an edit collision, and
+	// since DRAFT 6 it is half of the convention default.
+	//
+	// ⭐ **Q6 is closed and it was ruled yes**: what people expect of file
+	// sync is two files rather than a chosen winner, and `three-way`
+	// cannot merge two file records whose bytes both changed anyway —
+	// `content` and `size` collide, so the path keeps whichever side
+	// sorts first by hash and the losing change becomes a conflict
+	// entity on the merging peer alone. See [DefaultMergeRule].
 	MergeStrategyKeepBoth = "keep-both"
 	// MergeStrategyManual leaves an edit collision for the person.
 	MergeStrategyManual = "manual"
@@ -80,10 +86,45 @@ type MergeRule struct {
 }
 
 // DefaultMergeRule is the convention's constant for a folder with no
-// `merge` field: `three-way` with `preserve-on-conflict` (F-13).
+// `merge` field: **`keep-both` with `preserve-on-conflict`** (F-13 as of
+// `PROPOSAL-APP-CONVENTION-FILES` DRAFT 6, closing Q6).
+//
+// ⭐ **It moved from `three-way` on 2026-11-19, and the two halves of the
+// move are worth keeping apart.** `preserve-on-conflict` (a delete
+// against an edit keeps the edit, with no conflict entity) is unchanged.
+// The strategy half changed because `three-way` cannot merge two file
+// records whose bytes both changed — `content` and `size` collide — so
+// under a `deterministic` merge order it keeps whichever side sorts first
+// by hash and leaves the other in a conflict entity **on the merging peer
+// alone**, from where a version that looks settled travels to the other
+// device. `keep-both` keeps both changes as tree content, so the version
+// that records the collision is settled and travels as what it is. The
+// consequence DRAFT 6 draws from the pair: **a folder on the default rule
+// never holds an open conflict.** A person who wants to be asked sets
+// `manual`; a person who wants three-way sets `three-way`.
+//
+// ⚠ **This repo's standing objection to keep-both-as-default was about a
+// different road, and it was MEASURED before this constant moved.**
+// `SYNC-LIMITS-AND-FAILURE-MODES.md` §5 argues that a sibling copy
+// written only at a one-way reader sits at a path the folder's owner
+// never sees, so the two peers diverge permanently and silently. That
+// argument holds for the *delivery* road it was written about and does
+// **not** hold here:
+// `TestFilesFolderPull_TwoPeer_KeepBoth/one way` drives exactly that
+// topology through the kernel's `pull` and measures the reader's path
+// following the owner's v2 → v3 → v4 while the reader's own edit stays
+// beside it under one stable kept-copy name, with no conflict entity and
+// no accumulation. The property that makes it converge is §2.3's, not
+// F-13's: the kept copy holds the **merging** device's own change and the
+// path takes the side that arrived.
+//
+// ⛔ The two roads still answer to two different fields — this one, and
+// `workbench.FolderData.Conflict` on the delivery road (a different type
+// of the same name, in the parent package) — which is routed, not
+// resolved here.
 func DefaultMergeRule() MergeRule {
 	return MergeRule{
-		Strategy:           MergeStrategyThreeWay,
+		Strategy:           MergeStrategyKeepBoth,
 		DeletionResolution: DeletionPreserveOnConflict,
 	}
 }

@@ -53,3 +53,42 @@ CANONICAL-DOCS.toml as a published artifact and a keep-list, and where project s
   sent every new session looking for a file to orient from. "What's next" lives in the newest
   handoff's recommended-order section and in `STATUS.md`'s "Waiting on"; one direction doc per
   topic covers the rest. Corrected 2026-08-20, by audit.
+
+## ⛔ 189 of 193 commit citations on our PUBLISHED surface are unreachable to the reader they are for (measured 2026-11-17)
+
+Found by running the check `AGENTS.md` tells you to run *"after adding any commit citation to a
+canonical doc"* — which is how this was noticed at all, rather than by anything failing.
+
+```
+python3 ../entity-system-arch-tools/spec-tool/cli.py pins --root .
+→ 55 declared doc(s), 55 scanned, 193 short-SHA citation(s) considered
+  — 189 unreachable by a reader of `master`.
+```
+
+**[ADR-0012] Am. 1** says a commit SHA in a canonical doc MUST be reachable from `master` or a
+release tag, because published commits are authored fresh at the release boundary ([ADR-0027]) — so
+a `dev` SHA in a published file **resolves to nothing for the reader it is addressed to.** Nearly
+every citation we have is in that state, across `docs/architecture/` and `docs/agents/memory/`,
+both of which are declared `publishes = true`.
+
+**What this is and is not.** It is not a gate failure: `pins` exits 0 in reader mode and nothing
+runs it with `--gate`. It is not new, either — the two newest additions to
+`docs/agents/memory/SDK-AND-STORE.md` are 1 of the 189, and the pattern predates them by months.
+**It is a published-surface defect of a kind no diff shows you**, because adding a SHA to a living
+doc looks exactly like adding a SHA to an internal one.
+
+**Why it is not simply scrubbed, and why that is a decision rather than a backlog item.** The SHAs
+are load-bearing *internally* — they are what lets the next session re-derive a finding against the
+substrate it was measured on, which is the whole job of a memory topic. The two honest dispositions
+are in tension and the choice is the operator's:
+
+1. **Re-declare the memory tree `[[living]] internal = true`** — the disposition `AGENTS-STANDARD`
+   names for *"memory that carries finding ids, sibling paths and gate names"*. ⚠ But these files
+   are **already public**, and a keep-list omission *"is an act of deletion against anything already
+   public"* — so this is a release-surface act, not a tidy-up.
+2. **Keep publishing and cite by content** — a release tag, a content digest, or the symbol + file
+   with no SHA. Editorial work across 55 documents, and it costs the re-derivation the SHA buys.
+
+⇒ **Until that is ruled: when you add a citation to a declared doc, add the measurement date and the
+symbol/path beside the SHA**, so the sentence still means something to a reader who cannot resolve
+it. And **run `pins` before a release cut** — not because it gates, but because nobody else will.

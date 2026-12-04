@@ -101,14 +101,14 @@ This repo runs the entity-OS methodology at the **Full** tier for the Avalonia/.
 — held where conformance alone can't reach a GUI. The framework is `METHODOLOGY.md` (maintained
 upstream, identical in every repo, **carried but not loaded** — open it by trigger); the charter
 below carries the local grounding, and **this repo is one of the worked instances the framework
-was reconciled from** — D1–D11 there are inherited verbatim, D12–D28 here are ours, earned on the
+was reconciled from** — D1–D11 there are inherited verbatim, D12–D29 here are ours, earned on the
 eight crash-hunt commits, two feedback episodes, the 2026-08-18 publisher/connectivity pair, the
 v1.13 adoption trio, the 2026-08-19 cross-impl consume run, the 2026-08-20 reachability audit,
 and the 2026-08-21 crash hunt that found a month-old fatal bug the moment an instrument could
 reach it.
 
 - **Disciplines** (invariants — the *what*): `docs/architecture/DISCIPLINE-CHARTER.md` —
-  D1–D28, the ten review questions, the anti-pattern catalog AP1–AP124, and the promotion
+  D1–D29, the ten review questions, the anti-pattern catalog AP1–AP128, and the promotion
   criteria (§5) that the ecosystem ladder generalizes.
 - **Substrate model** (ground truth): `docs/architecture/MODEL-AVALONIA-RUNTIME.md` — what
   the Avalonia/.NET/Skia/X11 runtime actually does (stack diagram, lifecycle matrix, the
@@ -252,8 +252,12 @@ never been one.** "What's next" lives in the newest handoff's recommended-order 
   presented someone else's act as our decision and invited a future session to act on it.
   **A session that finds itself weighing a merge to `master` has already gone wrong; there is
   nothing to weigh.**
-- **Do not push to any remote unless you were asked to, by name, in this session.** Publication
-  is the release act and it is not a session's to perform.
+- **Pushing `dev` to `origin` is STANDING AUTHORIZATION. Commit and push as you go, and do not
+  ask.** `[operator, 2026-11-19]` Other seats read our packets from the remote, so an unpushed
+  commit is a packet nobody received — holding work in the local tree is the failure mode, not
+  the safe default. This replaces a rule that required per-session permission by name; that rule
+  cost a round trip on every packet we sent. **The `master` boundary above is untouched** — the
+  standing authorization is `dev` → `origin/dev` and nothing else.
 - **`../entity-core-go/` is a sibling dependency, not part of this repo.** Read it for
   protocol/store behavior; never edit it from here (route cross-impl changes through
   `docs/outbox/` per `docs/agents/memory/CROSS-REPO-ROUTING.md`).

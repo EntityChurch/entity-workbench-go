@@ -96,6 +96,16 @@ func directionListing(sh *Shell) (Result, error) {
 	return LinesResult(lines), nil
 }
 
+// directionMeaning is the sentence in front of the person, and for `both`
+// it is a rule rather than a nicety.
+//
+// ⭐ **FILES DRAFT 6 F-12 [MUST]:** *"Letting another person keep a folder
+// in sync both ways is letting their changes into the folder … The
+// sentence in front of the person says that their changes come back."*
+// This used to read *"changes flow both ways — a shared folder in the
+// ordinary sense"*, which is symmetric, true, and discloses nothing: the
+// thing a person is agreeing to is that somebody else's edits and
+// **deletes** land in their own folder. Said in those words.
 func directionMeaning(mode string) string {
 	switch mode {
 	case workbench.FolderModeSend:
@@ -103,6 +113,7 @@ func directionMeaning(mode string) string {
 	case workbench.FolderModeReceive:
 		return "their changes are applied here; nothing here is published to them."
 	default:
-		return "changes flow both ways — a shared folder in the ordinary sense."
+		return "two-way: their changes come back into this folder — their edits replace " +
+			"files here and their deletes remove them. Yours travel to them the same way."
 	}
 }

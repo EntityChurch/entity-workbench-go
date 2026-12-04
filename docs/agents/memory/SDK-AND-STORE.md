@@ -8,6 +8,37 @@ Addressing, path qualification, what routes remotely versus locally, derived ind
 
 ---
 
+- **⛔ ADAPTING TO AN UNFOLDED DRAFT LEAVES A BREAK THAT COMPILES.** On 2026-11-12 at 06:07 we
+  adopted ROLE DRAFT 2, which had dropped `context` and `role` from `RoleDelegateRequestData` and
+  read them out of the assignment path instead. **Arch declined the draft and core-go reverted it at
+  10:23 the same day** — their revert *"-A and ROLE DRAFT 2 come out; the core is 0.8.3.33"*, of
+  which it says *"neither was folded"*. ⚠ Cited by content and not by their SHA: an internal
+  commit resolves to nothing for a reader of published history ([ADR-0012] Am. 1). The kernel's
+  struct got its fields back; **our literal without them went on compiling**, and every
+  `RoleClient.Delegate` call was refused `400 invalid_delegate_request: context is required` for a
+  week. ⭐ **The only red in the tree was an arm pointing at the WRONG RULE** (a test pinning
+  DRAFT 2's RD-SELF, *the host mints nothing for itself*), while the actual break had no arm at
+  all — `entitysdk` had no `Delegate` test. ⇒ **when you build against a draft, the arm that
+  matters is the one that exercises the op, not the one that restates the draft's new rule**; and
+  when a draft is withdrawn, grep your tree for *what you removed*, because the compiler cannot see
+  a field you stopped sending. Gate: `TestRoleClient_Delegate`, which quotes the kernel's refusal
+  string in its own failure message. The landed-vs-draft state of RD-SELF is pinned separately by
+  `TestRoleClient_AssignToTheHostItself`, which says what it means if it ever flips back.
+- **⭐ `Store.Put`'s `(hash, error)` CANNOT CARRY THE WHOLE ANSWER, AND READING THE OTHER HALF IS
+  WHAT CLOSED `A-G2`.** core-go split `Set`'s error channel at our request: the error is the commit
+  side only, and a post-commit delivery loss (`ErrEventBufferFull`, `ErrShuttingDown`) rides
+  `CascadeResult.EventDeliveryErr`. We adopted the split, deleted the sentinel-forgiving predicate
+  it replaced — and **read the new channel nowhere**, so for one commit a lost tree event was *more*
+  invisible here than before the fix. `PutWithOutcome` / `RemoveWithOutcome` now return a
+  `WriteOutcome` (lost event · halted consumers · skipped), `Put` keeps its two-value answer so no
+  caller changes, and a lost event logs at **info** level — a write nobody was told about is what an
+  operator is reading the log to find. Mechanism: a type assertion to `store.ContextualWriter`;
+  plain `Set` IS `SetWithContext(path, h, nil)` with the result dropped, so this is the same write.
+  ⚠ **One case has a nil error and no binding** — the cascade-depth refusal returns
+  `BindingCommitted: false` with `err == nil` — and it is returned as an error here. Unreachable
+  from L0 today (the depth check needs a non-nil mutation context); a guard, not a fix. Arms:
+  `entitysdk/store_outcome_test.go`.
+
 - **⛔ AP58's FIFTH SHAPE: A VALUE YOU SENT *THROUGH A HANDLER* COMES BACK PEER-QUALIFIED, AND THE
   RULE WE HAD DOES NOT COVER IT.** `tree_path.go`'s rule says *any path that came OUT of the store*
   — a `LocationEntry.Path`, a `ChangeEvent.Path` — goes through `TreeRelative` first. **A field
@@ -372,3 +403,53 @@ Addressing, path qualification, what routes remotely versus locally, derived ind
   failure cannot be diagnosed from the tree or the log; you read the kernel's source and reason
   backwards about which branch could have fired. **Do that first rather than last**, and go
   straight to the refusal's construction site instead of trying to make the error say more.
+
+## What core-go's store can and cannot SAY — read this before trusting a `bool` (2026-11-17)
+
+Measured at `entity-core-go` `dev` @ `c96f11d6` for architecture's store-contract round. **These
+are facts about a tree that is read-only from here, which is why they are prose and not checks**;
+the half that *is* ours became **D29** and its gate instead.
+
+- ⛔ **`ContentStore` has NO error channel on reads at all** — `Get(h) (entity.Entity, bool)`,
+  `Has(h) bool`, `Remove(h) bool`, `Len() int`. `LocationIndex` has one only on `Set`,
+  `CompareAndSwap` and `CompareAndRemove`. ⇒ **at eleven sites in `core/store/sqlite.go` a storage
+  error becomes an absence**, including: content `Get`/`Has`/`Remove`/`Len`/`Retains`/`RetainsUnder`,
+  index `Get`/`Has`/`Remove`/`LenPrefix`/`BindsHash`. Architecture had filed exactly one of them.
+- ⛔ **`List` is the one that matters most and nobody had filed it:** a query error returns `nil`
+  (an empty listing) and a per-row `Scan` or `hash.FromBytes` error does `continue`, so **a partial
+  listing is indistinguishable from a complete one** — on the surface hydration, enumeration,
+  `tree:list` and every folder sync walk. **Never read a count off `List` as evidence of a set.**
+- ⛔ **`tree:delete` answers `404 not_found` for a storage failure.** `SqliteLocationIndex.Remove`
+  turns an `Exec` error into `(zero,false)`, `RemoveWithContext` carries no error, and
+  `core/tree/handler.go:551` renders `!ok` as *"path not bound"* — while the binding is still bound
+  and readable. In a sync context *already gone* is what a peer records as **converged**.
+- ⛔ **`store.Held(cs, li, h)` is a `bool`**, and both halves (`BindsHash`, `Retains`) return
+  `err == nil`, so a transient SQL error answers **not held**. Today the only consumer is `keep`'s
+  gate, so it is a spurious refusal — **the day core-go gains a collector it is a deletion.** This
+  is AP119's shape inside the kernel's own store.
+- ⚠ **`LocationIndex.Set`'s one error channel carries both sides of the commit.** A storage failure
+  means nothing landed; `store.ErrEventBufferFull` and `store.ErrShuttingDown` are raised **after**
+  the binding commits, with hooks already run. `core/tree/handler.go` maps all three to
+  `500 handler_error`, so **a committed, visible write can be answered as a refusal.**
+  `SetWithContext` can tell them apart (`CascadeResult.BindingCommitted`); the bare interface `Set`
+  cannot, and the bare `Set` is what every non-handler caller uses.
+  ⇒ **`entitysdk/store.go::bindingCommitted` is a COPY of the kernel's sentinel set living in our
+  tree, and it goes stale the day core-go adds a third.** Filed as `A-G2`; re-derive it whenever
+  `core/store/notifying.go` moves.
+- ⛔ **No `storage_error` on core's own write path.** The code is used correctly in nine extensions,
+  but `core/tree/handler.go:567` wraps a content `Put` failure in **`ecerrors.ErrNotFound`** and a
+  handler error reaches the wire as `500 handler_error`. **`507 storage_full` has no referent in
+  core-go outside `core/types/relay.go`'s own table.**
+- ⭐ **core-go has NEVER had a persistence consumer, and that is not a gap.** `cmd/entity-peer/main.go`
+  registers **thirteen Phase 1 tree hooks and no position 0**; `WithNamedContentHook` exists with
+  **zero non-test callers**. The store *is* SQLite, or *is* memory — the archive's **selection**
+  model, conformant, and the thing `SYSTEM-COMPOSITION` §6.7's text does not describe. ⇒ **every
+  §6.7 MUST about hydration and the memory-to-persistence window is UNREACHABLE for a go peer**,
+  not merely satisfied. Do not implement against §6.7.4.1 here and do not read a conformance row
+  written from it as applying to us.
+- ✅ **One positive result, measured, so nobody re-opens it:** core-go's file-backed store runs a
+  serialized write pool and a separate `mode=ro` WAL **read** pool, and its own `Remove`/CAS paths
+  re-read through the *write* pool with a comment warning of a stale read-pool snapshot.
+  §4.1's *"the caller can immediately read the settled state"* **holds**: 500 write-then-read pairs
+  through the read pool, index and content, `-count=3`, zero misses
+  (`entitysdk/store_read_your_writes_test.go`).

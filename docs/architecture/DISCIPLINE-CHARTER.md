@@ -659,6 +659,12 @@ Short enough to run on every change. Six inherited, four substrate-native.
    reimplement, justify against D1.
 3. **What's the capability surface?** Is the privileged op gated, is
    the held-cap set explicit, does it fail closed? (D3)
+   **And: does this code's EFFECT depend on a field of the request?** A
+   grant answers *may you call me* and never *what may you say*, so if
+   the payload selects a path, a peer, a folder or a target, the handler
+   is the only place that can check whether the caller may speak for it —
+   and no capability check, delivery token or kernel refusal will catch
+   it. Name the identity that supplied the field. (AP126)
 4. **Failure mode if the kernel misbehaves AND if this code misbehaves?**
    Symmetric (D7).
 5. **What's the accounting?** Every delegate / handle / subscription /
@@ -668,6 +674,11 @@ Short enough to run on every change. Six inherited, four substrate-native.
    virtualization, paginate, or `HasMore`? (D15)
 7. **Does the test cross the real loops?** Headless, xvfb-smoke,
    xvfb-stress — which tiers pass? Named explicitly. (D10, D16)
+   **And for each NEGATIVE assertion: what else would produce it?** A
+   control arm over a multi-step mechanism passes identically when the
+   mechanism is broken, so pair it with a positive arm over the same
+   mechanism or it is measuring existence rather than the property.
+   (AP128)
 8. **Can this block or crash the UI thread?** If so, does it kill the
    dispatcher? (D13)
 9. **What persists, where, with what wipe-and-rebuild story?** (D17)
@@ -690,7 +701,7 @@ Short enough to run on every change. Six inherited, four substrate-native.
 
 ---
 
-## 4. The anti-pattern catalog (AP1-AP124)
+## 4. The anti-pattern catalog (AP1-AP128)
 
 Each a real defect that shipped or a claim that was routed, diagnosed, and
 is now pinned by a regression test.
@@ -1063,7 +1074,38 @@ and the floor fires if the walk loses the tree.
 | AP122 | `entitysdk/rendezvous.go` header + `RendezvousDepositTTL`, from the R-10 fold (arch `1302003`, 2026-08-20) until 2026-11-11 — twelve weeks, found by re-reading the spec to check somebody else's contract change rather than by anything failing | ⛔ **A FOLD WE ASKED FOR WAS CLOSED ON THE HALF THAT CARRIED OUR FINDINGS, AND THE HALF IT ADDED CONTAINED A RULE NAMING OUR OWN BACKEND.** The tracker row — *"Folded 2026-08-20. `EXTENSION-DISCOVERY` 1.0 → 1.1 carries all four of our build findings"* — was **true and verified**: §5.5.2 ruled against our `identity_hint` objection with a better reason than ours, §5.5.3 ruled for us in our words. The same commit added **§3.0.1 rule 5**: *"a candidate absent from the carrier's current observation is reaped immediately, with no local grace window … **No second grace window is applied on top of the carrier's**"*, with **`rendezvous` (§5.5) named as its first instance**. We report `TTL: 60s` ⇒ the substrate derives 120s of local grace ⇒ that is exactly the forbidden second window. Three things made it invisible at once, and the third is the one worth the row: the file's own re-derivation trigger (*"grep it when the fold lands"*) **could not fire from the tracker that knew the fold had landed**, so the code asserted *"no §5.5"* for twelve weeks while a document in the same tree said otherwise; a landed fold breaks no build; and the constant carried **prose arguing for the violation** (*"the grace window is only the backstop for a browse session that stopped observing"*) — a defensible engineering opinion sitting where a contradicted MUST should have been, which is D27 pointed at a spec. ⭐ **Rule: when a fold lands, diff the document BOTH ways** — what it carries of yours, and what it added that you never asked about — and **record the added half even when you cannot act on it.** Second tooth, earned the same hour: rule 5 is **not expressible** at the kernel (`discovery.Observation` = `{Key, TTL, Candidate}`, and `graceFor` maps every input to a positive window; the only route to zero also discards the stable key), so the honest disposition is the non-compliance written at the violating constant with the upstream ask beside it — **not the least-bad number chosen quietly.** | D28, D27, D19 |
 
 | AP124 | `docs/outbox/ROUTING-2026-11-11-e-…` §2 (ask A-68) + `entitysdk/poc_delete_propagation_test.go`'s July header — 2026-11-12, found when architecture declined our ask and the kernel fixed the thing we had described as a rule | ⛔ **WE MEASURED ONE IMPLEMENTATION'S DEFECT AND ROUTED IT UPSTREAM AS THE SPECIFICATION'S MISSING SENTENCE.** Every observation was accurate: a delete committed by hand did not reach the other peer, the version's trie merely lacked the path, absence is not deletion, and the pull reported `fast_forward` either way. We measured it both ways, kept both arms, and offered the conclusion — *F-11's delete travels only through F-7's versions attachment* — as a sentence the convention was missing. **`EXTENSION-REVISION` §6.1 Amendment 2 already required the marker from auto-version *or an explicit `commit`*.** The kernel was skipping it; arch declined the framing (*"a kernel defect, not a spec gap"*), filed it, and it was fixed in a day. ⚠ **The same misreading had been sitting in this tree since July**, in a POC whose own note had promoted it from an observation to a *"designed disposition"* — so the second instance was not a new mistake but an old one we had been citing as evidence. ⭐ **Rule: MEASURING IS NOT READING.** A measurement says what an implementation does; only the spec says whether it should. **When a measurement implies a rule, quote the sentence it implies and verify that sentence exists** — and if the corpus contradicts you, you have found a defect in an implementation, not a hole in the spec. Second tooth: the arm we kept as a mutation check, asserting the behaviour we believed with *"if this changes, re-derive against F-11"* attached, **went red on the first run against the fixed kernel and printed its own next step.** A wrong conclusion became a one-run correction. Keep the falsifier, and write the re-derivation instruction into it. | D12, D19, D27 |
+| AP125 | `entitysdk/store.go::Store.Put` + `entitysdk/workspace_state.go` (×6) + `entitysdk/register_handler.go` (×3) + `entitysdk/identity_bootstrap.go` (×3) — from each site's first commit until 2026-11-17, found answering architecture's store-contract review rather than by anything failing | ⛔⭐ **THE ERROR CHANNEL EXISTED, AND THE ONE CALL SITE WITH A PERSON AT THE END OF IT THREW THE VALUE AWAY — SO THE SHELL SAID `markdown saved` FOR A DOCUMENT THAT NEVER BOUND.** `Store.Put` checked `content.Put` and then called `s.locationIndex.Set(path, h)` as a bare statement, returning `(h, nil)`. **core-go's `Set` returns an error** — unlike `entity-core-rust`'s, which returns `()` and is the defect *they* filed against themselves the same week — so this was not a missing channel, it was a discarded value. Measured both layers before claiming either: `Store.Put` returns `(ecf-sha256:2581895593f9a187…, nil)` under a failing bind, and `MarkdownViewModel.Save()` returns `nil`, one line from `console/markdown_view.go:153`'s `markdown saved: %s`. The body *is* in the content store; the document is not at its path; the next read shows the previous version. **Six more sites discarded `Put`'s own error on top** (`workspace_state.go`: a person's layout, selection, active screen, aliases and settings — two layers of silence), and **six more existed that a hand grep did not find** and the gate did: `register_handler.go`'s three binds sit inside a **compensator sequence where every `cs.Put` is checked with a rollback and the three `li.Set`s that can actually fail are not**, and `identity_bootstrap.go`'s three mean a peer can come up believing its own identity, quorum and signatures are bound when none of them are. ⭐ **Three things make this a row rather than a sloppy-call-site sweep.** (1) **We already held the rule, twice** — AP33 (a decode is not an absence) and AP119 (*could not look is not nothing to see*, destructive) — and **both times we fixed the call site and left the signature alone**, which is the whole reason there was a third domain to find. That promoted **D29**. (2) **The distinguishing question is not *is the error handled* but *can this function say no at all*** — `Store.Get` has the same defect and **cannot** be fixed here, because core-go's `ContentStore.Get` is `(entity.Entity, bool)`; wrapping it locally would put the kernel's state above the store, which is the exact shape (`applied-but-not-saved`) another seat spent a week deleting. The honest disposition is the route-upstream plus a named workaround with an expiry, not a local repair. (3) ⚠ **The fix needed the contract to tell us which error was which.** core-go's `Set` returns `ErrEventBufferFull`/`ErrShuttingDown` **after** the binding commits, on the same channel as a storage failure, so a blanket refusal would have answered *not written* for a write every reader can see — the one shape the ecosystem's store contract forbids. **The dividing line is the commit** (arch `ANALYSIS-2026-11-17-c` §2), and `bindingCommitted()` names the sentinels with the staleness risk written at it. *A workaround that copies another tree's sentinel set says so at the copy.* | D29, D19, D24 |
 | AP123 | `Makefile::reachability` (the D23 noun arm) — 2026-11-11, found by mutation-checking a gate we had just widened, not by anything failing | ⛔ **A GATE WHOSE POSITIVE CAN BE PRODUCED BY A SENTENCE IS A GATE ON DOCUMENTATION.** The noun arm's one-hop fallback asks *“is this workbench noun reached from a SECOND non-test file”* and grepped each file whole — so a `[WriteFilesFile]` in **another file's doc comment** satisfied it. Measured, in the direction that matters: with all three of the new `files/`-plane calls renamed out of `shellcmd/`, `make reachability` printed **`ok` at the same subject count**, because two doc references stood in for the surface that had just been removed — i.e. the gate reported a model as shipped on the strength of prose describing it. The companion half, found in the same minute: the arm's verb vocabulary was `Create|List|Load|Save|Remove`, so `WriteFilesFile`, `DeleteFilesFile`, `EnableFilesFolderVersions` and `PullFilesFolder` were **outside the corpus entirely** — 32 subjects, clean, and nothing had looked at the four newest models in the tree (AP110's tooth, in the same gate, one release after it was written there). ⭐ **Rule: a reachability or consumption gate must match on CODE, and a mutation that removes the surface must turn it red before you believe a clean run.** Strip whole-line comments, and widen the verb set when a model arrives with a new verb — a vocabulary is a corpus. Second tooth: this gate's own header already warned that *“a clean scan of the wrong corpus is byte-identical to a clean one”* and carried a FLOOR against measuring nothing, and **neither protected it**: the floor counts subjects, and the subjects it counted were real. A floor proves the corpus is non-empty, never that it is the right corpus. | D23, D19, D27 |
+| AP126 | `workbench/blob_resolve.go::Handle` + its mount map, and `workbench/notification_ingest.go::Handle` — from the handler's first commit until 2026-11-19, found while discharging an unrelated tracker row (`A-D6-4`) rather than by anything failing | ⛔⭐ **A GRANT ANSWERS *MAY YOU CALL ME*. IT NEVER ANSWERS *WHAT MAY YOU SAY* — AND THE HANDLER THAT ROUTES ON ITS PAYLOAD IS THE ONLY PLACE THAT CAN TELL THE DIFFERENCE.** The file-delivery handler read the **source peer-id and the path out of the notification**, which the *delivering* peer composes, and matched its mount map on the **prefix alone**. Every peer whose folder this one has accepted holds exactly one grant, `workbench/blob-resolve:receive`, and that grant was enough to name **another peer's folder prefix** and have its own bytes written into that folder's directory, or a deletion applied to a file in it. ⚠ **The capability layer was correct throughout** — it authorized the call, which is all a capability is for — so nothing in the grant set, the delivery token or the kernel's checks could have caught this, and no test did: every arm delivered from the peer whose folder it was. ⭐ **Two halves close it and NEITHER IS SUFFICIENT ALONE**, which is the part that generalizes: putting the peer in the routing key stops a sender claiming *another's* id, and requiring the notification's source to BE the delivering peer stops a sender claiming *its own* id against someone else's prefix. A fix that felt complete after one half would have left a working exploit. The exception is named rather than implied (`hctx.Author == hctx.LocalPeerID`, the backfill's own synthesized notification) and an **empty** author is refused rather than read as local. ⭐ **And the value was in hand the whole time**: `SyncBindingData.RemotePeerID` is persisted and `RestoreSyncBindings` was dropping it one line later — the defect was not missing information, it was discarded information, which is AP125's shape in the authorization domain rather than the storage one. Sibling site found by looking for the shape rather than the symptom: `notification_ingest.go` routes the same way and is only unreachable because nothing we write grants it (`OpenAccessGrants` and a `default` policy row both would), so it is refused for a *stated* reason now instead of an accidental one. | D29, D19, D24 |
+| AP127 | `entitysdk/role.go::Delegate` — 2026-11-12 06:07 to 2026-11-19, seven days, found while investigating a DIFFERENT red that was pointing at the wrong rule | ⛔ **ADAPTING TO AN UNFOLDED DRAFT LEAVES A BREAK THAT COMPILES.** We adopted ROLE DRAFT 2, under which `RoleDelegateRequestData` had dropped `context` and `role` (the handler read them from the assignment path instead), and removed both fields from our request. **Architecture declined the draft and `entity-core-go` reverted it at 10:23 the same morning** — their revert *"-A and ROLE DRAFT 2 come out; the core is 0.8.3.33"*, of which it says *"neither was folded"*. The kernel's struct got its fields back; **our struct literal without them went on compiling**, and every `Delegate` call was refused `400 invalid_delegate_request: context is required` for a week. ⭐ **The only red in the tree was an arm asserting the draft's new RULE** (`…MintsNothing`, RD-SELF) — so the sweep pointed at a *test to re-point* and not at the *op that was broken*, and `entitysdk` had no `Delegate` arm at all. ⇒ **when you build against a draft, the arm that matters exercises the OPERATION, not the draft's new rule; and when a draft is withdrawn, grep for what you REMOVED** — a compiler cannot see a field you stopped sending. Second tooth: the fix is three lines and the diagnosis took reading the kernel's handler, because `400 context is required` reads as a caller error in the *caller's* data rather than as a protocol shape that moved underneath us. | D28, D19 |
+| AP128 | `shellboot/flow_e2e_test.go::TestFlow_ShareAloneDeliversNothing` — written as a control arm, green from then until 2026-11-19 for the wrong reason, found when the mechanism it was controlling for started working | ⛔ **A CONTROL ARM CAN PASS BECAUSE THE THING IT CONTROLS FOR IS BROKEN, AND THAT IS INDISTINGUISHABLE FROM PASSING CORRECTLY.** The arm asserted *a sync without `accept` delivers nothing*, and its premise was that `accept` supplies a receiver-side half. It was green because **cross-peer delivery was broken for as long as the code existed** (`docs/STATUS.md` §73). When delivery was fixed the arm went red, and the ruling was that **its premise had been wrong, not the new behaviour**: a subscriber's own `Sync` mints a delivery token whose grantee is the publisher on the subscriber's own handler, and `EXTENSION-SUBSCRIPTION` §1.2 makes that the receiver-side authorization by construction. ⭐ **The reusable test is not *is this test green* but *could this test be green for a reason other than the one it names*** — a negative arm over a multi-step mechanism must be paired with a positive arm over the same mechanism, or it is measuring the mechanism's existence rather than the property. The replacement pair does that: the control is now *a share nobody acted on* (and asserts the offer IS visible, so it cannot pass on a share that never happened), beside `TestFlow_SyncWithoutAcceptStillDelivers`, which pins the new truth with the receiver policy row asserted **absent** so it cannot be measuring `accept` by another name. ⚠ **And the ruling kept the grant**: `accept`'s policy row is the operator-visible standing authorization that `access` lists, which a delivery token in the capability tree is not — *redundant for the mechanism* is not *redundant for the person*. | D19, D23, D27 |
+
+*Enforcement (AP126):* `workbench/blob_resolve_routing_test.go` — three arms.
+`TestBlobResolveMountsAreKeyedOnTheSourcePeer` asserts that a prefix routes for the
+peer it was registered for **and for nobody else**;
+`TestBlobResolveWildcardMountRoutesAnySource` states what the escape hatch costs, so
+the gate is guarding something written down; and
+`TestNoProductionCodeRegistersAWildcardMount` scans every non-test `.go` file in the
+repo (329 at writing) for `RegisterMountAnyPeer(` or `RegisterMount("",`, exempting
+only the declaring file. ⭐ **The unsafe form is NAMED so that a gate can grep for
+it** — an empty-peer argument would have been the same hole with nothing to search
+for, which is the half of AP110's lesson that applies to an API rather than to a
+corpus.
+
+*Enforcement (AP127):* `entitysdk/role_test.go::TestRoleClient_Delegate` — the arm
+that did not exist, which fails with the kernel's own refusal string quoted and the
+reverting commit named. Paired with `TestRoleClient_AssignToTheHostItself`, which
+pins the **landed** rule and says in its failure message what it means if the
+declined draft's rule ever returns. ⚠ **Neither is a gate against adopting a draft**;
+what they enforce is that the tree tells you *which* of the two states the kernel is
+in, rather than pointing at a rule nobody has checked.
+
+*Enforcement (AP128):* the pairing itself — `TestFlow_ShareAloneDeliversNothing`
+(negative, with the offer's visibility asserted) beside
+`TestFlow_SyncWithoutAcceptStillDelivers` (positive, with the receiver policy row
+asserted absent). ⚠ **Not automatable**: no gate can ask whether a green arm is green
+for the reason it names. What is checkable is the pairing, and the review question it
+earns is in §4 — *for each negative assertion, what else would produce it?*
 
 *Enforcement (AP122):* `entitysdk/spec_version_pin_test.go` — the pin table
 carries the version each re-derivation was performed at and fails when the
@@ -2027,6 +2069,76 @@ header moves, which is what makes it checkable (AP120). Paired with
 nothing about a comparison that might not notice (AP110), and with a
 **named skip** rather than a silent pass when the sibling tree is absent
 (*could not look* is not *nothing to see*).
+
+**D29 — A FUNCTION THAT CAN FAIL AND CANNOT SAY SO IS A DEFECT IN THE
+SIGNATURE, AND THE SIGNATURE IS THE ONLY PLACE IT IS FIXED ONCE.**
+*Could not look* is not *nothing to see*, and *did not land* is not
+*landed*. We have held that rule for months and fixed it **at the call
+site** every time — which is why one defect kept coming back wearing a
+different domain. The rule binds the **type**: a read answers *held*,
+*not held* or **error**; a write answers *kept* or **refused**; a liveness
+query answers *held*, *not held* or **error**. **A `(T, bool)` return, or
+a bare `bool`, cannot express any of the three**, and no amount of care at
+the call sites repairs it — the next backend, the next caller and the next
+session reintroduce it for free.
+
+*Earned on three instances, in three substrates, escalating in
+consequence.*
+
+**AP33 — a decode.** `present-but-undecodable` rendered as *not found*;
+repaired by one `HasPrefix` at the site, and the comment recording the
+rule still sits at `shellcmd/cmd_folder.go:144`.
+
+**AP119 — a filesystem, and destructive.** `SweepMount` tolerated
+`fs.ErrNotExist` on its root walk, so an unplugged drive produced an
+empty disk set, every path under it was *"provably absent"*, and a whole
+shared folder was unbound in one pass with `err == nil`. Three bindings
+in, three removals out, success reported. Repaired at the site. The row's
+own note says the distinction had been earned **twice at the reporting
+layer** and *"had never applied to an actor"* — which is the moment the
+signature should have changed and did not.
+
+**AP125 — storage, and it reached a person.** `entitysdk.Store.Put`
+discarded `LocationIndex.Set`'s error, so a bind failure returned
+`(hash, nil)` and the console printed **`markdown saved`** for a document
+that never bound. **core-go's `Set` returns an error** — unlike
+`entity-core-rust`'s, which returns `()` — so the channel was there and
+this tree threw it away, in **thirteen** places.
+
+**The cohort says the same thing from two substrates, which is what makes
+it a type rule rather than a style preference.** `entity-core-rust`'s
+`LocationIndex::set -> ()` means no rust store can refuse a **bind**;
+core-go's `Remove(path) (hash.Hash, bool)` means no go store can refuse an
+**unbind**, and `tree:delete` answers **`404 not_found`** for a failed
+`DELETE`. Neither is a careless call site. Both are signatures.
+
+**The corollary that is the actual discipline**, because it is the part we
+kept getting wrong: **a rule stated about an ANSWER is enforced at every
+site that answers; a rule stated about a SIGNATURE is enforced once.**
+When a review finds the third instance of one confusion, stop repairing
+instances and go change the return type — and where the type belongs to
+somebody else's tree, route it and say what you did in the meantime, with
+the workaround's expiry named.
+
+*Enforcement:* `entitysdk/fallible_write_discipline_test.go` —
+`TestNoStoreWriteDiscardsItsErrorSilently` reads **code**, not prose
+(AP123), and fails on a bare-statement call to any fallible store write
+with no assignment, no `return`, no condition and no explicit `_ =`. The
+explicit discard is allowed on purpose: it is a decision a reviewer can
+see and argue with, which is the whole difference from silence. Three
+properties were built in from the first run, each earned by a gate in this
+catalog that lacked it: **exemptions are an explicit list with a written
+reason**, never a narrowed corpus (a narrowed corpus goes blind to a
+receiver nobody thought of and prints identically to a clean run);
+there is an **anti-vacuity floor** on the pre-exemption match count; and it
+was **mutation-checked both ways** before being believed. ⭐ **It earned
+its keep on its first run** — a hand audit of the same tree had found
+**seven** sites (`Store.Put`'s own discard plus six in `workspace_state.go`)
+and the gate immediately found **six more**, including three binds inside
+`register_handler.go`'s compensator sequence (where every `cs.Put` was
+checked with a rollback and the three `li.Set`s that can actually fail
+were not) and three in `identity_bootstrap.go`, where a silent bind
+failure leaves a peer believing its own identity is bound.
 
 ## 5. Promotion criteria — when does something become a discipline?
 

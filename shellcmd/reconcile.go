@@ -751,7 +751,7 @@ func (ws *ShellWorkspace) WithdrawDeclaredPolicy(peerID, note string) (removed b
 		return false, err
 	}
 	if len(grants) == 0 {
-		return workbench.RemoveAccessPolicy(st, peerID), nil
+		return workbench.RemoveAccessPolicy(st, peerID)
 	}
 	if _, _, err := writePolicyIfChanged(st, peerID, grants, note); err != nil {
 		return false, err

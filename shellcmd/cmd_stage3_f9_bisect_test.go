@@ -53,9 +53,9 @@ func TestStage3_F9_BisectDualWatch(t *testing.T) {
 	const sourcePrefix = "local/files/" + rootName + "/"
 
 	aliceBR := workbench.NewBlobResolveHandler()
-	aliceBR.RegisterMount(sourcePrefix, sourcePrefix)
+	aliceBR.RegisterMountAnyPeer(sourcePrefix, sourcePrefix)
 	bobBR := workbench.NewBlobResolveHandler()
-	bobBR.RegisterMount(sourcePrefix, sourcePrefix)
+	bobBR.RegisterMountAnyPeer(sourcePrefix, sourcePrefix)
 
 	alice, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
 		ListenAddr: "127.0.0.1:0",

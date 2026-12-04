@@ -67,7 +67,11 @@ func TestFeedFollow_RoundTripsAndTakesItsCursorWithIt(t *testing.T) {
 	// follows is bookkeeping about a relationship that no longer exists,
 	// and leaving it means a later follow silently resumes from a stale
 	// place instead of showing the operator the feed.
-	if !RemoveFeedFollow(st, subject) {
+	existed, err := RemoveFeedFollow(st, subject)
+	if err != nil {
+		t.Fatalf("RemoveFeedFollow: %v", err)
+	}
+	if !existed {
 		t.Fatal("RemoveFeedFollow reported nothing was there")
 	}
 	if _, _, ok := LoadFeedCursor(st, subject); ok {

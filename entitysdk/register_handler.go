@@ -71,15 +71,52 @@ func (r *HandlerHandle) Close() error {
 
 	r.ap.peer.Registry().Unregister(r.pattern)
 
+	// Dispatch is already stopped by Unregister, so a failed unbind here
+	// is not an open door — but it IS a tree that still declares a
+	// handler nothing serves, and the collision check in RegisterHandler
+	// reads exactly these paths, so the pattern cannot be re-registered
+	// until they are gone. Every unbind is attempted before any error is
+	// returned: stopping at the first failure would strand the remaining
+	// three for a reason that has nothing to do with them.
 	li := r.ap.peer.LocationIndex()
-	if r.hasGrant {
-		li.Remove("system/capability/grants/" + r.pattern)
-		if r.grantSigPath != "" {
-			li.Remove(r.grantSigPath)
+	var stuck []string
+	tryUnbind := func(path string) {
+		if err := unbindPath(li, path); err != nil {
+			stuck = append(stuck, err.Error())
 		}
 	}
-	li.Remove(r.pattern)
-	li.Remove("system/handler/" + r.pattern)
+	if r.hasGrant {
+		tryUnbind("system/capability/grants/" + r.pattern)
+		if r.grantSigPath != "" {
+			tryUnbind(r.grantSigPath)
+		}
+	}
+	tryUnbind(r.pattern)
+	tryUnbind("system/handler/" + r.pattern)
+	if len(stuck) > 0 {
+		return WrapError(500, "storage_error",
+			"teardown of "+r.pattern+" left tree entries bound, so the pattern "+
+				"will answer 409 until they are cleared: "+strings.Join(stuck, "; "),
+			fmt.Errorf("%d of the handler's bindings could not be removed", len(stuck)))
+	}
+	return nil
+}
+
+// unbindPath removes one binding, naming the path in any error. Shared
+// by RegisterHandler's compensation ledger and HandlerHandle.Close,
+// which are the same four paths in the same reverse order.
+//
+// The error exists because core-go gave `LocationIndex.Remove` one
+// (their `A-G1`): before that, a failed unbind and an absent binding
+// were both `false`, and neither this ledger nor that teardown could
+// tell a rollback that worked from one that silently did nothing. An
+// absent binding is still not an error here — the ledger unwinds paths
+// it may not have reached, and Close runs with `hasGrant` as its only
+// guard, so "nothing was bound there" is an ordinary outcome for both.
+func unbindPath(li store.LocationIndex, path string) error {
+	if _, _, err := li.Remove(path); err != nil {
+		return fmt.Errorf("%s: %v", path, err)
+	}
 	return nil
 }
 
@@ -143,11 +180,33 @@ func (a *AppPeer) RegisterHandler(spec HandlerSpec, body HandlerFunc) (*HandlerH
 
 	// Compensation ledger — appended to in write order, executed in
 	// reverse if any subsequent write fails (§11.5.4).
-	var compensators []func()
-	compensate := func() {
+	//
+	// ⛔ **A compensator that fails is not a cosmetic loss, and that is
+	// why these report.** Every unbind here is a rollback of a binding
+	// this function just made; if one fails, the binding stays, and the
+	// collision check at the top of this function then answers
+	// `409 pattern_collision` for this pattern **forever** — a handler
+	// that can neither be registered nor un-registered. The caller used
+	// to receive only the error that triggered the rollback, which named
+	// the step that failed and said nothing about what was left behind.
+	// So the residue rides the returned error. This is the same lesson
+	// as the three `li.Set` calls in this sequence that were unchecked
+	// while every `cs.Put` beside them was: the compensator path is
+	// where an unchecked store call does the most damage, because it
+	// runs precisely when something has already gone wrong.
+	var compensators []func() error
+	compensate := func() string {
+		var stuck []string
 		for i := len(compensators) - 1; i >= 0; i-- {
-			compensators[i]()
+			if err := compensators[i](); err != nil {
+				stuck = append(stuck, err.Error())
+			}
 		}
+		if len(stuck) == 0 {
+			return ""
+		}
+		return " (rollback incomplete — still bound, so this pattern will " +
+			"answer 409 until it is cleared: " + strings.Join(stuck, "; ") + ")"
 	}
 
 	// Step 1: interface entity at system/handler/{pattern}.
@@ -161,8 +220,12 @@ func (a *AppPeer) RegisterHandler(spec HandlerSpec, body HandlerFunc) (*HandlerH
 		return nil, WrapError(500, "partial_registration_failure",
 			"store interface entity", err)
 	}
-	li.Set(ifacePath, ifaceHash)
-	compensators = append(compensators, func() { li.Remove(ifacePath) })
+	if err := li.Set(ifacePath, ifaceHash); err != nil {
+		residue := compensate()
+		return nil, WrapError(500, "storage_error",
+			"bind interface entity at "+ifacePath+residue, err)
+	}
+	compensators = append(compensators, func() error { return unbindPath(li, ifacePath) })
 
 	// Step 2: handler entity at {pattern}, referencing the interface by
 	// path (N2 normalization — dispatch target carries security config
@@ -173,18 +236,22 @@ func (a *AppPeer) RegisterHandler(spec HandlerSpec, body HandlerFunc) (*HandlerH
 	}
 	handlerEnt, err := handlerData.ToEntity()
 	if err != nil {
-		compensate()
+		residue := compensate()
 		return nil, WrapError(500, "partial_registration_failure",
-			"build handler entity", err)
+			"build handler entity"+residue, err)
 	}
 	handlerHash, err := cs.Put(handlerEnt)
 	if err != nil {
-		compensate()
+		residue := compensate()
 		return nil, WrapError(500, "partial_registration_failure",
-			"store handler entity", err)
+			"store handler entity"+residue, err)
 	}
-	li.Set(pattern, handlerHash)
-	compensators = append(compensators, func() { li.Remove(pattern) })
+	if err := li.Set(pattern, handlerHash); err != nil {
+		residue := compensate()
+		return nil, WrapError(500, "storage_error",
+			"bind handler entity at "+pattern+residue, err)
+	}
+	compensators = append(compensators, func() error { return unbindPath(li, pattern) })
 
 	// Step 3: grant entity at system/capability/grants/{pattern}. ALWAYS
 	// written (§11.5.1; §6.8 presence, 0.8.3.13) — a declared scope is
@@ -195,14 +262,18 @@ func (a *AppPeer) RegisterHandler(spec HandlerSpec, body HandlerFunc) (*HandlerH
 	// grant's presence a dispatch gate.
 	capHash, err := mintHandlerGrant(a, li, cs, spec.InternalScope)
 	if err != nil {
-		compensate()
+		residue := compensate()
 		return nil, WrapError(500, "partial_registration_failure",
-			"mint handler grant", err)
+			"mint handler grant"+residue, err)
 	}
 	grantSigPath := types.LocalSignaturePath(capHash)
-	compensators = append(compensators, func() { li.Remove(grantSigPath) })
-	li.Set(grantPath, capHash)
-	compensators = append(compensators, func() { li.Remove(grantPath) })
+	compensators = append(compensators, func() error { return unbindPath(li, grantSigPath) })
+	if err := li.Set(grantPath, capHash); err != nil {
+		residue := compensate()
+		return nil, WrapError(500, "storage_error",
+			"bind handler grant at "+grantPath+residue, err)
+	}
+	compensators = append(compensators, func() error { return unbindPath(li, grantPath) })
 
 	// Step 4: dispatch index. Registry.Register cannot fail in the
 	// current core, but we still sequence it last so tree state is

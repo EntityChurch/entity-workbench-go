@@ -58,14 +58,21 @@ func TestStoreHas(t *testing.T) {
 func TestStoreRemove(t *testing.T) {
 	st := newTestStore()
 
-	if st.Remove("missing") {
+	// An absent binding is (false, nil) — not an error. The error arm is
+	// the third answer core-go's A-G1 added, and conflating it with this
+	// one is the defect Store.Remove's signature exists to prevent.
+	if removed, err := st.Remove("missing"); err != nil {
+		t.Errorf("Remove on missing path errored: %v", err)
+	} else if removed {
 		t.Error("Remove on missing path returned true")
 	}
 
 	if _, err := st.Put("doomed", "test/v", 1); err != nil {
 		t.Fatal(err)
 	}
-	if !st.Remove("doomed") {
+	if removed, err := st.Remove("doomed"); err != nil {
+		t.Errorf("Remove on present path errored: %v", err)
+	} else if !removed {
 		t.Error("Remove on present path returned false")
 	}
 	if st.Has("doomed") {
@@ -179,7 +186,9 @@ func TestStorePathCount(t *testing.T) {
 
 	// Removing a path drops the path count but content is still
 	// referenced (only one path removed of three).
-	if !st.Remove("a") {
+	if removed, err := st.Remove("a"); err != nil {
+		t.Fatalf("remove: %v", err)
+	} else if !removed {
 		t.Fatal("remove returned false")
 	}
 	if n := st.PathCount(); n != 2 {

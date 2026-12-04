@@ -8,6 +8,31 @@ The four grant dimensions, what an absent one defaults to, the per-peer policy t
 
 ---
 
+- **⛔ A GRANT ANSWERS *MAY YOU CALL ME*. IT NEVER ANSWERS *WHAT MAY YOU SAY* — and a handler that
+  routes on its payload decides authorization where no capability check can reach.** Found
+  2026-11-19 in `workbench/blob_resolve.go`: the file-delivery handler took the **source peer-id
+  and path out of the notification**, a value the delivering peer composes, and matched the mount
+  map on the **prefix alone**. Every peer whose folder this one had accepted holds exactly one
+  grant — `workbench/blob-resolve:receive` — and that grant was enough to name *another* peer's
+  folder prefix and have bytes written into that folder's directory, or a deletion applied to a
+  file in it. The capability layer was working correctly the whole time: it authorized the call,
+  which is all it is for. ⇒ **when a handler's effect depends on a field of the request, the
+  identity that supplied the field is part of the authorization decision, and the handler is the
+  only place that can make it.** Fixed in two halves (peer in the mount key · the notification's
+  source peer must BE the delivering peer, with `hctx.Author == hctx.LocalPeerID` the named
+  backfill exception and an **empty author refused rather than read as local**). Gates:
+  `TestBlobResolveMountsAreKeyedOnTheSourcePeer`, `TestNoProductionCodeRegistersAWildcardMount`.
+  ⭐ **The unsafe form is NAMED (`RegisterMountAnyPeer`) precisely so a gate can grep for it** — an
+  empty-peer `RegisterMount("", …)` would have been the same hole with nothing to search for.
+- **⭐ A SUBSCRIBER'S OWN SUBSCRIBE IS A RECEIVER-SIDE AUTHORIZATION, BY CONSTRUCTION.** `Sync`
+  mints a delivery token whose grantee is the publisher, scoped to the subscriber's own handler;
+  `EXTENSION-SUBSCRIPTION` §1.2 (*"A authorizes B's engine to deliver to A's handler"*) makes that
+  the half we used to believe only `accept` supplied. So **`accept`'s policy row is not what makes
+  a delivery possible** — it is the standing, operator-visible authorization that `access` lists,
+  which a delivery token in the capability tree is not. Ruled 2026-11-19; the arms are in
+  `shellboot/flow_e2e_test.go` and the reasoning is in `FOLDER-SHARING-AND-SYNC.md`.
+
+
 - **⭐ `system/role:assign` MINTS NOTHING WHEN THE ASSIGNEE IS THE HOST ITSELF — and the
   assignment is still recorded.** ROLE DRAFT 2's **RD-SELF**: the host already holds every
   authority in its own context (core §5.5 root trust), so a token it minted for itself at a

@@ -97,13 +97,22 @@ func cmdRoleAssign(sh *Shell, args []string) (Result, error) {
 	}
 	msg := fmt.Sprintf("assigned %s to %q in %q (caps issued: %d)",
 		shortHash(peerHash), roleName, contextName, len(res.DerivedTokens))
-	// ⚠ **`caps issued: 0` is the CORRECT answer when the assignee is
-	// this peer**, and without a sentence it reads as a silent failure.
-	// ROLE DRAFT 2's RD-SELF: the host already holds every authority in
-	// its own context, so a token it minted for itself would be stored
-	// authority that is never presented and would grant nothing. The
-	// assignment is still recorded, which is the part that matters — it
-	// is what says who holds the role.
+	// ⚠ **`caps issued: 0` would be the CORRECT answer when the assignee
+	// is this peer under ROLE DRAFT 2's RD-SELF**, and without a sentence
+	// it reads as a silent failure: the host already holds every
+	// authority in its own context, so a token it minted for itself would
+	// be stored authority that is never presented and would grant
+	// nothing. The assignment is still recorded, which is the part that
+	// matters — it is what says who holds the role.
+	//
+	// ⛔ **The landed kernel mints one, so this branch does not fire
+	// today.** Arch declined DRAFT 2 and core-go reverted it
+	// (`86a56b03`); ROLE is deferred with the identity-cluster rework
+	// until after the release, so the rule may return. The branch is kept
+	// rather than deleted because what it guards against is a surface
+	// reporting a successful operation as a failure, and that is true
+	// whenever the count is 0 — `TestRoleClient_AssignToTheHostItself` is
+	// the arm that will say when the kernel moves.
 	if len(res.DerivedTokens) == 0 && peerHash == sh.Local.Peer.IdentityHash() {
 		msg += "\n  that is this peer, so no role-derived capability is minted — it already holds" +
 			"\n  every authority in its own context. The assignment itself is recorded."

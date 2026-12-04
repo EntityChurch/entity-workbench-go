@@ -48,6 +48,32 @@ type Store struct {
 	watchHub      *watchHub // L0 raw-sink watch fanout; nil until wired
 }
 
+// ⛔ **`bindingCommitted` used to live here, and the kernel change that
+// removed it is the reason to read this note before reintroducing one.**
+//
+// core-go's `Set` once had ONE error channel carrying both sides of the
+// commit: a storage failure (nothing landed) and a tree-event-delivery
+// failure (`ErrEventBufferFull` / `ErrShuttingDown` — the binding is in
+// the index and every reader can see it). The two have opposite true
+// answers, so this file carried a copy of the kernel's sentinel set to
+// tell them apart, and that copy went stale the day they added a third.
+//
+// We filed it as `K-2` and asked for one of two fixes; core-go took the
+// one we ranked second-best and it is the better one (their `-11-17-b`
+// §1, `A-G2`): **the channel is split.** `Set` / `SetWithContext` now
+// report the commit side only — non-nil means the binding did not land —
+// and a lost async event is reported out of band on
+// `CascadeResult.EventDeliveryErr`, in the dropped-events counter and in
+// the debug log. `core/store/notifying.go` states it at the sentinels
+// themselves: they are *"never through Set's error."*
+//
+// ⇒ **A non-nil `Set` error is now a refusal, and there is nothing left
+// to discriminate.** Any predicate here that forgives a subset of `Set`
+// errors reintroduces exactly the defect this SDK shipped for months —
+// `Put` answering `(hash, nil)` for a binding that never landed, and the
+// markdown view one line later telling a person *saved* for a document
+// that is not at its path.
+
 // NewStore constructs a Level 0 store accessor from a peer's content
 // store and location index.
 func NewStore(cs store.ContentStore, li store.LocationIndex) *Store {
@@ -74,27 +100,154 @@ func (s *Store) Get(path string) (entity.Entity, bool) {
 	return ent, ok
 }
 
+// WriteOutcome is everything a Level 0 write can say about itself beyond
+// *the binding landed* — the out-of-band half of the channel core-go
+// split for us (their `A-G2`, our `K-2`).
+//
+// ⛔ **It exists because the alternative is a signature that cannot
+// express the facts, and this repo has already paid for that twice.** A
+// `(hash, error)` says *committed* or *refused*, and a write has three
+// more things it can be: committed with the change event lost, committed
+// with a cascade consumer halted, and **refused with a nil error** (the
+// cascade-depth case). A rule stated about one call site is enforced
+// once per call site; a rule stated about the signature is enforced
+// once.
+//
+// ⚠ **Reporting, not deciding.** Which of these a *caller* must treat as
+// a failure is not settled: `W-3` is open with architecture (does
+// `SYSTEM-COMPOSITION`'s answer-contract bind an in-process surface, or
+// only a dispatch boundary?). Until it is ruled, `Put` keeps its answer
+// and this type carries the rest — except the one case where *the
+// binding did not land*, which is a refusal under any ruling and is
+// returned as an error.
+type WriteOutcome struct {
+	// EventDeliveryErr is a loss AFTER the commit: the binding is in the
+	// index and every reader can see it, but the async change event could
+	// not be delivered (`ErrEventBufferFull`, `ErrShuttingDown`). ⚠ **In
+	// this tree that means a watcher, a subscription or a derived index
+	// did not hear about a write that happened** — the catch-up pass is
+	// what recovers it, so this is a latency fact, not a loss of data.
+	EventDeliveryErr error
+	// Halted names the sync-phase cascade consumers that refused. The
+	// binding committed before they ran (cascade semantics §3.1), so a
+	// halt is not an unbind.
+	Halted []string
+	// Skipped names consumers that were not run.
+	Skipped []string
+}
+
+// EventLost reports whether the change event for this write was dropped.
+func (o WriteOutcome) EventLost() bool { return o.EventDeliveryErr != nil }
+
+// Quiet reports whether there is nothing here worth a caller's attention.
+func (o WriteOutcome) Quiet() bool {
+	return o.EventDeliveryErr == nil && len(o.Halted) == 0 && len(o.Skipped) == 0
+}
+
 // Put constructs an entity from typeName + data, stores it, and binds
 // path to its content hash. Returns the stored entity's content hash.
+//
+// A write whose change event was lost or whose cascade halted still
+// returns a nil error here — see [WriteOutcome] for why, and
+// [Store.PutWithOutcome] for the form that hands those facts back.
 func (s *Store) Put(path, typeName string, data interface{}) (hash.Hash, error) {
+	h, _, err := s.PutWithOutcome(path, typeName, data)
+	return h, err
+}
+
+// PutWithOutcome is [Store.Put] with the out-of-band half of the write's
+// answer ([WriteOutcome]) instead of discarded.
+//
+// ⭐ **It is the close of the loose end `A-G2` left.** core-go split
+// `Set`'s error channel at our request: the error is now the commit side
+// only, and a lost Phase 2 event rides `CascadeResult.EventDeliveryErr`.
+// We adopted the split, deleted the sentinel-forgiving predicate it
+// replaced — and then read the new channel nowhere, so for one commit a
+// lost tree event was *more* invisible here than before.
+func (s *Store) PutWithOutcome(path, typeName string, data interface{}) (hash.Hash, WriteOutcome, error) {
 	raw, err := encodeData(data)
 	if err != nil {
-		return hash.Hash{}, WrapError(400, "encode_failed", "store.put encode", err)
+		return hash.Hash{}, WriteOutcome{}, WrapError(400, "encode_failed", "store.put encode", err)
 	}
 	ent, err := entity.NewEntity(typeName, raw)
 	if err != nil {
-		return hash.Hash{}, WrapError(400, "invalid_entity", "store.put entity", err)
+		return hash.Hash{}, WriteOutcome{}, WrapError(400, "invalid_entity", "store.put entity", err)
 	}
 	h, err := s.content.Put(ent)
 	if err != nil {
-		return hash.Hash{}, WrapError(500, "store_failed", "store.put content", err)
+		return hash.Hash{}, WriteOutcome{}, WrapError(500, "storage_error", "store.put content", err)
 	}
-	s.locationIndex.Set(path, h)
 
+	// The bind is the commit. Since core-go split `Set`'s error channel
+	// (their `A-G2`), a non-nil error here means the binding did not land,
+	// with no subset to forgive — see the note above `NewStore`.
+	//
+	// ⚠ **Through `SetWithContext` with a nil context, which is what
+	// `Set` itself is** (`notifying.go`: `Set` is `setInternal(path, h,
+	// nil)` with the cascade result dropped). So this is the same write,
+	// and the only difference is that its second answer survives.
+	cr, bindErr := s.bind(path, h)
+	if bindErr != nil {
+		return hash.Hash{}, WriteOutcome{}, WrapError(500, "storage_error", "store.put bind", bindErr)
+	}
+
+	// ⛔ **The one case a `(hash, error)` cannot carry, and it is a
+	// REFUSAL.** A cascade-depth refusal returns a cascade result saying
+	// `BindingCommitted: false` **with a nil error** — nothing landed and
+	// the write looks successful. It is unreachable from here today
+	// (the depth check needs a non-nil mutation context and L0 passes
+	// none), so this arm is a guard and not a fix for an observed bug:
+	// the write that would reach it is the one someone adds later.
+	if cr != nil && !cr.BindingCommitted {
+		return hash.Hash{}, outcomeOf(cr), WrapError(500, "cascade_refused",
+			"store.put bind at "+path+": the binding did not commit (cascade depth refusal) — "+
+				"nothing is bound at this path", nil)
+	}
+
+	out := outcomeOf(cr)
 	if s.log != nil {
+		if out.EventLost() {
+			// Info level, not verbose: a write nobody was told about is
+			// the kind of thing an operator is reading the log to find.
+			s.log.Appendf("store.put %s: the binding landed and its change event was LOST (%v) "+
+				"— watchers, subscriptions and derived indexes did not hear this write; the "+
+				"next catch-up pass is what recovers it", path, out.EventDeliveryErr)
+		}
+		if len(out.Halted) > 0 {
+			s.log.Appendf("store.put %s: the binding landed and %d cascade consumer(s) halted: %v",
+				path, len(out.Halted), out.Halted)
+		}
 		s.log.Verbosef("store.put %s → %s (%d bytes)", path, typeName, len(raw))
 	}
-	return h, nil
+	return h, out, nil
+}
+
+// bind writes the location-index entry, preferring the form that returns
+// the cascade result.
+//
+// ⚠ The type assertion is the whole mechanism: `store.LocationIndex` has
+// only `Set`, and `store.ContextualWriter` is the optional interface the
+// notifying and namespaced indexes implement. A plain index (a test
+// double, a bare map) keeps working and simply has no second answer to
+// give — which is reported as an absent outcome, never as a quiet one.
+func (s *Store) bind(path string, h hash.Hash) (*store.CascadeResult, error) {
+	if cw, ok := s.locationIndex.(store.ContextualWriter); ok {
+		return cw.SetWithContext(path, h, nil)
+	}
+	return nil, s.locationIndex.Set(path, h)
+}
+
+// outcomeOf lifts the kernel's cascade result into [WriteOutcome]. A nil
+// result means no hooks ran and nothing was lost.
+func outcomeOf(cr *store.CascadeResult) WriteOutcome {
+	if cr == nil {
+		return WriteOutcome{}
+	}
+	out := WriteOutcome{EventDeliveryErr: cr.EventDeliveryErr, Skipped: cr.Skipped}
+	for _, h := range cr.Halted {
+		out.Halted = append(out.Halted, h.Name)
+	}
+	return out
 }
 
 // PutCAS is a compare-and-swap put (SDK-OPERATIONS §3.2). The write
@@ -150,17 +303,63 @@ func (s *Store) Has(path string) bool {
 }
 
 // Remove unbinds path. The underlying entity remains in the content
-// store. Returns true if a binding existed and was removed.
-func (s *Store) Remove(path string) bool {
-	_, existed := s.locationIndex.Remove(path)
+// store. Returns (true, nil) if a binding existed and was removed, and
+// (false, nil) if nothing was bound there.
+//
+// ⛔ **The error is the third answer, and this signature carries it
+// because a `(T, bool)` cannot** — D29. This function returned a bare
+// `bool` until core-go gave `LocationIndex.Remove` an error channel
+// (their `A-G1`, our `K-1`), and over that bool *"nothing was bound
+// there"* and *"the unbind failed and the binding is still bound and
+// still readable"* were the same answer. That is the exact defect we
+// filed against their `tree:delete` — it rendered a storage failure as
+// `404 not_found` — and keeping the bool here would have left the same
+// lie one layer up, in the SDK a person's delete actually travels
+// through. A caller that cannot establish an unbind MUST NOT report one.
+func (s *Store) Remove(path string) (bool, error) {
+	existed, _, err := s.RemoveWithOutcome(path)
+	return existed, err
+}
+
+// RemoveWithOutcome is [Store.Remove] with the unbind's out-of-band
+// answer ([WriteOutcome]) instead of discarded — an unbind emits a change
+// event exactly as a bind does, so it can be lost in exactly the same
+// way, and *the file is gone and nobody was told* is the half of a delete
+// a sync context cares about most.
+func (s *Store) RemoveWithOutcome(path string) (bool, WriteOutcome, error) {
+	var (
+		existed bool
+		cr      *store.CascadeResult
+		err     error
+	)
+	if cw, ok := s.locationIndex.(store.ContextualWriter); ok {
+		_, existed, cr, err = cw.RemoveWithContext(path, nil)
+	} else {
+		_, existed, err = s.locationIndex.Remove(path)
+	}
+	if err != nil {
+		if s.log != nil {
+			s.log.Appendf("store.remove %s: unbind failed, binding may still be bound: %v", path, err)
+		}
+		return false, outcomeOf(cr), WrapError(500, "storage_error", "store.remove unbind", err)
+	}
+	out := outcomeOf(cr)
 	if s.log != nil {
+		if out.EventLost() {
+			s.log.Appendf("store.remove %s: the unbind landed and its change event was LOST (%v) "+
+				"— nothing watching this path heard the delete", path, out.EventDeliveryErr)
+		}
+		if len(out.Halted) > 0 {
+			s.log.Appendf("store.remove %s: the unbind landed and %d cascade consumer(s) halted: %v",
+				path, len(out.Halted), out.Halted)
+		}
 		if existed {
 			s.log.Verbosef("store.remove %s", path)
 		} else {
 			s.log.Debugf("store.remove %s → not found", path)
 		}
 	}
-	return existed
+	return existed, out, nil
 }
 
 // EntityCount returns the number of entities in the content store.

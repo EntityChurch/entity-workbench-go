@@ -157,13 +157,28 @@ func (ws *ShellWorkspace) ClearConflicts(resolvedOnly bool) (int, error) {
 	st := ws.Local.Peer.Store()
 	all, _ := workbench.LoadConflicts(st)
 	n := 0
+	var stuck []string
 	for _, c := range all {
 		if resolvedOnly && c.Unresolved() {
 			continue
 		}
-		if workbench.RemoveConflict(st, c.Key()) {
+		// A record that would not drop is not cleared, and the count is
+		// what the operator reads. Keep going — the rest of the list is
+		// unaffected, and a verb whose job is to shorten a list should
+		// shorten as much of it as it can — then say what stayed. The
+		// count returned is still exact: it counts removals, not attempts.
+		removed, err := workbench.RemoveConflict(st, c.Key())
+		if err != nil {
+			stuck = append(stuck, c.Key())
+			continue
+		}
+		if removed {
 			n++
 		}
+	}
+	if len(stuck) > 0 {
+		return n, fmt.Errorf("cleared %d, but %d record(s) are still bound and will appear again: %s",
+			n, len(stuck), strings.Join(stuck, ", "))
 	}
 	return n, nil
 }

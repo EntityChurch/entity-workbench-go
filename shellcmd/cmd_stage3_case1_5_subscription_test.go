@@ -62,7 +62,7 @@ func TestStage3_Case1_5_SubscriptionDriven(t *testing.T) {
 
 	// blob-resolve handler — sits on bob.
 	bobBlobResolve := workbench.NewBlobResolveHandler()
-	bobBlobResolve.RegisterMount(sourcePrefix, sourcePrefix) // symmetric mount
+	bobBlobResolve.RegisterMountAnyPeer(sourcePrefix, sourcePrefix) // symmetric mount
 
 	alice, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
 		ListenAddr: "127.0.0.1:0",

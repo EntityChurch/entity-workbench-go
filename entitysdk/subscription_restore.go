@@ -75,9 +75,20 @@ func (a *AppPeer) writeSubscriptionTracking(inboxID, remotePeer, pattern string,
 // removeSubscriptionTracking deletes the sidecar. Called from
 // Subscription.Close so that explicitly-canceled subscriptions don't
 // auto-restore on next restart.
+//
+// ⚠ A failed unbind here has a visible consequence and no caller to
+// report it to: Close's contract is that the subscription does not come
+// back, and a sidecar left bound is restored on the next start — so the
+// peer re-subscribes to something a person explicitly canceled. It is
+// logged rather than returned because Close is already past the point of
+// refusal; the log line is what makes a resurrected subscription
+// diagnosable instead of mysterious.
 func (a *AppPeer) removeSubscriptionTracking(inboxID string) {
 	path := subscriptionTrackingPrefix + inboxID
-	_, _ = a.RawLocationIndex().Remove(path)
+	if _, _, err := a.RawLocationIndex().Remove(path); err != nil && a.store != nil && a.store.log != nil {
+		a.store.log.Appendf("subscription tracking %s not removed, will auto-restore on next start: %v",
+			path, err)
+	}
 }
 
 // RestoredSubscription pairs a restored Subscription handle with the
@@ -147,8 +158,15 @@ func (a *AppPeer) RestorePriorSubscriptions() ([]RestoredSubscription, []error) 
 		}
 		// The new SubscribeAt wrote a NEW tracking entry under a new
 		// inboxID. Remove the OLD entry so we don't double-restore on
-		// the next restart.
-		_, _ = a.RawLocationIndex().Remove(e.Path)
+		// the next restart — and if that unbind fails, the double-restore
+		// is exactly what happens, so it goes in the per-entry errors
+		// the caller already reads. The restoration itself succeeded, so
+		// the handle is still returned; this is a reported partial.
+		if _, _, rerr := a.RawLocationIndex().Remove(e.Path); rerr != nil {
+			errs = append(errs, fmt.Errorf(
+				"restored %s→%s but stale tracking %s is still bound (it will restore again next start): %w",
+				data.RemotePeer, data.Pattern, e.Path, rerr))
+		}
 
 		out = append(out, RestoredSubscription{
 			Sub:            sub,

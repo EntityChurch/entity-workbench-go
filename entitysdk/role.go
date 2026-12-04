@@ -206,21 +206,29 @@ func (rc *RoleClient) ReDerive(
 // of its grants via scope) to delegateHash. expiresAt is optional —
 // pass nil for no explicit bound.
 //
-// ROLE DRAFT 2 is built at the go kernel, so this op is live — it no
-// longer answers 501. Two things about the request moved with it, and
-// both are invisible in this signature:
+// The op is live at the go kernel — it no longer answers 501 — and the
+// request carries `context` and `role` **in the body as well as in the
+// resource path**. The handler refuses `400 invalid_delegate_request:
+// context is required` on an empty one before it looks at the path at
+// all, and then checks the two against the path (`role_path_mismatch`),
+// so the body is not optional and is not allowed to disagree.
 //
-//   - **The context and the role name are carried by the resource path
-//     alone**, not in the body. `RoleDelegateRequestData` dropped its
-//     `Context` and `Role` fields, and the handler reads them back out
-//     of the delegator's assignment path (`ParseAssignmentPath`). We
-//     already addressed the assignment path, so the two body fields
-//     were restating what the path said; a kernel that trusted the body
-//     over the path would have been the ambiguity.
-//   - **`scope` is required.** An empty or nil scope is refused 400
-//     `invalid_delegate_request` at the handler, because a delegation
-//     carrying no grants is meaningless. We refuse it here by name
-//     rather than spending a round trip to be told.
+// ⛔ **This repo sent neither field for a week, and every `Delegate`
+// call was refused.** On 2026-11-12 we adopted ROLE DRAFT 2, under which
+// `RoleDelegateRequestData` had dropped both fields and the handler read
+// them back out of the assignment path; **arch declined that draft and
+// core-go reverted it four hours later** (`86a56b03`, *"-A and ROLE
+// DRAFT 2 come out"*). The kernel's struct got its fields back, so our
+// literal without them went on compiling and started failing at the
+// handler — and nothing in this tree called `Delegate`, so no test said
+// so. ⭐ **The lesson is the shape, not the field: adapting to an
+// unfolded draft leaves a break that COMPILES.** The arm that now
+// catches it is `TestRoleClient_Delegate`.
+//
+// **`scope` is required** too. An empty or nil scope is refused 400
+// `invalid_delegate_request` at the handler, because a delegation
+// carrying no grants is meaningless. We refuse it here by name rather
+// than spending a round trip to be told.
 func (rc *RoleClient) Delegate(
 	ctx context.Context,
 	contextStr, roleName string,
@@ -234,6 +242,8 @@ func (rc *RoleClient) Delegate(
 	}
 	req := types.RoleDelegateRequestData{
 		Delegate:  delegate,
+		Context:   contextStr,
+		Role:      roleName,
 		Scope:     scope,
 		ExpiresAt: expiresAt,
 	}

@@ -49,6 +49,34 @@ type WorkspaceState struct {
 	appID string
 }
 
+// put is the one write path for workspace state, and it exists so that a
+// refused write is SAID.
+//
+// Every Save* below returns nothing — the slots are a person's layout,
+// selection and settings, and no caller has ever had anywhere to put an
+// error. That is defensible for a setting and indefensible silently: a
+// write the storage refused and a write that landed were the same event
+// here until 2026-11-17. The signatures are public API, so they keep
+// their shape and the failure goes to the event log, where the shell's
+// own log panel shows it. Giving these a return is a separate, breaking
+// decision.
+func (ws *WorkspaceState) put(path, typeName string, data interface{}) {
+	if _, err := ws.store.Put(path, typeName, data); err != nil && ws.store.log != nil {
+		ws.store.log.Appendf("workspace state not written at %s: %v", path, err)
+	}
+}
+
+// remove is put's counterpart: workspace state is best-effort by design
+// — these are panel-restore conveniences, and no caller of RemoveAlias
+// or its siblings has a channel to refuse on — but a failed unbind is
+// said out loud rather than dropped, because the record is still bound
+// and the next read will hand it back.
+func (ws *WorkspaceState) remove(path string) {
+	if _, err := ws.store.Remove(path); err != nil && ws.store.log != nil {
+		ws.store.log.Appendf("workspace state not removed at %s, still bound: %v", path, err)
+	}
+}
+
 // NewWorkspaceState creates a workspace state accessor scoped under
 // app/{DefaultAppID}/ (app/workbench/ by default).
 func NewWorkspaceState(store *Store) *WorkspaceState {
@@ -101,7 +129,7 @@ func (ws *WorkspaceState) SaveWindowContent(windowID uint32, contentType string)
 	state := ws.readWindowState(windowID)
 	delete(state, legacyWindowContentTypeField)
 	state[WindowContentTypeField] = contentType
-	ws.store.Put(ws.windowsStatePath(windowID), "app/state/window", state)
+	ws.put(ws.windowsStatePath(windowID), "app/state/window", state)
 }
 
 // ReadWindowContent returns the content type recorded for a window, or ""
@@ -148,7 +176,7 @@ func (ws *WorkspaceState) WindowStatePath(windowID uint32) string {
 
 // SaveActiveScreen records which screen is active.
 func (ws *WorkspaceState) SaveActiveScreen(screenIdx int) {
-	ws.store.Put(ws.screensActivePath(), "app/state/setting", map[string]interface{}{
+	ws.put(ws.screensActivePath(), "app/state/setting", map[string]interface{}{
 		"key":   "active-screen",
 		"value": uint64(screenIdx),
 	})
@@ -255,7 +283,7 @@ func (ws *WorkspaceState) savePanelSelectionAt(path string, sel Selection) {
 	if sel.PeerID != "" {
 		payload["peer_id"] = sel.PeerID
 	}
-	ws.store.Put(path, "app/state/selection", payload)
+	ws.put(path, "app/state/selection", payload)
 }
 
 // ReadSelection reads the selection for a specific screen. Returns
@@ -410,7 +438,7 @@ type ShellAlias struct {
 // Today the slot is write-only; future "restore last session" or
 // "list known aliases" features read from it.
 func (ws *WorkspaceState) SaveAlias(alias, peerID, address string) {
-	ws.store.Put(ws.shellAliasPath(alias), "app/state/shell-alias", map[string]interface{}{
+	ws.put(ws.shellAliasPath(alias), "app/state/shell-alias", map[string]interface{}{
 		"alias":   alias,
 		"peer_id": peerID,
 		"address": address,
@@ -419,7 +447,7 @@ func (ws *WorkspaceState) SaveAlias(alias, peerID, address string) {
 
 // RemoveAlias deletes a persisted alias. Mirrors removeConn.
 func (ws *WorkspaceState) RemoveAlias(alias string) {
-	ws.store.Remove(ws.shellAliasPath(alias))
+	ws.remove(ws.shellAliasPath(alias))
 }
 
 // ReadAlias reads a persisted alias, or returns (ShellAlias{}, false)
@@ -553,7 +581,7 @@ func (ws *WorkspaceState) shellAliasPath(alias string) string {
 func (ws *WorkspaceState) updateWindowState(windowID uint32, key, value string) {
 	state := ws.readWindowState(windowID)
 	state[key] = value
-	ws.store.Put(ws.windowsStatePath(windowID), "app/state/window", state)
+	ws.put(ws.windowsStatePath(windowID), "app/state/window", state)
 }
 
 func (ws *WorkspaceState) readWindowState(windowID uint32) map[string]interface{} {
@@ -585,7 +613,7 @@ func mapFromDecoded(decoded interface{}) map[string]interface{} {
 }
 
 func (ws *WorkspaceState) putSetting(path, key, value string) {
-	ws.store.Put(path, "app/state/setting", map[string]interface{}{
+	ws.put(path, "app/state/setting", map[string]interface{}{
 		"key":   key,
 		"value": value,
 	})

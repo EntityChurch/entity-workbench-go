@@ -62,6 +62,34 @@ import (
 // word for exactly that and blurring it would make a cross-impl term mean
 // two things.
 //
+// # ⭐ FILES DRAFT 6 made keep-both the convention's default, and this
+// # default did not move with it — the reason is the ROAD
+//
+// `PROPOSAL-APP-CONVENTION-FILES` DRAFT 6 closed Q6: absent `merge` on a
+// **folder record** now means `keep-both` with `preserve-on-conflict`.
+// That is adopted, in [filesplane.DefaultMergeRule], and it governs the
+// road F-13 governs — `pull`, where the kernel's own merge binds the kept
+// copy, names it from the colliding hash, and produces the SAME bindings
+// on both devices. Measured here:
+// `TestFilesFolderPull_TwoPeer_KeepBoth`.
+//
+// ⛔ **This file is the other road, and the sketch above is still true of
+// it.** A delivery is not a merge: there is no common ancestor, no
+// version the two sides converge on, and nothing writes the sender a
+// kept copy of what the receiver did. So the two defaults differ because
+// the two roads differ, not because one of them has not been read — and
+// the one-way arm of that test is the measurement that separates them
+// (on the `pull` road a reader's path follows the owner while its own
+// edit stays beside it; on this road nothing carries the receiver's edit
+// back).
+//
+// ⚠ **And the delivery road is itself what F-11 forbids as a way of
+// keeping a folder current** (*"a host MUST NOT write its own
+// convergence walk in its place"*), so this default's remaining life is
+// however long the migration to `pull` takes. It is not a second opinion
+// about F-13; it is the setting of a road on its way out. Routed to
+// architecture rather than settled here.
+//
 // # What recovery rests on
 //
 // The chain, and therefore on recording being enabled for the path —
@@ -246,9 +274,9 @@ func LoadConflict(st *Store, key string) (ConflictData, bool) {
 }
 
 // RemoveConflict drops one record.
-func RemoveConflict(st *Store, key string) bool {
+func RemoveConflict(st *Store, key string) (bool, error) {
 	if st == nil || key == "" {
-		return false
+		return false, nil
 	}
 	return st.Remove(ConflictPrefix + key)
 }

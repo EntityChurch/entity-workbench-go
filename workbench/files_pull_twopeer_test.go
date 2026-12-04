@@ -592,21 +592,88 @@ func TestFilesFolderPull_TwoPeer_RuleOutranksConfig(t *testing.T) {
 				len(res.Merge.Conflicts), res.Merge.Conflicts)
 		}
 
-		// The merged record carries BOTH declarations — the positive
-		// evidence that a three-way merge ran, not merely that nothing
-		// was reported.
-		ent, ok := bob.Store().Get(filePath)
-		if !ok {
+		// ⭐ **Both declarations survive — and DRAFT 6 moved WHERE.** §6
+		// now words this arm for both resolving rules: *"under
+		// `three-way` the merged record carries both changes; under the
+		// default `keep-both`, both records are bound."* So the positive
+		// evidence that a rule ran — rather than nothing having been
+		// reported — is one of those two shapes, chosen by the rule the
+		// pull actually carried, and a missing declaration is a failure
+		// under either.
+		//
+		// ⚠ The three-way arm is kept reachable rather than deleted: a
+		// person who sets `three-way` gets exactly that road, and when
+		// the default moved this assertion was the only thing in the tree
+		// that noticed the merge had stopped being field-wise.
+		declarations := func(path string) (hasMedia, hasModified bool, content string) {
+			ent, ok := bob.Store().Get(path)
+			if !ok {
+				return false, false, ""
+			}
+			fd, decErr := filesplane.FileDataFromEntity(ent)
+			if decErr != nil {
+				t.Fatalf("bob's record at %s did not decode: %v", path, decErr)
+			}
+			return fd.MediaType != nil, fd.ModifiedAt != nil, fd.Content.String()
+		}
+
+		atPath, modifiedAtPath, contentAtPath := declarations(filePath)
+		if contentAtPath == "" {
 			t.Fatalf("bob has nothing at %s after the merge", filePath)
 		}
-		merged, err := filesplane.FileDataFromEntity(ent)
-		if err != nil {
-			t.Fatalf("bob's merged record did not decode: %v", err)
-		}
-		if merged.MediaType == nil || merged.ModifiedAt == nil {
-			t.Errorf("bob's merged record carries media_type=%v modified_at=%v; a three-way merge "+
-				"of two records that changed different fields keeps both, so a missing one means "+
-				"the merge did not run field-wise", merged.MediaType, merged.ModifiedAt)
+
+		switch res.Applied.Strategy {
+		case filesplane.MergeStrategyThreeWay:
+			if !atPath || !modifiedAtPath {
+				t.Errorf("bob's merged record carries media_type=%v modified_at=%v; a three-way "+
+					"merge of two records that changed different fields keeps both, so a "+
+					"missing one means the merge did not run field-wise", atPath, modifiedAtPath)
+			}
+		case filesplane.MergeStrategyKeepBoth:
+			// Both records bound: one at the path, one beside it. The
+			// kept copy's name is §2.3's and is the merge's, never ours.
+			// ⚠ Through [folderBindings], whose keys are folder-relative.
+			// `Store.List` answers ABSOLUTE location paths while
+			// `w.Path` and `Store.Get` are peer-relative, so a
+			// `HasPrefix(e.Path, filePath+".keep-both-")` written the
+			// obvious way matches nothing and reports a missing kept copy
+			// that is bound — which is what the first version of this
+			// assertion did.
+			var keptPath string
+			for rel := range keptCopies(folderBindings(t, bob, folderID), mdName) {
+				keptPath = filesplane.ContentPrefix(folderID) + rel
+			}
+			if keptPath == "" {
+				t.Fatalf("⛔ the pull ran under keep-both and bound no kept copy beside %s. "+
+					"DRAFT 6 §6: under the default, BOTH records are bound — a resolved merge "+
+					"with one record is the collision having been decided some other way",
+					filePath)
+			}
+			mediaKept, modifiedKept, contentKept := declarations(keptPath)
+			if !(atPath || mediaKept) || !(modifiedAtPath || modifiedKept) {
+				t.Errorf("⛔ between them, the two bound records carry media_type=%v/%v and "+
+					"modified_at=%v/%v — one of the two declarations is gone, and keep-both's "+
+					"whole claim is that neither side's change is discarded",
+					atPath, mediaKept, modifiedAtPath, modifiedKept)
+			}
+			// ⚠ **Measured, and reported rather than asserted**: these two
+			// records name the SAME content hash, so the default has
+			// produced a kept copy of a file whose bytes never diverged.
+			// F-13's *"skipping three-way costs a file record nothing"*
+			// rests on F-3 — two sides that both changed a record both
+			// changed its bytes — and this fixture reaches the state F-3
+			// forbids by a raw `Put`, which no verb of ours does. Routed
+			// as a question, not filed as a defect.
+			if contentKept == contentAtPath {
+				t.Logf("⚠ keep-both bound a kept copy at %s naming the SAME content as %s "+
+					"(%s) — a metadata-only collision becomes a second file under the DRAFT 6 "+
+					"default, where three-way merged the two fields. Reachable here only by a "+
+					"raw put; F-3 forbids the state and no verb of ours produces it",
+					keptPath, filePath, contentAtPath)
+			}
+		default:
+			t.Fatalf("this arm does not know what positive evidence looks like under %q",
+				res.Applied.Strategy)
 		}
 
 		// ⛔ And nothing was written to the config namespace by the pull.

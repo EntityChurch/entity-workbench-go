@@ -52,7 +52,7 @@ func stage4SetupWithGrants(t *testing.T, ctx context.Context, n int, names []str
 	for i := 0; i < n; i++ {
 		dir := t.TempDir()
 		br := workbench.NewBlobResolveHandler()
-		br.RegisterMount(sourcePrefix, sourcePrefix)
+		br.RegisterMountAnyPeer(sourcePrefix, sourcePrefix)
 		ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
 			ListenAddr: "127.0.0.1:0",
 			RawOptions: []peer.Option{peer.WithConnectionGrants(connectionGrants)},

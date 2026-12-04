@@ -96,7 +96,7 @@ func runLargeFileBand(t *testing.T, payloadSize int, expectInlined bool, walltim
 	const sourcePrefix = "local/files/" + rootName + "/"
 
 	bobBlobResolve := workbench.NewBlobResolveHandler()
-	bobBlobResolve.RegisterMount(sourcePrefix, sourcePrefix)
+	bobBlobResolve.RegisterMountAnyPeer(sourcePrefix, sourcePrefix)
 
 	alice, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
 		ListenAddr: "127.0.0.1:0",

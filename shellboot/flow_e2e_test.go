@@ -37,9 +37,16 @@ import (
 //
 // Measured in `policy_probe_test.go` and carried here as behaviour:
 //
-//  1. Authorization is MUTUAL. `share` writes the sender's half, `accept`
-//     writes the receiver's. Either alone yields an accepted subscription
-//     and an empty folder.
+//  1. ⚠ **Authorization WAS mutual in the sense this line used to claim,
+//     and it is not any more** — corrected 2026-11-19, measured, not
+//     reasoned. `share` writes the sender's half and `accept` writes a
+//     standing receiver-side policy row; what the line went on to say —
+//     *"either alone yields an accepted subscription and an empty
+//     folder"* — stopped being true when cross-peer delivery started
+//     working. A subscriber's own `Sync` mints a delivery token naming
+//     the publisher as grantee on the subscriber's own handler, and
+//     `EXTENSION-SUBSCRIPTION` §1.2 makes that token **the receiver-side
+//     authorization**. See `TestFlow_SyncWithoutAcceptStillDelivers`.
 //  2. The grant is assembled at HANDSHAKE, so both verbs re-establish the
 //     connection. The assertions on Reconnected are what keep that from
 //     silently regressing into a no-op.
@@ -241,14 +248,34 @@ func TestFlow_DiscoverShareAuthorizeMountSync_NoOpenAccess(t *testing.T) {
 	}
 }
 
-// TestFlow_ShareAloneDeliversNothing is the control arm, and it is the
-// most valuable test in this file.
+// TestFlow_ShareAloneDeliversNothing is the control arm for the happy
+// path: **alice shares and bob never syncs, so nothing arrives.**
 //
-// It pins the failure mode that a one-directional authorization produces:
-// the subscription is ACCEPTED and no file ever arrives. If someone later
-// "simplifies" `accept` into a plain sync, or drops the receiver-side
-// grant as redundant, everything in the happy-path test still passes
-// right up to the file assertion — and this test says why.
+// ⭐ **This arm used to call `Sync` and assert the same silence, and it
+// was ruled on 2026-11-19 after it went red for the right reason.** Its
+// premise was that `accept` supplies a receiver-side half without which a
+// delivery cannot happen, so a *sync without accept* must deliver
+// nothing. That premise died when cross-peer delivery was fixed (see
+// `docs/STATUS.md` §73): bob's own `Sync` mints a delivery token whose
+// grantee is alice on bob's own `workbench/blob-resolve`, and
+// `EXTENSION-SUBSCRIPTION` §1.2 — *"A authorizes B's engine to deliver to
+// A's handler"* — makes that token **the receiver-side authorization, by
+// construction.** The old arm had been passing because delivery was
+// broken, which is the worst reason a control arm can pass.
+//
+// ⛔ **The ruling, and it is this repo's to make because `accept` is this
+// repo's verb:** the premise was wrong, not the behaviour. `accept` keeps
+// its standing policy row — see
+// `TestFlow_SyncWithoutAcceptStillDelivers` for what that row is now
+// for — and the control arm becomes the case that is still genuinely a
+// silent failure: **a share nobody acted on.** That is the real operator
+// mistake (alice shares, bob is told nothing happens by itself), and
+// unlike the old arm it cannot pass because delivery is broken: the
+// happy-path test in this file fails loudly in that case.
+//
+// The thing the old arm was defending — somebody "simplifying" the
+// delivery token's shape — is now defended where it belongs, by
+// `entitysdk/delivery_token_shape_test.go`, field by field.
 func TestFlow_ShareAloneDeliversNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -257,15 +284,147 @@ func TestFlow_ShareAloneDeliversNothing(t *testing.T) {
 	bob := newFlowPeer(t, ctx, "bob")
 
 	const folder = "halfshare"
-	aliceDir := filepath.Join(t.TempDir(), folder)
-	bobDir := filepath.Join(t.TempDir(), folder)
+	aliceDir, bobDir, aliceMount := flowSharedMounts(t, alice, bob, folder)
+
+	// Share BEFORE connecting, so bob's very first handshake carries
+	// alice's grant and no reconnect is in play.
+	if _, err := alice.ws.Share(shellcmd.ShareRequest{
+		Root: aliceMount.RootName, Peer: bob.ap.PeerID(), NowMillis: 1_756_000_000_000,
+	}); err != nil {
+		t.Fatalf("share: %v", err)
+	}
+	connectVerb(t, bob, "alice", alice.ap.Addr().String())
+	connectVerb(t, alice, "bob", bob.ap.Addr().String())
+
+	// ⛔ And bob does NOTHING. No accept, no sync, no subscription.
+	const body = "should not arrive\n"
+	if err := os.WriteFile(filepath.Join(aliceDir, "x.md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if awaitFileContent(filepath.Join(bobDir, "x.md"), body, 12*time.Second) {
+		t.Fatal("⛔ a file arrived at a peer that never subscribed. A share is an OFFER: it " +
+			"writes the sender's grant and declares the folder, and nothing about it reaches " +
+			"into the receiver to create a subscription. If this is genuinely how it works " +
+			"now, then `accept`/`sync` are not what establishes delivery and the whole " +
+			"receiving flow is doing something nobody declared")
+	}
+
+	// And the offer IS visible to bob — otherwise this arm would pass on
+	// a share that never happened, which is the same green for the
+	// opposite reason.
+	offers, err := bob.ws.Offers(alice.ap.PeerID())
+	if err != nil {
+		t.Fatalf("bob cannot read alice's offers, so this arm proves nothing: %v", err)
+	}
+	var found bool
+	for _, o := range offers {
+		if o.Root == aliceMount.RootName {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("alice's share of %q is not among the %d offer(s) bob can see — the silence "+
+			"above may be an unshared folder rather than an unaccepted one",
+			aliceMount.RootName, len(offers))
+	}
+}
+
+// TestFlow_SyncWithoutAcceptStillDelivers pins the behaviour the arm
+// above used to forbid, so that nobody re-derives the dead premise from
+// first principles — and so that `accept`'s remaining purpose is written
+// down in the one place it can be checked.
+//
+// **Bob subscribes without accepting, and the file arrives.** Nothing
+// writes `SyncReceiverGrants` at bob in this test, and delivery works
+// anyway, because the subscription's own delivery token is the
+// receiver-side authorization (§1.2).
+//
+// # ⭐ What `accept` is for, now that it is not this
+//
+// Three things, none of which `Sync` does:
+//
+//  1. **It places the folder** — `prepareReceivingMount` creates and
+//     mounts the directory the person named, and refuses one that
+//     already has files in it. F-7 makes placing a received folder the
+//     person's act.
+//  2. **It records the person's decision** on the folder's
+//     `shared_with` row, which is what a surface renders and what a
+//     re-accept after a restart reads.
+//  3. **It writes the standing, OPERATOR-VISIBLE policy row.** The
+//     delivery token authorizes one subscription and lives in the
+//     capability tree; the policy row is what `access` lists when a
+//     person asks *who may deliver to me*. ⚠ **That is why the grant was
+//     kept rather than deleted as redundant**: removing it would move an
+//     authorization out of the surface a person reads it from. It is
+//     also not measured across a restored-after-restart subscription,
+//     and *could not look* is not *nothing to see*.
+func TestFlow_SyncWithoutAcceptStillDelivers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	alice := newFlowPeer(t, ctx, "alice")
+	bob := newFlowPeer(t, ctx, "bob")
+
+	const folder = "noaccept"
+	aliceDir, bobDir, aliceMount := flowSharedMounts(t, alice, bob, folder)
+
+	if _, err := alice.ws.Share(shellcmd.ShareRequest{
+		Root: aliceMount.RootName, Peer: bob.ap.PeerID(), NowMillis: 1_756_000_000_000,
+	}); err != nil {
+		t.Fatalf("share: %v", err)
+	}
+	connectVerb(t, bob, "alice", alice.ap.Addr().String())
+	connectVerb(t, alice, "bob", bob.ap.Addr().String())
+
+	// Bob syncs WITHOUT accepting. No receiver-side policy row is written.
+	if _, err := bob.ws.Sync(shellcmd.SyncRequest{
+		Remote: alice.ap.PeerID(), Root: aliceMount.RootName,
+	}); err != nil {
+		t.Fatalf("the subscribe is authorized by alice's share: %v", err)
+	}
+
+	// ⛔ The negative half, asserted rather than assumed: if something in
+	// this flow quietly wrote the receiver grant, the positive result
+	// below would be measuring `accept` by another name.
+	pol, _ := workbench.LoadAccessPolicy(bob.ap.Store(), alice.ap.PeerID())
+	for _, g := range pol.Grants {
+		for _, h := range g.Handlers.Include {
+			if h == workbench.BlobResolvePattern {
+				t.Fatalf("bob holds a %s policy grant for alice without having accepted — "+
+					"this arm cannot distinguish the delivery token from the policy row, so "+
+					"its result says nothing", workbench.BlobResolvePattern)
+			}
+		}
+	}
+
+	const body = "arrives on the delivery token alone\n"
+	if err := os.WriteFile(filepath.Join(aliceDir, "y.md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !awaitFileContent(filepath.Join(bobDir, "y.md"), body, 30*time.Second) {
+		t.Fatalf("⛔ no file at %s. A subscriber's own delivery token names the publisher as "+
+			"grantee on the subscriber's handler and §1.2 makes that the receiver-side "+
+			"authorization — so either that token's shape has regressed (see "+
+			"`entitysdk/delivery_token_shape_test.go`, which fails field by field) or the "+
+			"receiver-side half is load-bearing again, in which case `accept`'s grant is "+
+			"what supplies it and the ruling in the arm above has to be revisited",
+			filepath.Join(bobDir, "y.md"))
+	}
+}
+
+// flowSharedMounts gives alice and bob a directory each, mounted at the
+// same prefix, and returns the two paths plus alice's mount.
+func flowSharedMounts(t *testing.T, alice, bob *flowPeer, folder string) (aliceDir, bobDir string, aliceMount shellcmd.MountOutcome) {
+	t.Helper()
+	aliceDir = filepath.Join(t.TempDir(), folder)
+	bobDir = filepath.Join(t.TempDir(), folder)
 	if err := os.MkdirAll(aliceDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(bobDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	aliceMount, err := alice.ws.Mount(shellcmd.MountRequest{
+	am, err := alice.ws.Mount(shellcmd.MountRequest{
 		FilesystemDir: aliceDir, TargetPrefix: "archives/" + folder + "/",
 	})
 	if err != nil {
@@ -276,35 +435,7 @@ func TestFlow_ShareAloneDeliversNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	// Share BEFORE connecting, so bob's very first handshake carries
-	// alice's grant. That is both the simpler operator order and the one
-	// that isolates the variable: with no reconnect in play, the only
-	// thing missing is the RECEIVER's half.
-	if _, err := alice.ws.Share(shellcmd.ShareRequest{
-		Root: aliceMount.RootName, Peer: bob.ap.PeerID(), NowMillis: 1_756_000_000_000,
-	}); err != nil {
-		t.Fatalf("share: %v", err)
-	}
-	connectVerb(t, bob, "alice", alice.ap.Addr().String())
-	connectVerb(t, alice, "bob", bob.ap.Addr().String())
-
-	// Bob syncs WITHOUT accepting — no receiver-side delivery grant.
-	if _, err := bob.ws.Sync(shellcmd.SyncRequest{
-		Remote: alice.ap.PeerID(), Root: aliceMount.RootName,
-	}); err != nil {
-		t.Fatalf("the subscribe itself should be authorized by alice's share: %v", err)
-	}
-
-	const body = "should not arrive\n"
-	if err := os.WriteFile(filepath.Join(aliceDir, "x.md"), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if awaitFileContent(filepath.Join(bobDir, "x.md"), body, 12*time.Second) {
-		t.Fatal("a file arrived with only the SENDER's half of the authorization — " +
-			"if this is genuinely allowed then `accept`'s receiver-side grant is " +
-			"unnecessary and both it and this test should go")
-	}
+	return aliceDir, bobDir, am
 }
 
 // --- helpers --------------------------------------------------------

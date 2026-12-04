@@ -160,12 +160,12 @@ func LoadObservedFolder(st *Store, id string) (ObservedFolderData, bool) {
 
 // RemoveObservedFolder drops an observation. Used when the folder itself
 // goes away; an observation outliving its subject is a fact about nothing.
-func RemoveObservedFolder(st *Store, id string) bool {
+func RemoveObservedFolder(st *Store, id string) (bool, error) {
 	if st == nil || id == "" {
-		return false
+		return false, nil
 	}
 	if _, ok := st.Get(ObservedFolderPrefix + id); !ok {
-		return false
+		return false, nil
 	}
 	return st.Remove(ObservedFolderPrefix + id)
 }

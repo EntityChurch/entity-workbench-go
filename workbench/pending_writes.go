@@ -293,9 +293,9 @@ func (p *PendingWrites) Record(pw PendingWrite) error {
 
 // Discharge drops one entry, because the write finally landed. Reports
 // whether there was one.
-func (p *PendingWrites) Discharge(treePath string) bool {
+func (p *PendingWrites) Discharge(treePath string) (bool, error) {
 	if p == nil || p.st == nil || treePath == "" {
-		return false
+		return false, nil
 	}
 	return p.st.Remove(p.prefix + PendingWriteKey(treePath))
 }

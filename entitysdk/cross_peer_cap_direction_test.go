@@ -223,6 +223,35 @@ func listeningPair(t *testing.T) (alice, bob *AppPeer, ctx context.Context) {
 // connectionDirectionsTo reports whether this peer's pool holds an inbound
 // and/or an outbound connection whose remote is peerID. Used only to assert
 // the premise of the two-way arm above.
+//
+// ⛔ **`-race` REPORTS A DATA RACE HERE AND IT IS THE KERNEL'S, NOT OURS —
+// filed 2026-11-19, `docs/outbox/ROUTING-2026-11-19-c-entity-core-go-…`.**
+//
+//	Write  core/peer/connection.go:1128  (*Connection).initServerSessionLocked
+//	                                      ← the accept path's serve goroutine
+//	Read   core/peer/connection.go:300   (*Connection).Session()
+//	                                      ← here, line below
+//
+// `Session()` is an exported accessor that returns `c.session` **with no
+// lock**, while the serve goroutine assigns it on handshake completion.
+// There is no synchronization a caller can add: the field is private, the
+// accessor takes no lock, and **polling it — which is the obvious thing to
+// do while waiting for a connection to come up — is what makes the window
+// wide.** `ConnState()` on the next line of their file has the same shape.
+//
+// ⚠ **This arm is left calling it.** The premise it asserts (bob holds an
+// inbound AND an outbound connection to alice) is real, and the only place
+// a connection's remote identity is exposed is `Session().RemotePeerID`.
+// Rewriting the test to avoid the accessor would hide a defect in a surface
+// every embedder uses, so the red is kept, attributed, and routed — the
+// alternative is a green suite over an API that is unsafe to call.
+// **It is timing-dependent and RARE**: it did not fire in the 2026-11-19
+// (first session) sweep, fired in the second one on the same tree and the
+// same sibling tip, and did **not** reproduce in 14 targeted runs
+// afterwards (six serial, four concurrent at `-count=2`). ⇒ **a green run
+// of this arm is not evidence the race is gone**, and the claim rests on
+// the code — an unlocked read of a field the serve goroutine assigns —
+// rather than on the detector's hit rate.
 func (a *AppPeer) connectionDirectionsTo(peerID string) (inbound, outbound bool) {
 	for _, c := range a.peer.Connections() {
 		sess := c.Session()

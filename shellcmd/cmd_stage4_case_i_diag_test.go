@@ -122,7 +122,7 @@ func TestStage4_Diag_WB28_RootCauseProbe(t *testing.T) {
 	makePeer := func(name string) *entitysdk.AppPeer {
 		t.Helper()
 		br := workbench.NewBlobResolveHandler()
-		br.RegisterMount(sourcePrefix, sourcePrefix)
+		br.RegisterMountAnyPeer(sourcePrefix, sourcePrefix)
 		ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
 			ListenAddr: "127.0.0.1:0",
 			DebugLog:   dbg,

@@ -135,11 +135,17 @@ func TestFeedRoad_TheShippedReaderAnswersViaTheIndexAndSaysWhich(t *testing.T) {
 	//     has moved — and it would be indistinguishable from a publisher
 	//     who had not republished, which is the failure
 	//     `feed_post_reach_live_test.go` measures from the other end.
-	if !pair.publisher.Store().Remove(entitysdk.FeedIndexTreePath(pubID)) {
+	if unbound, err := pair.publisher.Store().Remove(entitysdk.FeedIndexTreePath(pubID)); err != nil {
+		t.Fatalf("unbinding the index head: %v", err)
+	} else if !unbound {
 		t.Fatal("unbinding the index head did nothing")
 	}
 	for p := uint64(0); p < 3; p++ {
-		pair.publisher.Store().Remove(entitysdk.FeedIndexPageTreePath(pubID, p))
+		// A page that was never bound is fine; one that refuses to unbind
+		// leaves the reader a route this test is asserting is gone.
+		if _, err := pair.publisher.Store().Remove(entitysdk.FeedIndexPageTreePath(pubID, p)); err != nil {
+			t.Fatalf("unbinding index page %d: %v", p, err)
+		}
 	}
 	republish(t, pair.publisher, "app/feed/")
 

@@ -206,25 +206,33 @@ func anotherPeersIdentity(t *testing.T) hash.Hash {
 	return h
 }
 
-// TestRoleClient_AssignToTheHostItselfMintsNothing pins ROLE DRAFT 2
-// **RD-SELF**, and it exists because this behaviour arrived as three red
-// tests rather than as a rule anybody here had read.
+// TestRoleClient_AssignToTheHostItself pins what the LANDED kernel does
+// when a host assigns a role to itself: it records the assignment **and
+// mints one role-derived token**.
 //
-// *"No role-derived token is minted for the host itself. The host already
-// holds every authority in its own context (core §5.5 Root trust); a
-// token it minted for itself at a caller's request is stored authority
-// (core §6.2 rule 3), never presented, so it would grant nothing."*
+// ⛔ **This test used to assert the opposite, and the opposite was a
+// declined draft.** ROLE DRAFT 2's **RD-SELF** said *"no role-derived
+// token is minted for the host itself — the host already holds every
+// authority in its own context (core §5.5 Root trust), so a token it
+// minted for itself is stored authority (core §6.2 rule 3), never
+// presented, and would grant nothing."* We adopted that on 2026-11-12
+// and renamed this arm `…MintsNothing`. **Arch declined the draft and
+// core-go reverted it the same day** (`86a56b03`, *"-A and ROLE DRAFT 2
+// come out; both drafts are declined; neither was folded"*), which is why
+// this arm was red at the 11-19 sweep. ROLE is deferred with the identity
+// cluster rework until after the release, so RD-SELF may well come
+// back — **and if it does, this arm fails and says exactly that**, which
+// is the behaviour wanted from a tripwire over a rule in flux.
 //
-// ⭐ **The assignment is still recorded, and that is the half that is easy
-// to get wrong in a surface.** *Minted nothing* is not *refused*: a host
-// that treated an empty `DerivedTokens` as a failure would report an
-// error for an operation that succeeded, and one that skipped binding the
-// assignment would lose the record of who holds the role. Both halves are
-// asserted here.
+// ⭐ **The thing worth keeping is not about roles.** We adapted an SDK to
+// a draft that was withdrawn hours later, and the adaptation that broke
+// `Delegate` (its `context`/`role` fields) **still compiled** — so the
+// only arm that was red was this one, pointing at the wrong rule, and the
+// actual break had no arm at all until `TestRoleClient_Delegate` below.
 //
 // Tier: contract test against the substrate — it pins the kernel's rule,
 // not ours.
-func TestRoleClient_AssignToTheHostItselfMintsNothing(t *testing.T) {
+func TestRoleClient_AssignToTheHostItself(t *testing.T) {
 	ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{})
 	if err != nil {
 		t.Fatalf("CreatePeer: %v", err)
@@ -248,23 +256,104 @@ func TestRoleClient_AssignToTheHostItselfMintsNothing(t *testing.T) {
 	self := ap.IdentityHash()
 	res, err := rc.Assign(ctx, contextName, self, roleName)
 	if err != nil {
-		t.Fatalf("⛔ assigning the host itself was REFUSED (%v). RD-SELF skips the mint; it does "+
-			"not reject the assignment, and a host that cannot hold a role in its own context "+
-			"cannot be named in one", err)
+		t.Fatalf("⛔ assigning the host itself was REFUSED (%v). A host that cannot hold a role "+
+			"in its own context cannot be named in one, and neither the landed rule nor the "+
+			"declined draft rejects the assignment", err)
 	}
-	if len(res.DerivedTokens) != 0 {
-		t.Errorf("⛔ the host minted %d role-derived token(s) for itself. RD-SELF forbids it: the "+
-			"token is stored authority at the host, is never presented, and grants nothing — so "+
-			"it is a credential in the tree that looks like authority and is not",
-			len(res.DerivedTokens))
+	if len(res.DerivedTokens) != 1 {
+		t.Errorf("the host minted %d role-derived token(s) for itself, want 1. ⚠ **0 is ROLE "+
+			"DRAFT 2's RD-SELF, which arch DECLINED and core-go reverted in 86a56b03** — if "+
+			"this is 0 the draft (or its successor in the identity-cluster rework) has landed "+
+			"at the kernel, and this arm plus shellcmd's `caps issued: 0` sentence are what "+
+			"move with it", len(res.DerivedTokens))
 	}
 	if res.AssignmentPath == "" {
 		t.Error("the result names no assignment path, so nothing records that the host holds " +
 			"this role")
 	}
 	if asnPath := role.AssignmentPath(contextName, self, roleName); !ap.Store().Has(asnPath) {
-		t.Errorf("⛔ no assignment bound at %s. The mint is skipped, the ASSIGNMENT is not — "+
-			"losing it would make the host's own role unreadable from its own tree", asnPath)
+		t.Errorf("⛔ no assignment bound at %s — losing it would make the host's own role "+
+			"unreadable from its own tree", asnPath)
+	}
+	// The minted token is bound where the path says, which is the half a
+	// delegation then depends on: `delegate` reads the delegator's
+	// linkage entity to pick the parent cap (SI-22), so a self-assignment
+	// that minted nothing would make `Delegate` answer
+	// `500 … linkage is not bound`.
+	if len(res.DerivedTokens) == 1 {
+		capPath := role.RoleDerivedTokenPath(contextName, self, res.DerivedTokens[0])
+		if !ap.Store().Has(capPath) {
+			t.Errorf("the result names a derived token that is not bound at %s", capPath)
+		}
+	}
+}
+
+// TestRoleClient_Delegate is the arm this repo did not have, and the one
+// that would have caught a `Delegate` that was refused on every call for
+// a week ([entitysdk.RoleClient.Delegate] carries the story).
+//
+// It drives §5.6's member-to-member delegation end to end against the
+// landed kernel: the host defines a role, holds it itself (which is what
+// mints the parent cap SI-22 needs), and delegates a literal subset of
+// its grants to another peer.
+//
+// ⚠ **The delegator must be the local peer and that is the kernel's rule,
+// not the fixture's convenience** — SI-19 refuses
+// `400 delegator_must_be_local_peer` when `ctx.author != ctx.local_peer`.
+// So "the host delegates its own role" is the only shape this op has at
+// one seat, and the assignee being another peer is what makes it a
+// delegation rather than a self-mint.
+func TestRoleClient_Delegate(t *testing.T) {
+	ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{})
+	if err != nil {
+		t.Fatalf("CreatePeer: %v", err)
+	}
+	t.Cleanup(func() { _ = ap.Close() })
+
+	ctx := context.Background()
+	rc := ap.Role()
+	const contextName, roleName = "delegate-ctx", "editor"
+
+	grants := []types.GrantEntry{
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"get", "put"}},
+			Resources:  types.CapabilityScope{Include: []string{"shared/*"}},
+		},
+	}
+	if _, err := rc.Define(ctx, contextName, roleName, grants, nil); err != nil {
+		t.Fatalf("Define: %v", err)
+	}
+
+	// The delegator is this peer, per SI-19, and it has to HOLD the role:
+	// `delegate` refuses 403 delegator_role_not_held otherwise.
+	delegator := ap.IdentityHash()
+	if _, err := rc.Assign(ctx, contextName, delegator, roleName); err != nil {
+		t.Fatalf("Assign (the delegator must hold the role): %v", err)
+	}
+
+	// An attenuation of the role's own grants, per RL2: `get` only, and
+	// a narrower resource. A scope that is NOT an attenuation is refused
+	// 403 delegator_authority_insufficient, which is a different failure
+	// from the one this arm is for.
+	scope := []types.GrantEntry{
+		{
+			Handlers:   types.CapabilityScope{Include: []string{"system/tree"}},
+			Operations: types.CapabilityScope{Include: []string{"get"}},
+			Resources:  types.CapabilityScope{Include: []string{"shared/*"}},
+		},
+	}
+	res, err := rc.Delegate(ctx, contextName, roleName, delegator, anotherPeersIdentity(t), scope, nil)
+	if err != nil {
+		t.Fatalf("⛔ Delegate: %v\n"+
+			"  `400 invalid_delegate_request: context is required` means the request body has "+
+			"stopped carrying `context`/`role` — the ROLE DRAFT 2 shape, which arch declined "+
+			"and core-go reverted in 86a56b03. The body carries both, AND they must match the "+
+			"resource path.", err)
+	}
+	if res.DelegationTokenHash.IsZero() {
+		t.Error("Delegate succeeded and named no delegation token; a delegation that issued " +
+			"nothing is not a delegation")
 	}
 }
 

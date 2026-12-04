@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/crypto"
 	"go.entitychurch.org/entity-core-go/core/ecf"
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/handler"
@@ -139,7 +140,45 @@ func (a *AppPeer) SubscribeRawAt(peerID, pattern, deliverURI, deliverOp string, 
 	// dispatch deliverOp at deliverURI. The cap's resource scope must
 	// cover deliverURI; we use a per-call scope rather than a
 	// wildcard so the token is least-privilege.
-	capEntity, sigEntity, err := a.mintRawDeliveryToken(deliverURI, deliverOp)
+	//
+	// ⛔ **The grantee is the DELIVERING peer, not us, and getting that
+	// wrong is what took two suites red for six days.** This function
+	// minted granter=grantee=self; `SubscribeAt` five hundred lines
+	// below has carried the correct recipe all along, and this path
+	// simply never adopted it. EXTENSION-SUBSCRIPTION §1.2 is explicit —
+	// the deliver_token is A-rooted and *"A authorizes B's engine to
+	// deliver to A's inbox"*, so the grantee is B, the peer whose engine
+	// does the delivering. It worked anyway until core-go's subscription
+	// phase 2 (`15e164de`) routed delivery through
+	// `DispatchLocalEnvelopePresenting`, which refuses at the publisher,
+	// before sending, when the presented token does not name the
+	// delivering peer as grantee: *"the deliver_token does not name this
+	// peer as grantee."* Delivery used to ride the connection's
+	// capability, and that is the bypass phase 2 closed.
+	//
+	// The symptom was 0/50 leaves arriving with no refusal visible at
+	// either end, because the refusal happens before anything is sent —
+	// core-go bisected it for us (their `-11-17-b` §2, `A-G7`).
+	// ⚠ **The grantee changes and the PARENT deliberately does not.**
+	// `SubscribeAt` also sets `Parent` to the connection cap, for
+	// validate-peer's cross-impl recipe. That is wrong here and was
+	// measured wrong: a token with a parent is a LINK, so it needs its
+	// whole chain resolvable in `included` — and this call's `included`
+	// carries the cap, its signature and our identity, not the connection
+	// cap. It also stops being a root, which is what core -K requires an
+	// issuance record for. A root with no parent is the shape core-go's
+	// §3 note assumes when it says this mint *"signs with bob's key
+	// outside any operation of bob's, so nothing records it."*
+	granteeHash := a.peer.Identity().ContentHash // local subscription: we deliver to ourselves
+	if peerID != a.PeerID() {
+		remoteHash, gerr := deliveryGranteeHash(peerID)
+		if gerr != nil {
+			return nil, WrapError(500, "grantee_underivable",
+				"name the delivering peer as the delivery token's grantee", gerr)
+		}
+		granteeHash = remoteHash
+	}
+	capEntity, sigEntity, err := a.mintRawDeliveryToken(deliverURI, deliverOp, granteeHash, nil)
 	if err != nil {
 		return nil, WrapError(500, "token_mint_failed", "mint delivery token", err)
 	}
@@ -206,10 +245,18 @@ func (a *AppPeer) SubscribeRawAt(peerID, pattern, deliverURI, deliverOp string, 
 
 // mintRawDeliveryToken builds a delivery token scoped to a specific
 // deliverURI + operation (least-privilege variant of
-// mintSubscriberToken). Granter = local identity; grantee = local
-// identity (the remote subscription engine carries it across the
-// wire when dispatching the notification).
-func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string) (entity.Entity, entity.Entity, error) {
+// mintSubscriberToken). Granter = local identity — we authorize routing
+// into our own namespace. The grantee is the DELIVERING peer, supplied
+// by the caller: see the long note at SubscribeRawAt's mint call for
+// why self is wrong there and what it cost.
+//
+// parentCapHash makes the delegation explicit for the cross-peer case
+// (the connection cap the remote conferred), matching what
+// mintSubscriberToken does. When it is nil the token is a ROOT this peer
+// signed, which is what makes the issuance record below necessary.
+func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string,
+	granteeHash hash.Hash, parentCapHash *hash.Hash) (entity.Entity, entity.Entity, error) {
+
 	identity := a.peer.Identity()
 	kp := a.peer.Keypair()
 
@@ -219,12 +266,13 @@ func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string) (entity.Ent
 		Grants: []types.GrantEntry{
 			{
 				Handlers:   types.CapabilityScope{Include: []string{"*"}},
-				Resources:  types.CapabilityScope{Include: []string{deliverURI}},
+				Resources:  types.CapabilityScope{Include: deliveryResourceScope(deliverURI)},
 				Operations: types.CapabilityScope{Include: []string{operation}},
 			},
 		},
 		Granter:   types.SingleSigGranter(identity.ContentHash),
-		Grantee:   identity.ContentHash,
+		Grantee:   granteeHash,
+		Parent:    parentCapHash,
 		CreatedAt: now,
 		ExpiresAt: &expires,
 	}
@@ -240,6 +288,32 @@ func (a *AppPeer) mintRawDeliveryToken(deliverURI, operation string) (entity.Ent
 	}.ToEntity()
 	if err != nil {
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("sig entity: %w", err)
+	}
+	// ⛔ **Record the issuance, or this peer refuses every delivery made
+	// under the token it just signed.** core post-0.8.3.33 -K: a root a
+	// peer signs is honored only while that peer holds its own record of
+	// having issued it, a binding at `system/capability/issued/{hex(h)}`
+	// written before the root leaves the peer; with no record the chain
+	// is refused `403 capability_denied`. Before -K the token was its own
+	// evidence, so a peer that kept its key and lost its tree re-admitted
+	// every root it had ever issued, revoked ones included.
+	//
+	// This mint signs with the local key outside any operation of the
+	// local peer's, so nothing else records it — core-go flagged exactly
+	// this call site to us in their `-11-17-b` §3, and noted it holds
+	// *even after* the grantee fix above.
+	//
+	// Only a root is recorded: `RecordIssuance` refuses a token that has
+	// a parent, because what a chain needs recorded is its root, and in
+	// the cross-peer case that root is the connection cap the remote
+	// issued and records at its own seat. Now that this mint carries a
+	// parent for the cross-peer case, that branch is a CHILD and must not
+	// be recorded — recording it unconditionally refuses every cross-peer
+	// subscribe at the mint, which is how this condition was found.
+	if parentCapHash == nil {
+		if err := recordRootIssuance(a.peer, capEntity); err != nil {
+			return entity.Entity{}, entity.Entity{}, err
+		}
 	}
 	return capEntity, sigEntity, nil
 }
@@ -481,33 +555,34 @@ func (a *AppPeer) SubscribeAt(peerID, pattern string, opts SubscribeOpts) (*Subs
 	// match an entity:// URI; the token reads as scope-insufficient.
 	deliverURI := inboxPath
 	subscriptionHandlerURI := "system/subscription"
-	granteeHash := a.peer.Identity().ContentHash // local default: self
-	var parentCapHash *hash.Hash                 // unused locally; set for cross-peer forward-compat
+	granteeHash := a.peer.Identity().ContentHash // local subscription: we deliver to ourselves
 	if peerID != a.PeerID() {
 		deliverURI = fmt.Sprintf("entity://%s/%s", a.PeerID(), inboxPath)
 		subscriptionHandlerURI = extPeerURI(a.PeerID(), peerID, "system/subscription")
-		remoteHash, parentHash, lookupErr := a.remoteConnectionCapInfo(peerID)
-		if lookupErr != nil {
+		remoteHash, gerr := deliveryGranteeHash(peerID)
+		if gerr != nil {
 			_ = handle.Close()
-			return nil, WrapError(500, "connection_lookup_failed",
-				"resolve remote identity hash for cross-peer subscribe", lookupErr)
+			return nil, WrapError(500, "grantee_underivable",
+				"name the delivering peer as the delivery token's grantee", gerr)
 		}
-		// Graceful degrade when the connection has no cap available
-		// (in-process flows that bypass AUTHENTICATE): keep self as
-		// grantee. Cross-impl flows go through AUTHENTICATE and the cap
-		// is populated, so this path is for Go-to-Go in-process only.
-		if !remoteHash.IsZero() {
-			granteeHash = remoteHash
-		}
-		parentCapHash = parentHash
+		granteeHash = remoteHash
 	}
 
 	// Delivery token: granter=local peer (we authorize routing into our
 	// own inbox); grantee=the deliverer (us for local, the remote peer
-	// for cross-peer). Cross-peer also sets Parent=connectionCapHash
-	// to make the delegation chain explicit per validate-peer's recipe
-	// (forward-compat for SB1 chain-walk + Python verifier).
-	capEntity, sigEntity, err := a.mintSubscriberToken(deliverURI, granteeHash, parentCapHash)
+	// for cross-peer).
+	//
+	// ⛔ **No Parent, and the comment this replaces said the opposite.**
+	// It read: *"Cross-peer also sets Parent=connectionCapHash to make
+	// the delegation chain explicit per validate-peer's recipe
+	// (forward-compat for SB1 chain-walk + Python verifier)."* A parent
+	// makes this token a LINK, and `presentedAuthorizes` requires the
+	// chain's **root** to be a single-sig granter equal to the target —
+	// us. Chaining to the connection cap roots the token at whoever
+	// granted that cap, so the publisher's own outbound gate refuses to
+	// deliver and the subscriber waits forever. Measured: every
+	// cross-peer subscription delivered 0 of N until this became nil.
+	capEntity, sigEntity, err := a.mintSubscriberToken(deliverURI, granteeHash, nil)
 	if err != nil {
 		_ = handle.Close()
 		return nil, WrapError(500, "token_mint_failed", "mint delivery token", err)
@@ -608,8 +683,39 @@ func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, 
 	capData := types.CapabilityTokenData{
 		Grants: []types.GrantEntry{
 			{
-				Handlers:   types.CapabilityScope{Include: []string{"system/inbox"}},
-				Resources:  types.CapabilityScope{Include: []string{deliverURI}},
+				// ⛔ **`system/inbox/*`, and the trailing `/*` is the whole
+				// point: TWO checks read this scope and they want different
+				// strings.** It was `system/inbox`, which satisfies only
+				// the first:
+				//
+				//   - The PUBLISHER, at subscribe time, requires the literal
+				//     `system/inbox` — `validateDeliveryTokenScope`
+				//     (`ext/subscription/handler.go`) hard-codes that value.
+				//   - The SUBSCRIBER, on arrival, matches the scope against
+				//     the pattern the EXECUTE actually resolves to, which is
+				//     the per-subscription handler `Subscribe` registers at
+				//     `system/inbox/sdk-sub-{id}`
+				//     (`ScopeMatchingGrantForHandler`,
+				//     `core/protocol/execute.go`).
+				//
+				// So a bare `system/inbox` is accepted by the publisher and
+				// then refused by the subscriber it was minted for —
+				// `403 capability_denied: insufficient capability for
+				// handler scope` — after the notification has already been
+				// sent. The subtree form satisfies both by construction, and
+				// core-go's own matcher is written for it: its
+				// `scopeIncludes` has an explicit arm making
+				// `system/inbox/*` match the bare `system/inbox` too, with
+				// the comment to say so.
+				//
+				// Latent for the same reason as the grantee and the parent:
+				// until core-go's subscription phase 2 the delivery rode the
+				// connection's wildcard capability, so this token's scope
+				// was never the one checked. `mintRawDeliveryToken` scopes
+				// handlers `*`, which is why it was unaffected — the one
+				// difference that isolated this.
+				Handlers:   types.CapabilityScope{Include: []string{"system/inbox/*"}},
+				Resources:  types.CapabilityScope{Include: deliveryResourceScope(deliverURI)},
 				Operations: types.CapabilityScope{Include: []string{"receive"}},
 			},
 		},
@@ -634,52 +740,114 @@ func (a *AppPeer) mintSubscriberToken(deliverURI string, granteeHash hash.Hash, 
 		return entity.Entity{}, entity.Entity{}, fmt.Errorf("sig entity: %w", err)
 	}
 
+	// Record the issuance when this token is a ROOT — see
+	// recordRootIssuance. With a parent it is a link in the connection
+	// cap's chain, whose root the REMOTE issued and records at its own
+	// seat; `RecordIssuance` refuses a child by name, so the condition is
+	// not an optimization.
+	if parentCapHash == nil {
+		if err := recordRootIssuance(a.peer, capEntity); err != nil {
+			return entity.Entity{}, entity.Entity{}, err
+		}
+	}
+
 	return capEntity, sigEntity, nil
 }
 
-// remoteConnectionCapInfo looks up the open connection to peerID and
-// returns (remoteIdentityHash, connectionCapHash, error). Used by
-// SubscribeAt to build a delivery token whose grantee + parent match
-// validate-peer's cross-impl recipe (the shape Rust + Python verifiers
-// accept).
+// deliveryResourceScope is a delivery token's resource scope: **BOTH
+// spellings of the delivery path, because the two kernels accept
+// different ones and a subscriber does not know which it is talking
+// to.**
 //
-// Connection cap storage is asymmetric in core-go: outbound (dialer)
-// connections expose the cap via `Session().Capability`; inbound
-// (listener) connections expose it via `ConnState().GrantedCapability`.
-// Check both so this works regardless of which side called Subscribe.
+// ⛔ **The resource form is a separate defect from the grantee, it was
+// the one left standing, and core-go named it for us.** Their
+// `-11-17-b` §2 said to use *"the absolute resource form too
+// (`/{bob}/system/inbox/…`, via `NormalizePath`)"*, with the caveat
+// *"alone it fixes nothing"* — exactly how it behaved: with the grantee
+// wrong, delivery was refused at the publisher's outbound gate and the
+// scope was never reached, and fixing the grantee moved the refusal to
+// the subscriber's arrival check, `403 capability_denied: insufficient
+// capability for handler scope`.
 //
-// If no cap is found on the connection (in-process test paths that
-// bypass the AUTHENTICATE handler), return zero hashes — the caller
-// degrades to a self-issued token without a parent. This is OK for
-// Go-to-Go in-process flows where the local peer is the trust root;
-// cross-impl flows go through real AUTHENTICATE and the cap is there.
-func (a *AppPeer) remoteConnectionCapInfo(peerID string) (hash.Hash, *hash.Hash, error) {
-	for _, c := range a.peer.Connections() {
-		cs := c.ConnState()
-		if cs == nil || string(cs.RemotePeerID) != peerID {
-			continue
-		}
-		var capEnt entity.Entity
-		if sess := c.Session(); sess != nil && sess.Capability != nil {
-			capEnt = *sess.Capability
-		} else if cs.GrantedCapability != nil {
-			capEnt = *cs.GrantedCapability
-		} else {
-			// Connection found but no cap available — graceful degrade.
-			return hash.Hash{}, nil, nil
-		}
-		capData, err := types.CapabilityTokenDataFromEntity(capEnt)
-		if err != nil {
-			return hash.Hash{}, nil, fmt.Errorf("decode connection cap: %w", err)
-		}
-		remoteHash, single := capData.Granter.SingleHash()
-		if !single {
-			return hash.Hash{}, nil, fmt.Errorf("connection cap granter is not single-sig")
-		}
-		parentHash := capEnt.ContentHash
-		return remoteHash, &parentHash, nil
+// The reason one spelling is not enough is that **three checks read this
+// field and they do not agree**:
+//
+//   - **go, on arrival** matches the dispatch's resource — normalized to
+//     `/{peer}/rest` per V7 §1.4 — against `resources.include`
+//     literally, by wildcard, or by subtree. An `entity://` scope string
+//     matches none of those.
+//   - **go, at subscribe** (`validateDeliveryTokenScope`,
+//     `ext/subscription/handler.go`) tries THREE spellings: the handler
+//     path, the `deliver_to.uri` as written, and the normalized absolute
+//     form. Its own comment dates the third to 2026-11-16 —
+//     *"until then this compared strings and refused the absolute
+//     form."*
+//   - ⛔ **core-rust, at subscribe** (`validate_delivery_token_scope`,
+//     `extensions/subscription/src/lib.rs`) tries exactly ONE: the
+//     `deliver_uri` as written. Read at rust `e0857af`.
+//
+// ⇒ **An absolute-only scope is correct at go and refused by rust**, and
+// no go-to-go test can see it — which is how this nearly shipped. Naming
+// both is not belt-and-braces: it is the only scope that satisfies a
+// `deliver_to.uri` sent in `entity://` form (what every caller here
+// passes, and what rust compares against) *and* the normalized resource
+// the arrival check derives from it. Attenuation is unaffected: the two
+// strings denote the same single path.
+//
+// `entity.NormalizePath` is the kernel's own reduction and the single
+// place that transformation comes from: `entity://X/rest` → `/X/rest`,
+// anything else unchanged. A bare peer-relative URI yields one entry,
+// not two — a local subscription's deliver URI has no peer segment, the
+// check canonicalizes it against the local namespace, and inventing a
+// qualification here would make the local case the broken one.
+//
+// ⚠ **This divergence is routed, not resolved** — nothing in
+// EXTENSION-SUBSCRIPTION says which spelling a deliver token's resource
+// scope must carry, so both kernels are defensible and an SDK satisfying
+// either one alone is refused by the other.
+func deliveryResourceScope(deliverURI string) []string {
+	abs := entity.NormalizePath(deliverURI)
+	if abs == deliverURI {
+		return []string{abs}
 	}
-	return hash.Hash{}, nil, fmt.Errorf("no open connection to %s", peerID)
+	return []string{abs, deliverURI}
+}
+
+// deliveryGranteeHash is the identity hash a delivery token must name as
+// its grantee: the peer that will DO the delivering, which for a
+// subscription at peerID is peerID itself.
+//
+// ⛔ **This is the one fact the whole delivery path turns on, and it is
+// derivable without a connection — which is why it no longer comes from
+// one.** core-go's `presentedAuthorizes`
+// (`core/protocol/outbound_authz.go`) states the sender-side contract
+// exactly: a credential relaxes the handler grant's Dimension 4 only if
+// **grantee == the delivering peer** and the chain's **root granter ==
+// the target** — single-sig. So the token we hand the publisher must be
+// rooted at US (we authorize routing into our own namespace) and must
+// name THEM as grantee.
+//
+// It used to be read off the connection's capability, and that was wrong
+// twice over: `Peer.Connections()` yields the inbound connection first,
+// whose cap WE granted, so the "remote" hash was frequently our own —
+// and even the correct connection cap is unnecessary, because a
+// multibase peer-id contains the public key the identity hash is derived
+// from. `ComputePeerIdentityHashFromPeerID` is that derivation, it is
+// the same one `findBoundSignature` performs, and it cannot pick the
+// wrong direction.
+//
+// A SHA-256-form peer-id carries no key and returns an error; the caller
+// then has no way to name the grantee and must say so rather than
+// substitute itself, because a token granteed to the subscriber is
+// precisely the refusal this function exists to prevent.
+func deliveryGranteeHash(peerID string) (hash.Hash, error) {
+	h, err := types.ComputePeerIdentityHashFromPeerID(crypto.PeerID(peerID))
+	if err != nil {
+		return hash.Hash{}, fmt.Errorf(
+			"cannot derive the delivering peer's identity hash from %s, so a delivery "+
+				"token for it cannot name a grantee: %w", peerID, err)
+	}
+	return h, nil
 }
 
 func randomID() (string, error) {

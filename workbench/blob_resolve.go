@@ -68,7 +68,7 @@ const BlobResolvePattern = "workbench/blob-resolve"
 // dispatch uses the handler's grant on local/files.
 type BlobResolveHandler struct {
 	mu     sync.RWMutex
-	mounts map[string]string
+	mounts map[mountKey]string
 
 	// conflicts rate-limits the conflict path and fails closed past its
 	// limit — see conflict_detect.go. On the handler and not on a folder
@@ -78,22 +78,69 @@ type BlobResolveHandler struct {
 	// conflictsDetected is this process's count, read through
 	// ConflictHealth. Guarded by the limiter's mutex.
 	conflictsDetected int
+	// undischargedWrites counts pending-write records this process could
+	// not unbind after their write landed, read through
+	// UndischargedPendingWrites. Guarded by the limiter's mutex, which is
+	// borrowed rather than a second one added: both counters are
+	// increment-and-read, and a lock ordering is a thing not to invent
+	// twice.
+	//
+	// Counted because the alternative at that call site was nothing at
+	// all. It has no logger and no error channel — the write it describes
+	// has already succeeded, so refusing the operation would misreport a
+	// write that landed — and *reported only by a logf* is precisely the
+	// swallow we filed against core-go's watcher, where a nil logger
+	// (which is every binary we ship) left the refusal reaching no
+	// channel whatsoever.
+	//
+	// ⚠ **No user-facing surface reads this yet** — it is reachable from
+	// shellcmd and from tests, and a D23 surface for it is owed.
+	undischargedWrites int
+}
+
+// mountKey is a registration's identity: ⛔ **the peer is part of it.**
+// See [BlobResolveHandler.RegisterMount] for what a peerless key let an
+// authorized sender do to a folder it was never granted.
+type mountKey struct {
+	peer   string
+	prefix string
 }
 
 // NewBlobResolveHandler returns a new, mountless BlobResolveHandler.
 // Use RegisterMount before subscribing to bind source/target prefixes.
 func NewBlobResolveHandler() *BlobResolveHandler {
 	return &BlobResolveHandler{
-		mounts: make(map[string]string),
+		mounts: make(map[mountKey]string),
 	}
 }
 
-// RegisterMount associates a source prefix on a remote peer with a
-// target prefix on the local peer. Both prefixes are normalized to
-// end with "/". For the symmetric case (peer A mounts
+// RegisterMount associates a source prefix **on one named remote peer**
+// with a target prefix on the local peer. Both prefixes are normalized
+// to end with "/". For the symmetric case (peer A mounts
 // local/files/sync/ → peer B mounts local/files/sync/), pass the
 // same string for both.
-func (h *BlobResolveHandler) RegisterMount(sourcePrefix, targetPrefix string) {
+//
+// ⛔ **The peer is part of the key, and it was not until 2026-11-19.**
+// The map used to be `sourcePrefix → targetPrefix` with no peer in it,
+// and `Handle` routes on the prefix carried by the **notification**,
+// which is a value the delivering peer supplies. So any peer authorized
+// to deliver here — every peer whose folder this one has accepted — could
+// name another peer's folder prefix and have its own bytes written into
+// that folder's directory, or name a deletion and have a file in it
+// removed. The grant was for one folder; the routing honoured it for all
+// of them.
+//
+// Keying on (peer, prefix) is the half that stops the write; requiring
+// the notification's source peer to be the peer that delivered it is the
+// half that stops the delete (see `Handle`). Both are needed and neither
+// is sufficient: without the key, a sender can claim ITS OWN id against
+// another folder's prefix; without the sender check, it can claim
+// ANOTHER's id against that peer's own registration.
+//
+// An empty sourcePeerID registers under the wildcard key and is the same
+// thing as [BlobResolveHandler.RegisterMountAnyPeer] — which is where the
+// reason it still exists at all is written down.
+func (h *BlobResolveHandler) RegisterMount(sourcePeerID, sourcePrefix, targetPrefix string) {
 	if !strings.HasSuffix(sourcePrefix, "/") {
 		sourcePrefix += "/"
 	}
@@ -102,31 +149,79 @@ func (h *BlobResolveHandler) RegisterMount(sourcePrefix, targetPrefix string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.mounts[sourcePrefix] = targetPrefix
+	h.mounts[mountKey{peer: sourcePeerID, prefix: sourcePrefix}] = targetPrefix
 }
 
-// UnregisterMount removes a source-prefix mapping.
-func (h *BlobResolveHandler) UnregisterMount(sourcePrefix string) {
+// RegisterMountAnyPeer registers a prefix that routes **whatever peer a
+// notification claims as its source.**
+//
+// ⛔ **It is for tests and for nothing else, and a gate enforces that** —
+// `TestNoProductionCodeRegistersAWildcardMount`. A wildcard registration
+// is the defect [BlobResolveHandler.RegisterMount]'s key closes: it lets
+// any peer authorized to deliver here route into this folder's
+// directory, and the sender check in `Handle` does not save it, because
+// a sender claiming its own id against someone else's prefix passes
+// that check.
+//
+// It exists because a dozen two-peer tests register their mount before
+// the source peer is constructed, and rewriting their setup to thread a
+// peer-id through is churn with its own risk. Naming the unsafe form is
+// what makes the safe one checkable: an empty first argument to
+// `RegisterMount` would have been the same hole with nothing to grep
+// for.
+func (h *BlobResolveHandler) RegisterMountAnyPeer(sourcePrefix, targetPrefix string) {
+	h.RegisterMount("", sourcePrefix, targetPrefix)
+}
+
+// UnregisterMount removes one peer's source-prefix mapping.
+func (h *BlobResolveHandler) UnregisterMount(sourcePeerID, sourcePrefix string) {
 	if !strings.HasSuffix(sourcePrefix, "/") {
 		sourcePrefix += "/"
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.mounts, sourcePrefix)
+	delete(h.mounts, mountKey{peer: sourcePeerID, prefix: sourcePrefix})
 }
 
-// LookupMount returns the target prefix registered for a source prefix,
-// or "" when none is. Exact match, not the longest-prefix walk Handle
-// does — this exists so a restore can be verified to have produced a
-// mapping the handler can ROUTE on, and a registration nobody can
+// LookupMount returns the target prefix registered for one peer's source
+// prefix, or "" when none is. Exact match, not the longest-prefix walk
+// Handle does — this exists so a restore can be verified to have produced
+// a mapping the handler can ROUTE on, and a registration nobody can
 // dispatch against is the same silence it replaced.
-func (h *BlobResolveHandler) LookupMount(sourcePrefix string) string {
+func (h *BlobResolveHandler) LookupMount(sourcePeerID, sourcePrefix string) string {
 	if !strings.HasSuffix(sourcePrefix, "/") {
 		sourcePrefix += "/"
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.mounts[sourcePrefix]
+	return h.mounts[mountKey{peer: sourcePeerID, prefix: sourcePrefix}]
+}
+
+// resolveMount is Handle's routing step: the longest source prefix
+// registered **for this source peer**, plus the registration with no peer
+// (the local backfill's).
+//
+// ⚠ The peerless fallback is deliberately searched second and only as a
+// fallback, so a precise registration always wins. It exists because a
+// caller that does not know the peer is a caller that has not been
+// migrated, not a caller that may route anywhere.
+func (h *BlobResolveHandler) resolveMount(sourcePeerID, relativeURI string) (sourcePrefix, targetPrefix string) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, peer := range []string{sourcePeerID, ""} {
+		for k, tp := range h.mounts {
+			if k.peer != peer {
+				continue
+			}
+			if strings.HasPrefix(relativeURI, k.prefix) && len(k.prefix) > len(sourcePrefix) {
+				sourcePrefix, targetPrefix = k.prefix, tp
+			}
+		}
+		if sourcePrefix != "" {
+			return sourcePrefix, targetPrefix
+		}
+	}
+	return "", ""
 }
 
 func (h *BlobResolveHandler) Name() string { return "workbench-blob-resolve" }
@@ -280,18 +375,46 @@ func (h *BlobResolveHandler) Handle(ctx context.Context, req *handler.Request) (
 			"notification URI lacks a source peer-id prefix: "+notif.URI)
 	}
 
-	// Find the matching source-prefix mount (longest-match).
-	h.mu.RLock()
-	var sourcePrefix, targetPrefix string
-	for sp, tp := range h.mounts {
-		if strings.HasPrefix(relativeURI, sp) && len(sp) > len(sourcePrefix) {
-			sourcePrefix, targetPrefix = sp, tp
-		}
+	// ⛔ **A notification about peer Y's folder is honoured from Y, or
+	// from ourselves, and from nobody else.**
+	//
+	// Everything below routes on values the DELIVERING peer supplied —
+	// the source peer-id and the path, both read out of `notif.URI` — and
+	// a delivery reaching this handler only establishes that the sender
+	// may deliver *here*, not that it may speak for the folder it names.
+	// Without this check an authorized sync partner can name a deletion
+	// under another peer's folder and have the file removed from this
+	// disk; `RegisterMount`'s key is the other half, which stops it
+	// naming its own id against that folder's prefix and writing its own
+	// bytes there.
+	//
+	// ⚠ **`hctx.Author == hctx.LocalPeerID` is the backfill**, which
+	// synthesizes a notification about the remote peer's path and
+	// dispatches it locally under this peer's own authority
+	// (`sync_backfill.go`). It is our own code and its claim about the
+	// source is ours, so it is allowed — and an author we cannot
+	// establish at all is not: an empty author is refused rather than
+	// read as local.
+	if hctx.Author == "" {
+		return handler.NewErrorResponse(403, "unidentified_sender",
+			"a delivery with no established author cannot be routed: this handler writes to "+
+				"disk on the strength of who is speaking, and *could not establish* is not "+
+				"*trusted*")
 	}
-	h.mu.RUnlock()
+	if string(hctx.Author) != sourcePeerID && hctx.Author != hctx.LocalPeerID {
+		return handler.NewErrorResponse(403, "source_peer_mismatch",
+			fmt.Sprintf("%s delivered a notification about %s's folder (%s). A peer may "+
+				"deliver changes to its OWN shared folder; it may not speak for another "+
+				"peer's, because the folder named decides which directory on this disk is "+
+				"written and whether a file in it is deleted",
+				hctx.Author, sourcePeerID, notif.URI))
+	}
+
+	// Find the matching source-prefix mount for THAT peer (longest-match).
+	sourcePrefix, targetPrefix := h.resolveMount(sourcePeerID, relativeURI)
 	if sourcePrefix == "" {
 		return handler.NewErrorResponse(404, "no_mount_for_uri",
-			"no registered mount matches "+notif.URI)
+			"no registered mount matches "+notif.URI+" for peer "+sourcePeerID)
 	}
 
 	// Deletion branch. The cross-peer source FileData was removed —
@@ -855,7 +978,18 @@ func (h *BlobResolveHandler) dischargePendingWrite(hctx *handler.HandlerContext,
 	if _, ok := hctx.LocationIndex.Get(qualify(string(hctx.LocalPeerID), path)); !ok {
 		return
 	}
-	_, _, _ = hctx.TreeRemove(qualify(string(hctx.LocalPeerID), path), "discharge-pending-write")
+	// A pending-write record that cannot be discharged is worse than one
+	// never written: the record's whole purpose is to say a write is
+	// outstanding, so a stuck one reports a write still in flight that
+	// has in fact landed. The fourth return is the error core-go added in
+	// their `A-G1`; the three-value form this line used to assign is what
+	// stopped compiling, and the discard it replaced is why this counts
+	// rather than ignores.
+	if _, _, _, err := hctx.TreeRemove(qualify(string(hctx.LocalPeerID), path), "discharge-pending-write"); err != nil {
+		h.conflicts.mu.Lock()
+		h.undischargedWrites++
+		h.conflicts.mu.Unlock()
+	}
 }
 
 // mustHashAt resolves a bare-or-qualified tree path to the hash bound there,

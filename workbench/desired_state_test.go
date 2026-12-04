@@ -50,7 +50,11 @@ func TestDevices_RoundTripOnAPeerBackedStore(t *testing.T) {
 		t.Fatalf("LoadDevices = %+v, want exactly the one device", all)
 	}
 
-	if !RemoveDevice(st, pid) {
+	removed, err := RemoveDevice(st, pid)
+	if err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
+	if !removed {
 		t.Error("RemoveDevice reported nothing to remove")
 	}
 	if _, ok := LoadDevice(st, pid); ok {

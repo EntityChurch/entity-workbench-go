@@ -275,7 +275,19 @@ func DeleteFilesFile(st *Store, folderID, rel string) (FilesFileDelete, error) {
 			"binding the deletion marker. Commit the folder's prefix and it travels; turn " +
 			"versions on and every later change travels without being asked (F-7, F-11)"
 	}
-	out.Removed = st.Remove(path)
+	// ⛔ **This is the delete a person performs, and `Removed` is what
+	// they are told.** Every branch above has already decided which road
+	// the delete travels and written the operator a sentence about it; if
+	// the unbind itself does not land, all of that describes a deletion
+	// that did not happen, for a file still bound at its path and still
+	// listed in the folder. Refuse instead — the error reaches the same
+	// surface the note would have.
+	removed, err := st.Remove(path)
+	if err != nil {
+		return FilesFileDelete{}, fmt.Errorf(
+			"delete %s: the file is still bound at its path: %w", path, err)
+	}
+	out.Removed = removed
 	return out, nil
 }
 

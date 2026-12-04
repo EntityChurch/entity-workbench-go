@@ -97,6 +97,11 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   instructive one because *the failing arm is a real assertion about a real invariant*: it reports
   `Δentities=11 Δbindings=1 … RUNAWAY LOOP. F9 has regressed`, which reads as a serious regression
   rather than as a flake, and its own message sends you to two named source lines that are fine.
+  ⚠ **Confirmed again 2026-11-19 with a new trigger worth knowing: a podman sweep you KILLED is
+  still load.** It failed in a targeted `-run 'TestLocalFiles|TestMount|TestStage'` batch started
+  seconds after `TaskStop` on a `test-each`, then passed twice on the identical command once the
+  containers were actually gone. **`podman` returning the prompt is not the machine being idle** —
+  wait for the container to exit before you measure anything.
   **`TestM3Baseline_ConcurrentEditLeavesBothWritesOnTheChain` is the third** (added 2026-09-15), and
   it is the one whose failure text is most likely to send you to a specification. It reports
   *"the receiver's chain has 2 transitions; §1.1a requires both writes to be recorded at DISTINCT
@@ -385,3 +390,41 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   assertion and it passes while the write drops the field on the floor. Worked instance:
   `TestWGO4_TheRetentionFlagDoesNotExistToSetYet` → `TestWGO4_EveryMountedRootDeclaresRetainContent`,
   which mounts a real directory and decodes the config the handler persisted.
+
+## 2026-11-17: the sweep went red with no diff of ours — the KERNEL moved, and the previous green was against a different one
+
+⛔ **`make test-sdk` is red at `cbe6446` with two failures, and `cbe6446` is the commit the previous
+handoff recorded as *all 11 suites PASS*.** Nothing in this repo changed between those two
+readings.
+
+```
+--- FAIL: TestTreeFollow_DeepTreeConvergence          (G3 NOT closed: 0/50 leaves materialized)
+--- FAIL: TestTreeFollowSinceWiring_RevisionFetchDiff (bob's mirror did not converge)
+```
+
+**The discriminator, and run it in this order.** Before attributing a red to anything, **stash your
+own working tree and re-run** — that is what separates *my edit broke it* from *the substrate
+moved*, and it costs one command. Both reproduced identically with the session's edits stashed.
+
+**Then establish WHICH kernel the green was taken against.** The handoff's green was at core-go
+`e135b1bc`; the tip on disk was `c96f11d6`. ⇒ **a repo tip is only half of a measurement here** —
+*green at `cbe6446`* is not a fact about `cbe6446`, it is a fact about `cbe6446` **over** a named
+`entity-core-go`. **Record both SHAs when you record a sweep**, or the next session cannot tell a
+regression from a substrate move.
+
+**Narrowing it without touching their tree** (`git diff --stat` across their range is read-only and
+free): `core/tree`, `core/store` and `ext/revision` are **untouched** across `e135b1bc..c96f11d6`;
+what moved is `core/protocol/{outbound_authz,carried,carried_request,local_presenting,execute}.go`,
+`core/peer/remote.go` and `ext/subscription/delivery.go` — the `-I` authority/presenting round.
+Tree-follow dispatches `tree:extract` + `tree:merge` **at a remote peer**, so the candidate is what
+an outbound dispatch now presents. **Not bisected** — their tree is read-only from here. Routed as
+`A-G7` in `ROUTING-2026-11-17-b-entity-core-go-…`.
+
+⚠ **Our own instrumentation gap, and it is the reason this is a report rather than a diagnosis:
+both tests print the symptom (`0/50 leaves`) and no refusal code.** `TestTreeFollow_DeepTreeConvergence`
+named `snapshot_not_found` in its 2026-11-06 incident and names nothing now. **Fix the harness
+before the next attempt** — a convergence test that cannot say *why* the hop refused sends every
+session back to reading kernel source.
+
+⇒ and the standing line, earned again: **a clean outbox scan answers *what am I owed*, not *what
+moved under me*.** 29 core-go packets across this window, not one naming us, and two suites went red.

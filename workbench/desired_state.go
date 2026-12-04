@@ -366,6 +366,18 @@ const (
 // reason EffectiveMode's absent case is the pre-S6 behaviour: defaulting
 // to the stronger action starts changing what is in folders an operator
 // set up under the weaker one, and that mistake is not symmetric.
+//
+// ⭐ **FILES DRAFT 6 moved the convention's default to `keep-both` and
+// this one stayed put, deliberately.** That ruling is about a `merge`
+// rule on an `app/files` **folder record**, applied by the kernel's merge
+// on the `pull` road; it is adopted at
+// [filesplane.DefaultMergeRule]. This field is the DELIVERY road's
+// policy, where there is no merge, no common ancestor and no kept copy
+// written at the sender — see `conflict_record.go` for the topology and
+// `TestFilesFolderPull_TwoPeer_KeepBoth/one way` for the measurement
+// that distinguishes them. Two roads, two fields, one folder a person
+// sees: stated here so the difference reads as a finding and not as an
+// unread packet, and routed to architecture as the question it is.
 func (f FolderData) ConflictPolicy() string {
 	if f.Conflict == ConflictPolicyKeepBoth {
 		return ConflictPolicyKeepBoth
@@ -618,12 +630,12 @@ func LoadDevice(st *Store, peerID string) (DeviceData, bool) {
 // separate records with separate owners — deleting a device must not
 // delete an operator's bytes, and the reconciler is what withdraws the
 // rest on its next pass.
-func RemoveDevice(st *Store, peerID string) bool {
+func RemoveDevice(st *Store, peerID string) (bool, error) {
 	if st == nil || peerID == "" {
-		return false
+		return false, nil
 	}
 	if _, ok := st.Get(DevicePrefix + peerID); !ok {
-		return false
+		return false, nil
 	}
 	return st.Remove(DevicePrefix + peerID)
 }
@@ -711,12 +723,12 @@ func LoadFolder(st *Store, id string) (FolderData, bool) {
 
 // RemoveFolder deletes a folder record. Like RemoveDevice it removes the
 // declaration and nothing on disk.
-func RemoveFolder(st *Store, id string) bool {
+func RemoveFolder(st *Store, id string) (bool, error) {
 	if st == nil || id == "" {
-		return false
+		return false, nil
 	}
 	if _, ok := st.Get(FolderPrefix + id); !ok {
-		return false
+		return false, nil
 	}
 	return st.Remove(FolderPrefix + id)
 }

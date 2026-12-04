@@ -315,7 +315,9 @@ func TestReverseWrite_DeleteWithinBurstLands(t *testing.T) {
 	}
 
 	// Delete it from the tree immediately — inside what used to be the window.
-	if _, ok := rig.li.Remove(reverseWindowPrefix + "doomed.md"); !ok {
+	if _, ok, err := rig.li.Remove(reverseWindowPrefix + "doomed.md"); err != nil {
+		t.Fatalf("setup: unbinding %sdoomed.md: %v", reverseWindowPrefix, err)
+	} else if !ok {
 		t.Fatalf("setup: nothing bound at %sdoomed.md to remove", reverseWindowPrefix)
 	}
 	rig.emit("doomed.md", hash.Hash{}, store.ChangeDeleted)

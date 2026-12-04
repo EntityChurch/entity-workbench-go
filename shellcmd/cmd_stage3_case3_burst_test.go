@@ -45,7 +45,7 @@ func TestStage3_Case3_BurstWriter(t *testing.T) {
 	const sourcePrefix = "local/files/" + rootName + "/"
 
 	bobBR := workbench.NewBlobResolveHandler()
-	bobBR.RegisterMount(sourcePrefix, sourcePrefix)
+	bobBR.RegisterMountAnyPeer(sourcePrefix, sourcePrefix)
 
 	alice, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
 		ListenAddr: "127.0.0.1:0",

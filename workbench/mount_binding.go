@@ -110,9 +110,9 @@ func LoadMountBinding(st *Store, root string) (MountBindingData, bool) {
 
 // RemoveMountBinding drops one mount's binding. Reports whether
 // something was there.
-func RemoveMountBinding(st *Store, root string) bool {
+func RemoveMountBinding(st *Store, root string) (bool, error) {
 	if st == nil || root == "" {
-		return false
+		return false, nil
 	}
 	return st.Remove(MountBindingPrefix + root)
 }

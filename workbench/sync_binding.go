@@ -129,9 +129,9 @@ func LoadSyncBinding(st *Store, remotePeerID, root string) (SyncBindingData, boo
 
 // RemoveSyncBinding drops one sync's binding. Reports whether something
 // was there.
-func RemoveSyncBinding(st *Store, remotePeerID, root string) bool {
+func RemoveSyncBinding(st *Store, remotePeerID, root string) (bool, error) {
 	if st == nil || remotePeerID == "" || root == "" {
-		return false
+		return false, nil
 	}
 	return st.Remove(SyncBindingPrefix + SyncBindingKey(remotePeerID, root))
 }
@@ -216,7 +216,12 @@ func RestoreSyncBindings(st *Store, br *BlobResolveHandler) (restored int, probl
 					b.SourcePrefix+" target="+b.TargetPrefix+")")
 			continue
 		}
-		br.RegisterMount(b.SourcePrefix, b.TargetPrefix)
+		// ⭐ The peer is restored with the prefix, and it has to be: the
+		// persisted binding has always carried `RemotePeerID`, and the
+		// handler's map dropped it until 2026-11-19 — so a restored sync
+		// was a registration any authorized sender could route against.
+		// Here it is simply a field that was already in hand.
+		br.RegisterMount(b.RemotePeerID, b.SourcePrefix, b.TargetPrefix)
 		restored++
 	}
 	return restored, problems

@@ -387,9 +387,9 @@ func LoadAccessPolicy(st *Store, peerID string) (AccessPolicy, bool) {
 // The caller owes the operator one more sentence than this function can
 // give them: removing the entry stops the NEXT handshake from carrying
 // the grant, and does not close a connection that already holds one.
-func RemoveAccessPolicy(st *Store, peerID string) bool {
+func RemoveAccessPolicy(st *Store, peerID string) (bool, error) {
 	if st == nil || peerID == "" {
-		return false
+		return false, nil
 	}
 	return st.Remove(AccessPolicyPrefix + peerID)
 }

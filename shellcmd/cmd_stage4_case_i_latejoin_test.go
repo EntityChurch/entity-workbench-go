@@ -114,7 +114,7 @@ func TestStage4_CaseI_LateJoin(t *testing.T) {
 	// Phase 3: spin up carol, join the mesh symmetrically.
 	carolDir := t.TempDir()
 	carolBR := workbench.NewBlobResolveHandler()
-	carolBR.RegisterMount(sourcePrefix, sourcePrefix)
+	carolBR.RegisterMountAnyPeer(sourcePrefix, sourcePrefix)
 	carol, err := entitysdk.CreatePeer(entitysdk.PeerConfig{
 		ListenAddr: "127.0.0.1:0",
 		RawOptions: []peer.Option{peer.WithConnectionGrants(peer.OpenAccessGrants())},

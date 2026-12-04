@@ -8,6 +8,78 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
 
 ---
 
+- **⭐ A TIMESTAMP IS NOT CONTENT, AND THE TWO IMPLEMENTATIONS THAT GOT THIS RIGHT BOTH SPLIT IT
+  OUT OF THE ADDRESSED OBJECT — 2026-11-19.** Kept as prose because it is a *design constraint*
+  rather than a check: the checkable halves are already pinned in
+  `workbench/files_touch_and_order_twopeer_test.go` (five arms), and this is the sentence that
+  decides new work. **`git`** keeps stat data (mtime, ctime, inode, size) in **the index** — a
+  disposable local cache meaning *"last I looked, this path with these stat values hashed to this
+  OID"* — and never in the object, because identical content must hash identically or dedup, trees
+  and packs break. **Syncthing**, the closest analogue there is (hash-based, peer-to-peer, no
+  server), creates a conflict copy **only when the content actually differs**, then prefers the
+  newer modification time, then the device id as a tie-break, and keeps the extension in the
+  conflict name. ⇒ **a declaration a writer makes may travel in the record; an observation a
+  device makes may not**, and the test for which one you are holding is: *would two devices
+  holding these same bytes compute the same value?* The failure mode when that is violated is not
+  a wrong timestamp — it is that **the merge cannot tell a touch from an edit**, because "both
+  sides changed the record at this path" is the only question a keep-both strategy asks. Measured:
+  one device edits a file, the other touches it, and both end up holding the **superseded** bytes
+  at the real name with the edit exiled to a kept copy, `conflicts=0`. ⚠ **Our own write surface is
+  clean** (`WriteFilesFile` short-circuits on an unchanged content hash before looking at the
+  options) **and the kernel's `local/files` road is not** — `ext/localfiles/operations.go:77` and
+  `watcher.go:351` both stamp `info.ModTime()`, and `guessMediaType` beside it. **Anything built on
+  the mount road inherits that until `DOMAIN-LOCAL-FILES` `L-1` is built.**
+- **⛔ A DELIVERY IS ROUTED ON WHAT THE SENDER SAYS, AND FOR A YEAR THE ROUTING WAS KEYED ON THE
+  PREFIX ALONE.** `BlobResolveHandler.Handle` reads the **source peer-id and the path out of the
+  notification**, which the delivering peer composes. A delivery arriving there establishes only
+  that the sender may deliver *to that handler*: the delivery token our own `Sync` mints and the
+  standing policy row `accept` writes both name the handler and the operation, and say nothing
+  about which folder the sender may speak for. ⇒ **any peer whose folder this one had accepted
+  could name another peer's folder prefix and have its own bytes written into that folder's
+  directory, or name a deletion and have a file removed from it.** Fixed 2026-11-19 in two halves
+  and **neither works alone**: the mount key carries the peer (stops a sender claiming *another's*
+  id), and `Handle` requires the notification's source peer to BE the delivering peer (stops a
+  sender claiming *its own* id against someone else's prefix). The one exception is by name —
+  `hctx.Author == hctx.LocalPeerID`, the backfill dispatching our own synthesized notification —
+  and an **empty** author is refused rather than read as local. ⭐ **The peer was in hand the whole
+  time**: `SyncBindingData.RemotePeerID` is persisted and `RestoreSyncBindings` dropped it one line
+  later. Gate: `TestNoProductionCodeRegistersAWildcardMount` +
+  `TestBlobResolveMountsAreKeyedOnTheSourcePeer`. **The reusable shape: a grant answers *may you
+  call me*; it never answers *what may you say*, and a handler that routes on the payload is
+  deciding authorization in the one place no capability check can reach.**
+- **⭐ `accept`'s receiver-side grant is NOT what authorizes a delivery, and has not been since
+  cross-peer delivery started working — RULED 2026-11-19.** A subscriber's own `Sync` mints a
+  delivery token whose grantee is the publisher on the subscriber's own handler, and
+  `EXTENSION-SUBSCRIPTION` §1.2 makes that token the receiver-side authorization *by construction*.
+  So `TestFlow_ShareAloneDeliversNothing`'s old premise (*sync without accept delivers nothing*)
+  died, and it had been **passing because delivery was broken** — the worst reason a control arm
+  can pass. **The verb keeps the grant**: `accept` places the folder, records the person's
+  decision, and writes the **operator-visible** standing row that `access` lists when a person asks
+  *who may deliver to me* — a delivery token is in the capability tree and appears in no listing.
+  Arms: `TestFlow_ShareAloneDeliversNothing` (now: a share nobody acted on, with the offer's
+  visibility asserted so it cannot pass on a share that never happened) and
+  `TestFlow_SyncWithoutAcceptStillDelivers` (asserts the policy row ABSENT, so it cannot be
+  measuring `accept` by another name).
+- **⭐ THE FILES PLANE AND THE DELIVERY ROAD RECONCILE A FOLDER BY TWO DIFFERENT RULES, ON
+  PURPOSE.** FILES DRAFT 6 made `keep-both` + `preserve-on-conflict` the convention default for an
+  absent `merge` (Q6, ruled yes) and that is adopted at `filesplane.DefaultMergeRule` — it governs
+  the **`pull`** road. The **delivery** road's own policy (`workbench.FolderData.Conflict`) keeps
+  `record`, because a delivery is not a merge: no common ancestor, no merged version, no
+  kernel-named sidecar, and nothing writes the sender a kept copy, so `keep-both` there is the
+  permanent silent divergence `SYNC-LIMITS-AND-FAILURE-MODES.md` §5 describes. ⚠ **The old §5
+  objection does NOT hold on the pull road** and is withdrawn there: measured in
+  `TestFilesFolderPull_TwoPeer_KeepBoth/one way`, a one-way reader's path follows the owner
+  v2 → v3 → v4 while its own edit stays beside it under ONE stable name. ⛔ **And the reason it
+  converges is `EXTENSION-REVISION` §2.3's, not F-13's**: the kept copy holds the **merging**
+  device's own change and the path takes the side that **arrived**. Reverse that and the reader
+  keeps its stale edit at the path forever. F-13 does not say which side keeps the path — asked as
+  `A-D6-5`.
+- **⚠ `FILES-KEEP-BOTH` is green here with the two pulls SEQUENTIAL.** The follower merges, the
+  leader fast-forwards onto its merged head, and that is why one round converges with the same
+  path→hash mapping on both devices. Two devices merging each other's pre-merge heads at the same
+  instant would each name a sidecar from the other's hash; **not measured**, and said out loud in
+  the packet rather than left inside a green tick.
+
 - **⛔ A GREEN `pull` IS NOT EVIDENCE THAT A DELETE ARRIVED — and the two outcomes are each
   locally consistent.** Symptom: a person deletes a file in a `files/` folder, the other device
   pulls, the pull reports `fast_forward`, **and the file is still there.** Nothing errors on either

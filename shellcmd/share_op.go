@@ -256,7 +256,17 @@ func (ws *ShellWorkspace) Unshare(root, peer string) (UnshareOutcome, error) {
 		}
 		out.StillOffered = remaining
 		if len(remaining) == 0 {
-			out.OfferRemoved = workbench.RemoveShareOffer(local.Store(), root)
+			// The last member left, so the record should go. If it will
+			// not, the offer is still bound with an empty audience —
+			// refuse rather than report it withdrawn, because the whole
+			// point of this branch is that nobody is offered it anymore.
+			offerRemoved, rerr := workbench.RemoveShareOffer(local.Store(), root)
+			if rerr != nil {
+				return out, fmt.Errorf(
+					"share offer for %s is still bound after its last member "+
+						"was removed: %w", root, rerr)
+			}
+			out.OfferRemoved = offerRemoved
 		} else {
 			existing.Audience = remaining
 			if err := workbench.SaveShareOffer(local.Store(), existing); err != nil {

@@ -149,6 +149,20 @@ type ConflictHealth struct {
 	WindowSeconds float64
 }
 
+// UndischargedPendingWrites is the number of pending-write records this
+// process could not unbind after the write they describe had landed.
+//
+// Non-zero means some path reports a write in flight that has finished —
+// the record is still bound, and the next reader of it is misinformed in
+// the direction of "not done yet". It is deliberately not a field on
+// ConflictHealth: that type is what the *conflict* machinery has done,
+// and a stuck discharge is not a conflict.
+func (h *BlobResolveHandler) UndischargedPendingWrites() int {
+	h.conflicts.mu.Lock()
+	defer h.conflicts.mu.Unlock()
+	return h.undischargedWrites
+}
+
 // ConflictHealth reports the limiter's state.
 func (h *BlobResolveHandler) ConflictHealth() ConflictHealth {
 	h.conflicts.mu.Lock()

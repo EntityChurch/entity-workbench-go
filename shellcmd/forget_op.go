@@ -172,7 +172,17 @@ func (ws *ShellWorkspace) Forget(peer string) (ForgetOutcome, error) {
 	//    attached to any root we offer, so step 2 cannot have removed
 	//    it, and leaving it behind is precisely the stale grant that
 	//    makes a re-test unreadable.
-	if workbench.RemoveAccessPolicy(local.Store(), peerID) {
+	//    A refused removal goes in Problems rather than being read as
+	//    "there was no policy": this is the stale-grant case the comment
+	//    above describes, and the operator who asked to forget a peer
+	//    would otherwise be told it was done.
+	policyRemoved, perr := workbench.RemoveAccessPolicy(local.Store(), peerID)
+	switch {
+	case perr != nil:
+		out.Problems = append(out.Problems, fmt.Sprintf(
+			"access policy for %s is still bound, so the peer keeps its delivery "+
+				"permission at the next handshake: %v", peerID, perr))
+	case policyRemoved:
 		out.PolicyRemoved = true
 	}
 

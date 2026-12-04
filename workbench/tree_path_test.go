@@ -146,7 +146,9 @@ func TestMountBindings_RoundTripOnAPeerBackedStore(t *testing.T) {
 		t.Errorf("after restore, LookupMount = %q, want the target prefix", got)
 	}
 
-	if !RemoveMountBinding(st, "notes") {
+	if removed, err := RemoveMountBinding(st, "notes"); err != nil {
+		t.Errorf("RemoveMountBinding: %v", err)
+	} else if !removed {
 		t.Error("RemoveMountBinding reported nothing to remove")
 	}
 	if _, ok := LoadMountBinding(st, "notes"); ok {
@@ -208,12 +210,21 @@ func TestSyncBindings_RoundTripOnAPeerBackedStore(t *testing.T) {
 	if restored != 1 || len(problems) != 0 {
 		t.Fatalf("RestoreSyncBindings = (%d, %v), want (1, none)", restored, problems)
 	}
-	if got := br.LookupMount("local/files/shared/"); got != "local/files/shared/" {
-		t.Errorf("after restore, LookupMount = %q, want the target prefix — a restored "+
-			"sync with no routing delivers into a 404", got)
+	// ⭐ Keyed on the REMOTE PEER, which is what the restore now carries
+	// through: a restored registration that matched any claimed source
+	// was the hole closed on 2026-11-19.
+	if got := br.LookupMount(remote, "local/files/shared/"); got != "local/files/shared/" {
+		t.Errorf("after restore, LookupMount(%s, …) = %q, want the target prefix — a restored "+
+			"sync with no routing delivers into a 404", remote, got)
+	}
+	if got := br.LookupMount("", "local/files/shared/"); got != "" {
+		t.Errorf("the restore registered a WILDCARD mount (%q): any peer authorized to "+
+			"deliver here could then route into this folder by naming its prefix", got)
 	}
 
-	if !RemoveSyncBinding(st, remote, "shared") {
+	if removed, err := RemoveSyncBinding(st, remote, "shared"); err != nil {
+		t.Errorf("RemoveSyncBinding: %v", err)
+	} else if !removed {
 		t.Error("RemoveSyncBinding reported nothing to remove")
 	}
 	if _, ok := LoadSyncBinding(st, remote, "shared"); ok {

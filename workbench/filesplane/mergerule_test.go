@@ -150,9 +150,16 @@ func TestRuleOfNeverConsultsAHostPreference(t *testing.T) {
 	if got, want := RuleOf(FolderData{Label: "x"}), DefaultMergeRule(); got != want {
 		t.Errorf("RuleOf(no rule) = %+v, want the convention default %+v", got, want)
 	}
-	if got := DefaultMergeRule(); got.Strategy != MergeStrategyThreeWay ||
-		got.DeletionResolution != DeletionPreserveOnConflict {
-		t.Errorf("the convention default moved: %+v", got)
+	// DRAFT 6 moved the strategy half and left the deletion half alone.
+	// Pinned as two separate checks on purpose: Q6 moved one of them, and
+	// a single combined assertion would not say which.
+	if got := DefaultMergeRule(); got.Strategy != MergeStrategyKeepBoth {
+		t.Errorf("the convention default's STRATEGY is %q, want %q — DRAFT 6 closed Q6 by "+
+			"ruling keep-both the default (F-13)", got.Strategy, MergeStrategyKeepBoth)
+	}
+	if got := DefaultMergeRule(); got.DeletionResolution != DeletionPreserveOnConflict {
+		t.Errorf("the convention default's DELETION half is %q, want %q — DRAFT 6 did not "+
+			"move this one", got.DeletionResolution, DeletionPreserveOnConflict)
 	}
 	explicit := FolderData{Label: "x", Merge: &MergeRule{Strategy: MergeStrategyKeepBoth}}
 	if got := RuleOf(explicit); got.Strategy != MergeStrategyKeepBoth {
@@ -195,15 +202,17 @@ func TestAgreedMergeRule(t *testing.T) {
 			want:   DefaultMergeRule(), wantAgreed: true,
 		},
 		{
+			// DRAFT 6: the default a person's other device might have
+			// written out in full is `keep-both` + `preserve-on-conflict`.
 			name:   "absent against an explicitly written default — the same rule",
 			ours:   RuleOf(FolderData{}),
-			theirs: RuleOf(FolderData{Merge: &MergeRule{Strategy: MergeStrategyThreeWay, DeletionResolution: DeletionPreserveOnConflict}}),
+			theirs: RuleOf(FolderData{Merge: &MergeRule{Strategy: MergeStrategyKeepBoth, DeletionResolution: DeletionPreserveOnConflict}}),
 			want:   DefaultMergeRule(), wantAgreed: true,
 		},
 		{
 			name:   "absent against an explicit strategy with no deletion half",
 			ours:   RuleOf(FolderData{}),
-			theirs: RuleOf(FolderData{Merge: &MergeRule{Strategy: MergeStrategyThreeWay}}),
+			theirs: RuleOf(FolderData{Merge: &MergeRule{Strategy: MergeStrategyKeepBoth}}),
 			want:   DefaultMergeRule(), wantAgreed: true,
 		},
 		{
@@ -219,9 +228,13 @@ func TestAgreedMergeRule(t *testing.T) {
 			want:   fallthroughCfg, wantAgreed: false,
 		},
 		{
+			// ⚠ The differing strategy here used to be `keep-both`, which
+			// DRAFT 6 made the default — so after the move this case was
+			// asserting that a folder agreeing with the convention
+			// disagrees. `three-way` is now the one a person sets.
 			name:   "their strategy differs",
 			ours:   DefaultMergeRule(),
-			theirs: MergeRule{Strategy: MergeStrategyKeepBoth},
+			theirs: MergeRule{Strategy: MergeStrategyThreeWay},
 			want:   fallthroughCfg, wantAgreed: false,
 		},
 		{

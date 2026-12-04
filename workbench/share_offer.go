@@ -130,9 +130,9 @@ func SaveShareOffer(st *Store, o ShareOffer) error {
 }
 
 // RemoveShareOffer withdraws an offer. Reports whether one was there.
-func RemoveShareOffer(st *Store, root string) bool {
+func RemoveShareOffer(st *Store, root string) (bool, error) {
 	if st == nil || root == "" {
-		return false
+		return false, nil
 	}
 	return st.Remove(ShareOfferPrefix + root)
 }

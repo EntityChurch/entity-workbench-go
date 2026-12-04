@@ -910,7 +910,17 @@ func StatusSetFolderDirection(peerHandle C.int64_t, folderID *C.char, mode *C.ch
 			// the other machine had not asked. The declaration is ours to
 			// state; the outcome is not, and stating one as the other is
 			// the exact failure this panel exists to prevent.
-			note = res.Label + ": set to two-way on this machine."
+			//
+			// ⭐ And FILES DRAFT 6 F-12 [MUST] adds what the sentence has
+			// to DISCLOSE, which is a separate obligation from not
+			// over-promising: *"letting another person keep a folder in
+			// sync both ways is letting their changes into the folder …
+			// the sentence in front of the person says that their changes
+			// come back."* So this names the consequence (their edits and
+			// deletes land here) while still claiming only the
+			// declaration, never the outcome.
+			note = res.Label + ": set to two-way on this machine — their changes will come " +
+				"back into this folder, including deletes."
 		}
 	}
 	if res.Caveat != "" {

@@ -227,7 +227,7 @@ func (p *collabPeer) installMount(t *testing.T, ctx context.Context, sourcePrefi
 // bytes to the local fsDir via local/files:write content-mode.
 func (p *collabPeer) installCrossPeerMaterialize(t *testing.T, remoteID, sourcePrefix string) {
 	t.Helper()
-	p.br.RegisterMount(sourcePrefix, sourcePrefix)
+	p.br.RegisterMountAnyPeer(sourcePrefix, sourcePrefix)
 	chainGrants := []types.GrantEntry{{
 		Handlers:   types.CapabilityScope{Include: []string{workbench.BlobResolvePattern}},
 		Operations: types.CapabilityScope{Include: []string{"receive"}},

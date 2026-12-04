@@ -262,7 +262,11 @@ func runBootstrapCeremony(
 		return BootstrapResult{}, WrapError(500, "persist_quorum",
 			"persist quorum entity", err)
 	}
-	li.Set("system/quorum/"+hexHash(qEnt.ContentHash.Bytes()), qEnt.ContentHash)
+	quorumPath := "system/quorum/" + hexHash(qEnt.ContentHash.Bytes())
+	if err := li.Set(quorumPath, qEnt.ContentHash); err != nil {
+		return BootstrapResult{}, WrapError(500, "storage_error",
+			"bind quorum entity at "+quorumPath, err)
+	}
 	// No cache to invalidate any more. `quorum.Handler.InvalidateCache`
 	// was deleted upstream with the signer-set cache itself (companion
 	// DRAFT 11 item 30, `entity-core-go` `b064d0d`): every input to the
@@ -332,14 +336,20 @@ func runBootstrapCeremony(
 		signerPeerID := string(s.PeerID())
 		sigPath := "/" + signerPeerID + "/system/signature/" +
 			hexHash(attEnt.ContentHash.Bytes())
-		li.Set(sigPath, sigEnt.ContentHash)
+		if err := li.Set(sigPath, sigEnt.ContentHash); err != nil {
+			return BootstrapResult{}, WrapError(500, "storage_error",
+				fmt.Sprintf("bind signature %d at %s", i+1, sigPath), err)
+		}
 	}
 
 	// 5. Now bind the cert. Identity's process-attestation hook
 	//    fires here, finds the signatures already bound, validates
 	//    K-of-N against the quorum, and leaves the cert in place.
 	certPath := "system/identity/internal/cert/" + hexHash(attEnt.ContentHash.Bytes())
-	li.Set(certPath, attEnt.ContentHash)
+	if err := li.Set(certPath, attEnt.ContentHash); err != nil {
+		return BootstrapResult{}, WrapError(500, "storage_error",
+			"bind identity cert at "+certPath, err)
+	}
 	// Refresh attestation's in-memory index — index() is updated
 	// incrementally via OnTreeChange in the dispatched path; for
 	// the L0 bootstrap path we ensure the index has it before

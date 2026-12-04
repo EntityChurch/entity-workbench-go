@@ -145,7 +145,9 @@ func TestWatchRemoveEvent(t *testing.T) {
 		t.Fatalf("expected put event first, got %+v ok=%v", putEv, ok)
 	}
 
-	if !ap.Store().Remove("tmp/x") {
+	if removed, err := ap.Store().Remove("tmp/x"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	} else if !removed {
 		t.Fatal("Remove returned false for existing path")
 	}
 

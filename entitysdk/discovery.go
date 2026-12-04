@@ -246,7 +246,19 @@ func (a *AppPeer) ReapStaleDiscoveredCandidates() int {
 		if int64(cd.ObservedAt) >= cutoff {
 			continue
 		}
-		if a.store.Remove(e.Path) {
+		// An unbind that could not be established is not a reap. Counting
+		// it would make the return value — the only thing the scan loop
+		// sees — report progress the store did not make, and the entry it
+		// claims to have cut is still bound and still read by every
+		// candidate query. Skip it and say so; the next tick retries.
+		unbound, err := a.store.Remove(e.Path)
+		if err != nil {
+			if a.store.log != nil {
+				a.store.log.Appendf("reap stale candidate %s: unbind failed, still bound: %v", e.Path, err)
+			}
+			continue
+		}
+		if unbound {
 			removed++
 		}
 	}

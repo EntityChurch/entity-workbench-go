@@ -182,9 +182,9 @@ func LoadHistoryLimit(st *Store, path string) (HistoryLimitData, bool) {
 // is what stops it, and the two are separate on purpose: an operator who
 // wants the path recorded again flips the config, and dropping this
 // record only means the guard will measure the path afresh.
-func RemoveHistoryLimit(st *Store, path string) bool {
+func RemoveHistoryLimit(st *Store, path string) (bool, error) {
 	if st == nil || path == "" {
-		return false
+		return false, nil
 	}
 	return st.Remove(HistoryLimitPrefix + HistoryLimitKey(path))
 }

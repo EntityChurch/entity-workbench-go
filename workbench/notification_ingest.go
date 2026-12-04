@@ -259,6 +259,32 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 			"decode notification: "+err.Error())
 	}
 
+	// ⛔ **THIS HANDLER IS A LOCAL CASCADE STEP AND ONLY A LOCAL ONE.**
+	//
+	// Its subscription is made on this peer's OWN tree —
+	// `SubscribeRawAt(localID, …)` in `mount_op.go` — so every legitimate
+	// delivery here is local→local and `hctx.Author` is this peer. Said
+	// as a refusal rather than left as a property of the caller, because
+	// everything below routes on `notif.URI`, which is a value the
+	// DELIVERING peer composes: a remote peer holding a grant on this
+	// pattern (nothing we write issues one; `OpenAccessGrants` and a
+	// `default` catch-all policy row both do) could otherwise name any
+	// registered mount's prefix and have a file written to, or deleted
+	// from, the operator's disk.
+	//
+	// It is the sibling of the defect fixed in `blob_resolve.go` on
+	// 2026-11-19, and the difference is only that nothing in the shipped
+	// grant set made this one reachable. **A handler whose effect depends
+	// on a field of the request must establish who supplied the field —
+	// a capability check authorizes the CALL and never the CONTENTS.**
+	if hctx.Author != hctx.LocalPeerID {
+		return handler.NewErrorResponse(403, "not_a_local_cascade",
+			fmt.Sprintf("notification-ingest accepts deliveries from this peer only: it routes "+
+				"on the path carried by the notification, and the mounts it routes into are "+
+				"the operator's own directories (author %s, local %s)",
+				hctx.Author, hctx.LocalPeerID))
+	}
+
 	// notif.URI is the qualified path that changed:
 	//   /{peerID}/local/files/{root}/{relpath}
 	// Strip the peer-id prefix so we can match against our mounts'
@@ -310,7 +336,20 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 	// not a spec'd behavior. notif.Event values follow EXTENSION-
 	// SUBSCRIPTION ("created" / "updated" / "deleted").
 	if notif.Event == "deleted" {
-		hctx.TreeRemove(targetPath, "receive")
+		// ⛔ **`deleted: true` is a claim, and it used to be unconditional.**
+		// This cascade is the workbench-owned half of a delete that
+		// originated at someone else's peer, so the only record that the
+		// local copy went away is this result. `TreeRemove` discarded its
+		// outcome here until core-go gave it an error channel (their
+		// `A-G1`), which meant a storage failure left the doc still bound,
+		// still listed, and still openable — while the result said it was
+		// gone and the status said 200. In a sync context, *already gone*
+		// is what a peer records as converged, and converging on a delete
+		// that did not happen is the one outcome worth a refusal.
+		if _, _, _, err := hctx.TreeRemove(targetPath, "receive"); err != nil {
+			return handler.NewErrorResponse(500, "storage_error",
+				"could not unbind "+targetPath+", the local copy is still bound: "+err.Error())
+		}
 		resultRaw, _ := ecf.Encode(map[string]interface{}{
 			"deleted":     true,
 			"target_path": targetPath,

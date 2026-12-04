@@ -52,6 +52,28 @@ type SweepResult struct {
 	// comparing counts would otherwise go looking for the wrong fault.
 	SourceHeld []string
 
+	// SourceFailed lists paths the sweep tried to unbind and could not,
+	// because the store refused the unbind. The binding is still bound
+	// and still readable, so these are deliberately NOT in SourceRemoved.
+	//
+	// ⛔ **Reported for the same reason SourceHeld is, one step further,
+	// and this is AP119's own file.** Until core-go gave
+	// `LocationIndex.Remove` an error channel (their `A-G1`, our `K-1`),
+	// a refused unbind and an absent binding were the same `false` — so
+	// this sweep scored a storage failure as *nothing to do*, and an
+	// operator comparing counts saw a short SourceRemoved list with
+	// nothing anywhere to explain it. AP119 was this sweep deleting a
+	// shared folder's bindings off an unplugged drive; this is the
+	// opposite direction of the same hole, and a sweep that cannot
+	// establish a removal must not report one.
+	SourceFailed []string
+
+	// TargetFailed is SourceFailed's cascade half: the source binding
+	// went, the downstream doc/* entity would not. The target is still
+	// bound, so it is not in TargetRemoved — a half-done cascade is the
+	// state most worth naming, because the two namespaces now disagree.
+	TargetFailed []string
+
 	// SourceConflicted lists paths where a reverse write was pending AND
 	// the disk changed underneath it — the person deleted the old file
 	// while the new version waited. Both versions are kept: the binding
@@ -263,11 +285,25 @@ func SweepMount(ap *entitysdk.AppPeer, ingest *NotificationIngestHandler, rootNa
 		// by an operator; we're not going through cap-checked dispatch.
 		// (The mount itself is the operator's deliberate authorization
 		// to manage this namespace.)
-		if store.Remove(relInTree) {
+		// A refused unbind is not a removal and does not stop the sweep:
+		// the other files in this root are unaffected, and aborting here
+		// would turn one stuck path into a root that never gets swept.
+		// It also does not cascade — unbinding the target for a source
+		// that is still bound is how the two namespaces drift apart.
+		unbound, err := store.Remove(relInTree)
+		if err != nil {
+			res.SourceFailed = append(res.SourceFailed, rel)
+			continue
+		}
+		if unbound {
 			res.SourceRemoved = append(res.SourceRemoved, rel)
 			if targetPrefix != "" {
 				targetPath := targetPrefix + rel
-				if store.Remove(targetPath) {
+				targetUnbound, terr := store.Remove(targetPath)
+				switch {
+				case terr != nil:
+					res.TargetFailed = append(res.TargetFailed, rel)
+				case targetUnbound:
 					res.TargetRemoved = append(res.TargetRemoved, rel)
 				}
 			}
@@ -276,6 +312,8 @@ func SweepMount(ap *entitysdk.AppPeer, ingest *NotificationIngestHandler, rootNa
 
 	sort.Strings(res.SourceRemoved)
 	sort.Strings(res.TargetRemoved)
+	sort.Strings(res.SourceFailed)
+	sort.Strings(res.TargetFailed)
 	sort.Strings(res.SourceHeld)
 	sort.Strings(res.SourceConflicted)
 	return res, nil

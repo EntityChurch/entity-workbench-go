@@ -216,7 +216,7 @@ func (ws *ShellWorkspace) Sync(req SyncRequest) (SyncOutcome, error) {
 		return SyncOutcome{}, fmt.Errorf("mint chain cap: %w", err)
 	}
 
-	blobResolve.RegisterMount(sourcePrefix, targetPrefix)
+	blobResolve.RegisterMount(remotePeerID, sourcePrefix, targetPrefix)
 
 	// include_payload is what makes this one dispatch instead of two:
 	// the changed FileData arrives with the notification, so the handler
@@ -254,7 +254,7 @@ func (ws *ShellWorkspace) Sync(req SyncRequest) (SyncOutcome, error) {
 			IncludePayload: true,
 		})
 	if err != nil {
-		blobResolve.UnregisterMount(sourcePrefix)
+		blobResolve.UnregisterMount(remotePeerID, sourcePrefix)
 		return SyncOutcome{}, fmt.Errorf("subscribe to %s on %s: %w", sourcePrefix, remotePeerID, err)
 	}
 
@@ -268,7 +268,7 @@ func (ws *ShellWorkspace) Sync(req SyncRequest) (SyncOutcome, error) {
 		SubscriptionID: sub.ID(),
 	}); err != nil {
 		_ = sub.Close()
-		blobResolve.UnregisterMount(sourcePrefix)
+		blobResolve.UnregisterMount(remotePeerID, sourcePrefix)
 		return SyncOutcome{}, fmt.Errorf("persist sync binding: %w", err)
 	}
 
@@ -354,8 +354,8 @@ func (ws *ShellWorkspace) Resync(remote, root string) (BackfillResult, error) {
 		return BackfillResult{}, fmt.Errorf(
 			"workbench blob-resolve handler not wired on this workspace")
 	}
-	if ws.BlobResolve.LookupMount(binding.SourcePrefix) == "" {
-		ws.BlobResolve.RegisterMount(binding.SourcePrefix, binding.TargetPrefix)
+	if ws.BlobResolve.LookupMount(remotePeerID, binding.SourcePrefix) == "" {
+		ws.BlobResolve.RegisterMount(remotePeerID, binding.SourcePrefix, binding.TargetPrefix)
 	}
 
 	return ws.backfill(remotePeerID, binding.SourcePrefix, binding.TargetPrefix,
@@ -409,7 +409,7 @@ func (ws *ShellWorkspace) Unsync(remote, root string) (UnsyncOutcome, error) {
 		if src == "" {
 			src = "local/files/" + root + "/"
 		}
-		ws.BlobResolve.UnregisterMount(src)
+		ws.BlobResolve.UnregisterMount(remotePeerID, src)
 	}
 
 	if sub := ws.takeSyncSub(remotePeerID, root); sub != nil {

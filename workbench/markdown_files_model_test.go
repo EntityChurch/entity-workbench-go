@@ -226,7 +226,9 @@ func TestMarkdownFilesModel_LiveRemove(t *testing.T) {
 		func() bool { expandAll(); return hasEntryCount(m) == 1 },
 		2*time.Second, "seed picks up gone.md")
 
-	if !st.Remove("docs/gone.md") {
+	if removed, err := st.Remove("docs/gone.md"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	} else if !removed {
 		t.Fatal("Remove returned false")
 	}
 

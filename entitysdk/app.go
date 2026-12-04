@@ -1159,6 +1159,13 @@ func mintOwnerSelfCap(p *peer.Peer) (entity.Entity, error) {
 	if err := keepSignature(p, capEnt.ContentHash, sigEnt); err != nil {
 		return entity.Entity{}, fmt.Errorf("keep owner self-cap signature: %w", err)
 	}
+	// The owner cap is installed as the executor's caller capability, so
+	// it is PRESENTED on dispatch and reaches core -K's root-trust gate
+	// rooted at this very peer. core-go's own peer bootstrap records its
+	// equivalent (`core/peer/peer.go`) for the same reason.
+	if err := recordRootIssuance(p, capEnt); err != nil {
+		return entity.Entity{}, fmt.Errorf("owner self-cap: %w", err)
+	}
 	return capEnt, nil
 }
 

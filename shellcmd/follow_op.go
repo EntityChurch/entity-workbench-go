@@ -109,7 +109,7 @@ func (ws *ShellWorkspace) FeedUnfollow(subject string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return workbench.RemoveFeedFollow(st, subject), nil
+	return workbench.RemoveFeedFollow(st, subject)
 }
 
 // FollowsOutcome is the `follows` reading.

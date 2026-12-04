@@ -410,7 +410,9 @@ func TestWorkspaceState_OnPrefixChange(t *testing.T) {
 	mu.Unlock()
 
 	// Live Remove — final event for seed-a must be ChangeRemove.
-	store.Remove("docs/seed-a")
+	if _, err := store.Remove("docs/seed-a"); err != nil {
+		t.Fatalf("remove docs/seed-a: %v", err)
+	}
 	waitFor(func() bool {
 		mu.Lock()
 		defer mu.Unlock()
