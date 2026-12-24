@@ -357,15 +357,42 @@ func FetchFolderBytes(
 			// a concurrent delete is the ordinary cause.
 			continue
 		}
-		fd, err := filesplane.FileDataFromEntity(ent)
-		if err != nil {
+		// ⛔ **Read the BINDING, which since FILES Amendment 14 may be a
+		// bundle entry.** This called `filesplane.FileDataFromEntity`
+		// and so answered *not a file* for every file of a MOUNTED
+		// folder — the bytes were on the device and the leg reported
+		// there were none to fetch, which is the sentence F-14 forbids,
+		// said about every file at once.
+		//
+		// The gate is the `files/` plane's own ([IsFilesPlaneFileType]),
+		// not the broad bound-record one: a `local/files/file` under this
+		// prefix would be the machine plane's record on the person's
+		// plane (§4.2a) and decoding it here would hide that, not fix it.
+		if !IsFilesPlaneFileType(ent.Type) {
 			rec.Status = FolderBytesNotAFile
-			rec.Reason = fmt.Sprintf("%s is bound at this path, not a %s", ent.Type, filesplane.FileType)
+			rec.Reason = fmt.Sprintf("%s is bound at this path, not a %s", ent.Type, FilesPlaneFileTypes)
+			out.NotAFile++
+			out.Files = append(out.Files, rec)
+			continue
+		}
+		fd, ok := BoundFileRecord(ent)
+		if !ok {
+			rec.Status = FolderBytesNotAFile
+			rec.Reason = fmt.Sprintf("a %s is bound at this path and does not decode", ent.Type)
 			out.NotAFile++
 			out.Files = append(out.Files, rec)
 			continue
 		}
 		rec.Content, rec.Size = fd.Content, fd.Size
+		// An Amendment 14 entry carries no size (§2); the blob it names
+		// is where the size is, and this leg holds the content store
+		// already. A record that declares its own size keeps it — that
+		// one is F-2's and is held to the blob elsewhere.
+		if rec.Size == 0 {
+			if total, present, sizeErr := BlobTotalSize(cs, fd.Content); sizeErr == nil && present {
+				rec.Size = total
+			}
+		}
 
 		if _, complete := localBlobClosure(cs, fd.Content); complete {
 			rec.Status = FolderBytesHeld
@@ -823,7 +850,7 @@ func folderFilePaths(st *Store, folderID string) []folderFile {
 		if !under || rel == "" {
 			continue
 		}
-		if rel == filesplane.FolderRecordName {
+		if filesplane.IsReservedRel(rel) {
 			continue
 		}
 		out = append(out, folderFile{rel: rel, path: e.Path})

@@ -456,6 +456,31 @@ func FilePath(id, rel string) (string, error) {
 	return ContentPrefix(id) + clean, nil
 }
 
+// IsReservedRel reports whether a folder-relative path is the folder's
+// own bookkeeping rather than one of the person's files — `.folder`
+// itself, **and anything beneath it**.
+//
+// ⛔ **The subtree, not just the name.** F-1 reserves `.folder` at the
+// top of a folder and for a long time only the record itself bound
+// there, so every caller compared `rel == FolderRecordName` and was
+// right. FILES Amendment 14 changed that: a mount now binds an
+// `app/files/declaration` beside **each** bundle entry, at
+// `files/{id}/.folder/declared/{entry_hex}/{declaration_hex}`
+// (`ext/localfiles/bundle.go`). An exact-match check lets every one of
+// those through as a person's file — **one phantom per real file**, so
+// the error grows with the folder — and the callers that classify
+// before they filter then report the kernel's own records as *not a
+// file* in a sentence addressed to a person.
+//
+// The reservation stays depth-one with respect to NESTING: `notes/.folder`
+// is an ordinary file, because the name is reserved at the top of a
+// folder and a nested directory is not one. This takes a path already
+// relative to the folder, so that distinction is the caller's to have
+// made and this function does not re-derive it.
+func IsReservedRel(rel string) bool {
+	return rel == FolderRecordName || strings.HasPrefix(rel, FolderRecordName+"/")
+}
+
 // RelativeToFolder returns the folder-relative path of a tree path, and
 // whether it is a FILE inside the folder.
 //
@@ -478,7 +503,7 @@ func RelativeToFolder(path, id string) (string, bool) {
 		return "", false
 	}
 	rel, cut := strings.CutPrefix(rest, id+"/")
-	if !cut || rel == "" || rel == FolderRecordName {
+	if !cut || rel == "" || IsReservedRel(rel) {
 		return "", false
 	}
 	return rel, true

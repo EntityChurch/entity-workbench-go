@@ -131,7 +131,7 @@ func (localFilesRows) Decode(ent entity.Entity) (rowMeta, bool) {
 	return m, true
 }
 
-// filesPlaneRows reads the person's files: F-2's `app/files/file`
+// filesPlaneRows reads the person's files: the record a path BINDS
 // first, and this repo's older `doc/*` records second.
 //
 // ⚠ **Two record types on one plane is a transition, not a design.**
@@ -144,19 +144,41 @@ func (localFilesRows) Decode(ent entity.Entity) (rowMeta, bool) {
 // with the correct size, which is how a reader reads one record as
 // another and never finds out.
 //
+// ⛔ **The binding is read with [BoundFileRecord] and not with F-2's
+// decoder alone** — which is the same correction [localFilesRows.Decode]
+// above already carries, made here on 2026-12-24 after it cost a second
+// outage in the same file. This gated on `filesplane.FileType` alone,
+// so when FILES Amendment 14 made a mounted path bind
+// `app/file-bundle/file` every row of a MOUNTED folder fell through to
+// the `doc/*` arm, failed to decode there, and was dropped: the files
+// were bound in the tree, listed by the bridge, and invisible in the
+// folder that contained them. **A plane that gates on one tag breaks
+// the day the kernel adds another**, and it breaks by losing rows
+// rather than by erroring — see the ⛔ note on [BoundFileRecord].
+//
+// ⚠ The gate is [IsFilesPlaneFileType] — F-2's tag and the bundle
+// entry — and **not** the broad [IsBoundFileType], which also admits the
+// machine plane's `local/files/file`. Reaching for the broad one here is
+// the obvious fix and it is wrong: it makes this adapter decode the other
+// plane's record, which is what `TestRowAdaptersDoNotCrossDecode` exists
+// to refuse, and that test caught it the same session.
+//
 // `modified_at` comes only from F-2's field, which is *the writer's*
 // declaration of when the content changed. A disk's mtime is the disk's
 // fact and a folder with no mount has no such fact, so 0 here means
 // "not recorded" — which is what the renderer already treats it as,
-// rather than as the epoch.
+// rather than as the epoch. ⚠ An Amendment 14 bundle entry carries
+// **no size, media type or time at all** (§2), so a mounted row's size
+// is 0 for the same reason and means the same thing; the size a person
+// sees for those comes from the blob, at the byte leg, not from here.
 type filesPlaneRows struct{}
 
 func (filesPlaneRows) Plane() string { return "files" }
 
 func (filesPlaneRows) Decode(ent entity.Entity) (rowMeta, bool) {
-	if ent.Type == filesplane.FileType {
-		fd, err := filesplane.FileDataFromEntity(ent)
-		if err != nil {
+	if IsFilesPlaneFileType(ent.Type) {
+		fd, ok := BoundFileRecord(ent)
+		if !ok {
 			return rowMeta{}, false
 		}
 		m := rowMeta{Size: int64(fd.Size)}

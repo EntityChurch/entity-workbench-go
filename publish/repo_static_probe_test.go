@@ -5,7 +5,7 @@ package publish_test
 //
 // # What was asked, and by whom
 //
-// A coordination request asked for one
+// An internal coordination request (WG-10a-2) asked for one
 // repository published as static objects with nothing serving them, then
 // walked by a reader holding only the publisher's root, **reporting the
 // fetches made and the bytes moved per step**. `entity-system-architecture`

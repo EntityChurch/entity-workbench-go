@@ -189,6 +189,167 @@ func TestOnlyDocumentedSitesUseTheV15FileDecoder(t *testing.T) {
 	}
 }
 
+// TestNoReaderGatesOnTheFilesPlaneTagAlone is the companion gate, and it
+// exists because **the gate above did not catch the same failure a second
+// time.**
+//
+// # The failure it was earned on, 2026-12-24
+//
+// `TestOnlyDocumentedSitesUseTheV15FileDecoder` watches for the OLD tag.
+// FILES Amendment 14 added a THIRD: a mounted path binds
+// `app/file-bundle/file`. The sites that broke this time were not using
+// the v1.5 decoder at all — they were comparing a binding's tag against
+// `filesplane.FileType`, the tag that had been correct the day before.
+// So every one of them was invisible to a gate keyed on the old spelling,
+// and three production roads went silently wrong again:
+//
+//   - `filesPlaneRows.Decode` dropped every row of a mounted folder;
+//   - `FetchFolderBytes` answered *not a file* for every file in one;
+//   - `folderFilePaths` counted Amendment 14's declaration records as
+//     phantom non-files, one per real file.
+//
+// ⛔ **And the sharpest part: `localFilesRows.Decode`, sixty lines above
+// the first of those in the same file, carried a long doc comment about
+// having already been fixed for the identical bug on the sibling plane.**
+// A correction that landed as prose beside the uncorrected copy did not
+// generalize. ⇒ **A tag comparison is the construct that rots when the
+// kernel adds a type, so the gate is keyed on the CONSTRUCT and not on any
+// particular tag's spelling** — that is the only form of it that survives
+// a fourth type.
+//
+// Tier: unit (TESTING-STRATEGY §1) — it reads this tree's own source.
+//
+// # What a failure here means
+//
+// You compared an entity's type against `filesplane.FileType`. Decide:
+//
+//   - **gating a READ of something a path binds** → use
+//     [workbench.IsFilesPlaneFileType] (F-2's tag plus the bundle entry)
+//     and decode with [workbench.BoundFileRecord]. Almost always this.
+//   - **gating a read on a plane that is NOT `files/`** → the broader
+//     [workbench.IsBoundFileType], but see §4.2a first: the machine plane
+//     and the person's plane must not decode each other's records.
+//   - **WRITING, or asserting what we wrote** → correct, and not matched
+//     here: a `Put` passes the tag as an argument rather than comparing it.
+//     Add the file to `allowed` with its reason only for a genuine
+//     comparison.
+func TestNoReaderGatesOnTheFilesPlaneTagAlone(t *testing.T) {
+	// Each entry may compare against F-2's tag, and why. ⚠ Every exemption
+	// here is the SAME reason — *this asserts a record we wrote ourselves* —
+	// and that is the only reason this gate has ever accepted. A reason
+	// that is not that one deserves a second reader.
+	allowed := map[string]string{
+		"workbench/bound_file_record.go": "it IS the type-first reader; the switch and both " +
+			"predicates are the documented home of every tag comparison in this tree",
+		"workbench/files_file_test.go": "asserts WriteFilesFile — OUR write — binds the " +
+			"convention's record and not a `doc/*` one; the tag is the thing under test",
+		"shellcmd/cmd_folder_test.go": "asserts the `folder write` verb — OUR write — binds F-2's " +
+			"record, which is what keeps this plane free of migration debt",
+		"shellcmd/cmd_local_files_sweep_test.go": "asserts OUR re-baseline sweep (mount_sweep.go) " +
+			"binds F-2's record; two writers disagreeing about the tag at one path is the thing " +
+			"it refuses",
+	}
+
+	// ⚠ Matched: comparing a tag (`==` / `!=`, either operand order, and a
+	// `case` arm). NOT matched: passing the tag to a Put, building a
+	// FileData, or naming it in a message — those are writes and prose,
+	// and a gate that flags correct code gets its allow-list padded until
+	// it means nothing (the lesson of the sibling gate's struct-literal
+	// exclusion, above).
+	ref := regexp.MustCompile(
+		`(==|!=)\s*filesplane\.FileType|filesplane\.FileType\s*(==|!=)|case\s+filesplane\.FileType`)
+
+	root := ".."
+	var goFiles []string
+	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".test-logs", "node_modules", "vendor", "docs", "avalonia", "scripts":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") {
+			goFiles = append(goFiles, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk the tree: %v", err)
+	}
+	if len(goFiles) < 50 {
+		t.Fatalf("the walk found only %d .go files, which is too few for this tree — the gate is "+
+			"looking in the wrong place and would report clean from an empty search", len(goFiles))
+	}
+
+	var offenders []string
+	var sawAllowed []string
+	for _, path := range goFiles {
+		name := strings.TrimPrefix(filepath.ToSlash(strings.TrimPrefix(path, root)), "/")
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		var hits []string
+		for i, line := range strings.Split(string(src), "\n") {
+			code := line
+			if idx := strings.Index(code, "//"); idx >= 0 {
+				code = code[:idx]
+			}
+			if strings.TrimSpace(code) == "" {
+				continue
+			}
+			if ref.MatchString(code) {
+				hits = append(hits, strings.TrimSpace(line)+"  (line "+itoa(i+1)+")")
+			}
+		}
+		if len(hits) == 0 {
+			continue
+		}
+		if _, ok := allowed[name]; ok {
+			sawAllowed = append(sawAllowed, name)
+			continue
+		}
+		offenders = append(offenders, name+":\n      "+strings.Join(hits, "\n      "))
+	}
+
+	if len(offenders) > 0 {
+		sort.Strings(offenders)
+		t.Errorf("%d file(s) outside the documented set gate a read on F-2's tag alone:\n    %s\n\n"+
+			"  FILES Amendment 14 makes a MOUNTED path bind `app/file-bundle/file`, so a reader\n"+
+			"  admitting only `app/files/file` drops every file of a mounted folder — silently,\n"+
+			"  by returning *not a file* rather than by erroring. Three production roads failed\n"+
+			"  exactly this way on 2026-12-24, one of them sixty lines below the same fix.\n\n"+
+			"  Reading the `files/` plane -> workbench.IsFilesPlaneFileType + workbench.BoundFileRecord\n"+
+			"  Reading another plane      -> workbench.IsBoundFileType, but read §4.2a first\n"+
+			"  WRITING, or asserting our own write -> correct; add the file to `allowed` WITH its reason",
+			len(offenders), strings.Join(offenders, "\n    "))
+	}
+
+	for name, reason := range allowed {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Errorf("the allow-list exempts %s (%q) and no such file exists — "+
+				"remove the entry, or the next file to take that name inherits an exemption "+
+				"nobody granted it", name, reason)
+			continue
+		}
+		found := false
+		for _, s := range sawAllowed {
+			if s == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s is exempted (%q) but no longer compares against F-2's tag — "+
+				"delete the exemption, because an allow-list entry that guards nothing reads "+
+				"exactly like one that guards something", name, reason)
+		}
+	}
+}
+
 // itoa avoids an strconv import for one call in a message.
 func itoa(n int) string {
 	if n == 0 {

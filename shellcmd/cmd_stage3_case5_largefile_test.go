@@ -20,7 +20,6 @@ import (
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
-	"entity-workbench-go/workbench/filesplane"
 )
 
 // TestStage3_Case5_LargeFileTransfer is the production-readiness
@@ -273,10 +272,14 @@ func runLargeFileBand(t *testing.T, payloadSize int, expectInlined bool, walltim
 	if err != nil || !ok {
 		t.Fatalf("alice tree:get for own file failed: ok=%v err=%v", ok, err)
 	}
-	// L-1: a tree:get returns the BINDING, which is `app/files/file`.
-	file, err := filesplane.FileDataFromEntity(fileEnt)
-	if err != nil {
-		t.Fatalf("decode alice FileData: %v", err)
+	// L-1: a tree:get returns the BINDING, read with the bound-record
+	// reader rather than F-2's decoder (FILES Amendment 14 binds
+	// `app/file-bundle/file` on a mounted path). This probe is about the
+	// chunk count at each size band; the tag is incidental to it.
+	file, ok := workbench.BoundFileRecord(fileEnt)
+	if !ok {
+		t.Fatalf("decode alice file record: %s is bound at %s, want one of %s",
+			fileEnt.Type, wantSourcePath, workbench.BoundFileTypes)
 	}
 	blobEnt, ok := alice.RawContentStore().Get(file.Content)
 	if !ok {

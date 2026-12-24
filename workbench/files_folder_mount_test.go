@@ -148,13 +148,55 @@ func TestAMountAtAFoldersPrefixIsReadableAsAFolder(t *testing.T) {
 
 	// ⭐ **FACT 3: and so the folder's own reader decodes it**, type-first,
 	// which is F-8 being satisfied rather than merely enforced.
-	fd, err := filesplane.FileDataFromEntity(ent)
-	if err != nil {
-		t.Fatalf("the folder's own reader refused the record the bridge bound: %v", err)
+	//
+	// ⚠ **The reader is [workbench.BoundFileRecord], NOT
+	// `filesplane.FileDataFromEntity`.** This assertion named the latter
+	// until 2026-12-24 and went red when FILES Amendment 14 landed — but
+	// the decoder was never the thing under test and it was not wrong to
+	// refuse: `filesplane` is pinned to F-2's tag on purpose (F-8, and the
+	// `FileType` doc comment: a CONVENTION type, not ours to respell), so
+	// a decoder that accepted `app/file-bundle/file` would be the defect.
+	// **The reader a mounted folder actually goes through is the bound-record
+	// reader**, which admits all three tags, and pointing the check at the
+	// production road is what makes FACT 3 mean what its sentence says.
+	fd, ok := workbench.BoundFileRecord(ent)
+	if !ok {
+		t.Fatalf("the folder's own reader refused the record the bridge bound at %s (type %q); "+
+			"it reads %s", path, ent.Type, workbench.BoundFileTypes)
 	}
 	if fd.Content.IsZero() {
 		t.Error("the bound record names no blob, so the file is listed and can never become " +
 			"readable (F-6 kind 2 forever)")
+	}
+
+	// ⭐ **FACT 3b: the row reaches the person.** Decoding is necessary and
+	// was not sufficient — the explorer's `files` plane gated on F-2's tag
+	// alone, so every Amendment 14 record fell through to the `doc/*` arm,
+	// failed there, and was DROPPED. The file was bound, decodable, listed
+	// by the bridge, and absent from the folder holding it; nothing errored.
+	// **That is the failure this file exists to catch, and FACT 3 alone did
+	// not catch it**, so the user-visible consequence is now asserted
+	// directly. A size of 0 is correct and expected here: an Amendment 14
+	// entry carries no size field (§2) and the blob is where a size lives.
+	m := workbench.NewFileExplorerModel(ap.Store())
+	defer m.Close()
+	if err := m.SetFolder(folder.ID); err != nil {
+		t.Fatalf("SetFolder(%s): %v", folder.ID, err)
+	}
+	out := m.Render()
+	var row *workbench.ExplorerEntry
+	for i := range out.Entries {
+		if out.Entries[i].Name == "on-disk.md" {
+			row = &out.Entries[i]
+		}
+	}
+	if row == nil {
+		t.Fatalf("the folder lists %d entries and on-disk.md is NOT one of them, though the "+
+			"record is bound at %s and decodes: the mounted file is invisible in the folder "+
+			"that contains it. Entries=%+v", len(out.Entries), path, out.Entries)
+	}
+	if row.IsDir {
+		t.Errorf("on-disk.md listed as a directory")
 	}
 
 	// And the consequence in the shape a person would meet: the byte leg

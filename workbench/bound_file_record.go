@@ -70,6 +70,33 @@ func IsBoundFileType(t string) bool {
 // exactly that reference in an error string.
 var BoundFileTypes = filesplane.FileType + ", " + filebundle.TypeFile + " or " + localfiles.TypeFile
 
+// IsFilesPlaneFileType reports whether a tag is a file record of **the
+// person's `files/` plane** — F-2's own, or the bundle entry a mount
+// binds under it since FILES Amendment 14.
+//
+// ⛔ **It is deliberately narrower than [IsBoundFileType], and the
+// difference is `local/files/file`.** That tag is the MACHINE's plane
+// (`DIRECTION-FILES-AND-FOLDERS.md` §4.2a), and the two planes carry
+// similar names over unrelated records: `local/files/file` shares its
+// `path`, `size` and `content` tags with this repo's `doc/*` records, so
+// each decodes cleanly as the other and reports a plausible size.
+// `TestRowAdaptersDoNotCrossDecode` pins the refusal in both directions,
+// and it caught this exact over-widening on 2026-12-24 when the
+// Amendment 14 fix to `filesPlaneRows` first reached for the broad
+// predicate. **Admitting one more tag than a plane owns is how a listing
+// starts reading one record as another** — the failure that whole seam
+// exists to prevent.
+//
+// A caller reading a path's binding with no plane to respect wants
+// [IsBoundFileType]; a caller rendering the `files/` plane wants this.
+func IsFilesPlaneFileType(t string) bool {
+	return t == filesplane.FileType || t == filebundle.TypeFile
+}
+
+// FilesPlaneFileTypes names the tags [IsFilesPlaneFileType] admits, for a
+// refusal that has to say what it wanted.
+var FilesPlaneFileTypes = filesplane.FileType + " or " + filebundle.TypeFile
+
 func BoundFileRecord(ent entity.Entity) (filesplane.FileData, bool) {
 	switch ent.Type {
 	case filesplane.FileType:

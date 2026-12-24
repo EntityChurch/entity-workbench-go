@@ -62,6 +62,18 @@ does.
 
 ### Fixed
 
+- **A folder kept on a connected disk shows its files again, and their sizes are right.** A folder
+  attached to a directory on your machine had stopped listing anything in it. The files were there
+  and were whole — they were stored, and another machine sharing the folder could see them — but
+  this product's own view of that folder was empty, because the record a file is kept in changed
+  shape and three places in this product were still looking for the old one. Nothing reported an
+  error; the files were simply not counted as files. The same cause had three further effects, all
+  now fixed: asking for a folder's content said there was nothing to fetch when the bytes were
+  already on the disk in front of you; the folder's own internal bookkeeping was counted and
+  reported as if it were one unreadable file per real file; and any file brought in from a
+  connected disk was recorded with a size of zero, so a 20 MB file was listed as empty. If you
+  have a folder in this state, no action is needed — the files were never altered, and this
+  release reads them correctly.
 - **A folder's background catch-up is far less likely to open a connection part way through a
   pass, and the limit of that is stated rather than implied.** A pass started by a clock was
   already refused a connection before it began; but a pass is many reads, and the layer
@@ -116,12 +128,20 @@ kernel's.
   pick; until then, a folder where two people edit the same file concurrently will quietly look
   as though one of the edits never happened. If that matters to you, keep concurrent editing to
   different files.
-- **A mounted file reports a size of zero.** The record a file is carried in no longer holds a
-  size, a media type or a modification time — the specification removed them deliberately, on the
-  ground that the path is the name — and the readers in this product that still ask the record
-  for a size now get nothing. The file's bytes are correct and complete; only the reported size
-  is wrong. Where a size is needed it has to come from the stored content, which is the change
-  this release does not yet make.
+- **A mounted file no longer reports a media type of its own.** The record a file is carried in no
+  longer holds a size, a media type or a modification time — the specification removed them
+  deliberately, on the ground that the path is the name. A file's **size** is now read from the
+  stored content, so sizes are correct everywhere they are shown, including for files on a
+  connected disk. A **media type** is worked out from the file's name when something needs one,
+  and is deliberately never written into the file's record: two machines disagree about what an
+  extension means, and a guess recorded on one of them would travel to the other as though it were
+  a fact. The practical effect is that a file whose name carries no extension may be offered to
+  you as plain bytes rather than as the kind of document it is.
+- **A file's modification time is the writer's, not the disk's.** For a file that arrived from
+  another machine, this product shows when the file's content was changed, if whoever changed it
+  recorded that. It does not show when your own disk received it, and for a file written by an
+  editor outside this product there may be no recorded time at all — such a file is shown without
+  one rather than with a guess.
 
 ## [0.11.0] — 2026-12-04
 

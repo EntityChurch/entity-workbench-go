@@ -16,10 +16,10 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
   path. **There is no such document.** A search of all 25 repos for `STAGE-0`,
   `GENOME-BOOTSTRAP`, *"genome bootstrap"* and `EXPLORATION-*STAGE-0*` finds only our own derived
   references — and no exploration in arch's tree contains the string *"gate 1"*.
-  **Where it came from:** a coordination repository's internal planning document
-  §`W-NATIVE-COMPUTE-PEER` names the filename, the gate numbering, and *"workbench validated gates
-  1 and 3"*. A session read that planning line, inferred the document was arch's because the
-  content is architectural, and cited it as though it had been opened.
+  **Where it came from:** an internal coordination repository's own workstream planning notes
+  name the filename, the gate numbering, and *"workbench validated gates 1 and 3"*. A session read
+  that planning line, inferred the document was arch's because the content is architectural, and
+  cited it as though it had been opened.
   - ⭐ **The lesson is not "cite carefully" — it is that the FINDING and the CITATION were
     independent, and the citation was pure cost.** *"COMPUTE 3.41 §4.8 gives a tree-read
     expression no authority and an empty scope, so mutual reference is scope-mediated and
@@ -230,10 +230,9 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
   replying to any seat, list the RULING seat's outbox by date, not just the recipient's.** Three
   times now the packet that changed our reply was addressed to somebody else. ⭐ *A rule you wrote
   down yesterday and a default you are reading today are not the same mechanism, and when they
-  disagree the default wins.* Routed as `MS-08c-1`:
-  a routing packet of 2026-12-08
-  — the classification already exists (`--all` marks them `new … (cc)`); only the default view
-  declines to show it, so it is a presentation change, not new logic.
+  disagree the default wins.* Routed as `MS-08c-1`, asking that unrecorded cc'd packets appear in
+  the default inbox view — the classification already exists (`--all` marks them `new … (cc)`);
+  only the default view declines to show it, so it is a presentation change, not new logic.
 - ⛔ **A COUNTERPART'S UNMERGED WORK TURNING OUR SUITE RED IS A FACT ABOUT SCHEDULING, NEVER BY
   ITSELF A VERDICT ON WHOSE DEFECT IT IS — 2026-11-25.** We routed *"22 of the 23 `shellboot` reds
   were somebody else's uncommitted work, and from inside the sweep there is nothing to distinguish

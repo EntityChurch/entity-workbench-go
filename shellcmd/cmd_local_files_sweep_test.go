@@ -183,9 +183,17 @@ func TestMountSweep_AddMode(t *testing.T) {
 		if !ok {
 			continue
 		}
-		// L-1: the sweep binds `app/files/file`, the tag the watcher binds.
-		// Re-baselining with the old tag would put two record types at one
-		// path depending on which writer reached it first.
+		// L-1: OUR sweep binds `app/files/file`. Re-baselining with a
+		// different tag would put two record types at one path depending on
+		// which writer reached it first, which is what this refuses.
+		//
+		// ⚠ This comment used to add *"the tag the watcher binds"*, and
+		// that half is no longer true: FILES Amendment 14 made the kernel's
+		// watcher bind `app/file-bundle/file` under a mount. The assertion
+		// is unaffected — it is about OUR writer — but the stale clause is
+		// worth removing, because it is the sentence that would send the
+		// next reader to change this line when the right answer is that the
+		// two writers now legitimately differ.
 		if ent.Type != filesplane.FileType {
 			t.Errorf("%s type = %s, want %s", name, ent.Type, filesplane.FileType)
 		}

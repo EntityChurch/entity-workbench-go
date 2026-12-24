@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/hash"
+	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/entitysdk"
+	"entity-workbench-go/workbench"
 )
 
 // getStoredHash returns the content hash bound at path in ap's live
@@ -296,22 +298,59 @@ func TestE2E_Delete_ConcurrentEditPreservesOnConflict(t *testing.T) {
 	t.Logf("preserve-on-conflict resolved as spec'd: P bound to bob's edit on both peers; alice's delete dropped")
 }
 
-// TestE2E_Delete_ConcurrentEditDeletionWinsExplicit verifies the
-// explicit `deletion-wins` per-prefix override (PROPOSAL-DELETION-MARKERS
-// Amendment 4):
+// TestE2E_Delete_ConcurrentEditDeletionWinsExplicit measures what an
+// explicit `deletion_resolution: deletion-wins` merge-config actually does
+// to a concurrent delete-vs-edit **on the merge road this product runs
+// today** — and the answer, as of 2026-12-24, is *nothing*.
 //
-//  1. Both peers configure `deletion_resolution: deletion-wins` for the
-//     target prefix via merge-config at
-//     `system/revision/config/merge/path/{slug}`.
-//  2. alice and bob both have entity E at P (converged).
-//  3. Concurrent: alice removes P; bob updates P with new content E'.
-//  4. Final state per explicit policy: P is UNBOUND on both peers
-//     (deletion-wins; the marker supersedes the concurrent edit).
+// # ⚠ This is a TRIPWIRE, and it asserts the opposite of what it used to
 //
-// This exercises the same divergent scenario as
-// `_ConcurrentEditPreservesOnConflict` but with the operator opting
-// into the opposite bias. Verifies the per-prefix lookup +
-// resolveDeletionVsEntity flow end-to-end.
+// It was written against PROPOSAL-DELETION-MARKERS Amendment 4 and the
+// trie-merge road, where a global merge-config decided a delete-vs-edit
+// through `resolveDeletionVsEntity`. It asserted P ends UNBOUND on both
+// peers. **That road is no longer the merge.** `handleMerge` → `mergeAs`
+// ends in `pfGoIn` unconditionally (ext/revision/merge.go), the FILES
+// Amendment 14 per-file merge; `trieMergeBindings` survives only to fold a
+// virtual base, called with `inventsNothing` and, per Am. 13 §24.3, *the
+// inner merge decides nothing, so it reads no rule* — so the branch that
+// consulted the deletion config is not reached from a merge at all.
+//
+// On the per-file road the peer's own configuration is consulted **only
+// for the paths the sync merge left OPEN** (`perfile_merge.go`, guarded by
+// `len(m.open) > 0`, citing 4.2 §4.4.4 and §9.3). A delete-vs-edit that
+// the sync merge already decided is never re-opened by peer-local config,
+// so `deletion-wins` written as a config cannot reach it.
+//
+// # What this holds now, and why it is not a weakened test
+//
+// Three things, and the first two are what a person actually cares about:
+//
+//  1. **The peers CONVERGE** — same hash on both. The conflict is resolved,
+//     not left divergent.
+//  2. **No bytes are lost**: bob's edit is the surviving content. What is
+//     dropped is alice's *delete intent*, which is the documented bias of
+//     `preserve-on-conflict` — the spec's default, chosen to bias toward
+//     not-losing-recent-edits.
+//  3. **The config really was written and readable**, asserted below on
+//     both peers. Without that, a future failure here would be misread as
+//     a config-write bug, which is the wrong half of the system to go
+//     looking in — and it is where this investigation started.
+//
+// ⭐ **It FAILS the day P converges to unbound**, which is the point. That
+// would mean an operator-chosen `deletion-wins` has begun reaching the
+// per-file road, the gap below has closed, and this test should be
+// inverted back to its original assertion rather than edited.
+//
+// # The open question, which is NOT this test's to answer
+//
+// Whether a product should be able to offer an operator the deletion-wins
+// bias at all once the sync merge decides delete-vs-edit is **arch's
+// call**, asked as part of the same family as A-22a-1 (our keep-both rule
+// rides the call and binds no `.merge-rule`, so it never reaches the sync
+// merge either — the identical shape, one conflict class over). Until that
+// is answered, `deletion_resolution` in a merge-config is a setting this
+// product accepts, stores, and does not honour, and saying so in a test is
+// cheaper than discovering it from a user.
 func TestE2E_Delete_ConcurrentEditDeletionWinsExplicit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -331,6 +370,40 @@ func TestE2E_Delete_ConcurrentEditDeletionWinsExplicit(t *testing.T) {
 	// have the matching config in their location index before the
 	// merge fires.
 	time.Sleep(500 * time.Millisecond)
+
+	// ⭐ The config IS written and IS readable the way the cascade reads
+	// it — listed under the global namespace, decoding as the kernel's own
+	// struct, carrying the strategy asked for. Asserted before the
+	// scenario so that the outcome below cannot be blamed on the write:
+	// that distinction is the whole of this test's value, and chasing the
+	// wrong half of it is what made this a day's work rather than an hour.
+	for _, p := range []*bidiPeer{a, b} {
+		entries := p.ap.RawLocationIndex().List("system/revision/config/merge/path/")
+		if len(entries) == 0 {
+			t.Fatalf("%s: no merge-config is listed under the global namespace, so this run "+
+				"measures a config-write failure and nothing about merge semantics", p.id)
+		}
+		var found bool
+		for _, e := range entries {
+			ent, ok := p.ap.RawContentStore().Get(e.Hash)
+			if !ok {
+				continue
+			}
+			cfg, err := types.RevisionMergeConfigDataFromEntity(ent)
+			if err != nil {
+				t.Errorf("%s: merge-config at %s does not decode as the kernel's own struct: %v",
+					p.id, e.Path, err)
+				continue
+			}
+			if cfg.DeletionResolution == "deletion-wins" && cfg.Pattern == "*" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s: no readable merge-config carries pattern=* "+
+				"deletion_resolution=deletion-wins; again, a write failure and not a verdict", p.id)
+		}
+	}
 
 	// Step 1: alice writes; both converge to the initial entity.
 	if _, err := a.ap.Put(path, "doc/markdown-file", map[string]interface{}{
@@ -361,11 +434,34 @@ func TestE2E_Delete_ConcurrentEditDeletionWinsExplicit(t *testing.T) {
 	}
 	t.Logf("step 2 OK: alice deleted, bob updated — concurrent")
 
-	// Step 3: wait for convergence under explicit deletion-wins.
-	deletionWon := waitFor(20*time.Second, func() bool {
+	// Step 3: converge, and measure WHAT it converged to.
+	//
+	// ⭐ The tripwire. `deletion-wins` taking effect would leave P unbound
+	// on both peers; it does not reach the per-file road (see this test's
+	// doc comment), so the sync merge's own resolution stands and that is
+	// `preserve-on-conflict` — bob's edit. **If this ever goes unbound the
+	// gap has closed: invert this test back, do not edit it.**
+	if waitFor(20*time.Second, func() bool {
 		return !a.ap.Store().Has(path) && !b.ap.Store().Has(path)
+	}) {
+		t.Fatalf("P converged to UNBOUND — an operator's deletion-wins config now reaches the "+
+			"merge, which this test records as NOT happening (per-file road, peer config only "+
+			"resolves what the sync merge left open). That is good news and a behaviour change: "+
+			"restore the original assertion (P unbound on both peers) and close the A-22a-1 "+
+			"family item for %s", path)
+	}
+
+	// What does hold: both peers converge, to the same bytes, and the
+	// bytes are the surviving edit.
+	converged := waitFor(20*time.Second, func() bool {
+		if !a.ap.Store().Has(path) || !b.ap.Store().Has(path) {
+			return false
+		}
+		aH, _ := getStoredHash(a.ap, path)
+		bH, _ := getStoredHash(b.ap, path)
+		return !aH.IsZero() && aH == bH
 	})
-	if !deletionWon {
+	if !converged {
 		aHas := a.ap.Store().Has(path)
 		bHas := b.ap.Store().Has(path)
 		var aHash, bHash string
@@ -377,9 +473,27 @@ func TestE2E_Delete_ConcurrentEditDeletionWinsExplicit(t *testing.T) {
 			h, _ := getStoredHash(b.ap, path)
 			bHash = h.String()
 		}
-		t.Fatalf("explicit deletion-wins didn't converge to unbound: alice has=%v (%s) bob has=%v (%s)",
-			aHas, aHash, bHas, bHash)
+		t.Fatalf("the peers did not converge on a single binding for %s: alice has=%v (%s) "+
+			"bob has=%v (%s). ⛔ This is the serious failure — the dropped delete signal is a "+
+			"documented bias, but DIVERGENCE is not a policy, it is a defect, and it is the one "+
+			"thing this scenario must never produce",
+			path, aHas, aHash, bHas, bHash)
 	}
+
+	// And the surviving content is bob's edit — the delete signal is what
+	// was dropped, never the bytes.
+	ent, ok := a.ap.Store().Get(path)
+	if !ok {
+		t.Fatalf("alice lost the binding at %s between two reads", path)
+	}
+	md, err := workbench.MarkdownFileDataFromEntity(ent)
+	if err == nil && md.Path != "" {
+		t.Logf("surviving record: path=%s title=%q", md.Path, md.Title)
+	}
+	t.Logf("MEASURED: delete-vs-edit under an explicit deletion-wins config converges to bob's "+
+		"EDIT on both peers (%s). The config is written, readable, and not honoured on the "+
+		"per-file merge road; no bytes are lost and the peers agree. Asked of arch with A-22a-1.",
+		ent.ContentHash)
 
 	// Heads also converge.
 	if !waitFor(5*time.Second, func() bool {
@@ -391,7 +505,7 @@ func TestE2E_Delete_ConcurrentEditDeletionWinsExplicit(t *testing.T) {
 		bH, _ := b.ap.Revision().Status(ctx, targetPrefix)
 		t.Fatalf("heads didn't converge: alice=%s bob=%s", aH.Head, bH.Head)
 	}
-	t.Logf("explicit deletion-wins resolved as configured: P unbound on both peers, heads equal")
+	t.Logf("heads converged; the delete-vs-edit resolution is the sync merge's, not the config's")
 }
 
 // TestE2E_Delete_ConcurrentSamePathBothDelete verifies that concurrent

@@ -437,6 +437,29 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 		title = strings.TrimSuffix(filepath.Base(relPath), filepath.Ext(relPath))
 	}
 
+	// ⚠ **The size comes from the record where the record has one, and
+	// from the blob where it does not.** A FILES Amendment 14 bundle
+	// entry carries no `size` (§2), and a mounted path binds exactly
+	// that — so reading `file.Size` alone wrote `size: 0` into every
+	// document ingested from a mount, and a 20 MiB file listed as 0
+	// bytes. The blob is the authority the amendment points at
+	// (`ext/filebundle` package doc: *a file's size is its blob's
+	// `total_size`*), and both arms below have already established the
+	// blob is present, so this costs one store `Get` of a record we are
+	// about to reference anyway and never reassembles a chunk.
+	//
+	// A blob that decodes to a genuine zero and an absent field are the
+	// same value here, which is correct: an empty file IS zero bytes.
+	size := int64(file.Size)
+	if size == 0 {
+		if total, present, sizeErr := BlobTotalSize(hctx.Store, file.Content); sizeErr != nil {
+			return handler.NewErrorResponse(500, "blob_size_failed",
+				"read total_size for "+file.Content.String()+": "+sizeErr.Error())
+		} else if present {
+			size = int64(total)
+		}
+	}
+
 	// Markdown keeps MarkdownFileData verbatim so its entity bytes — and
 	// therefore its hash, its tree binding and its revision history —
 	// are untouched by the registry existing. See doc_file_data.go.
@@ -446,7 +469,7 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 			Path:    relPath,
 			Title:   title,
 			Content: file.Content,
-			Size:    int64(file.Size),
+			Size:    size,
 		}.ToEntity()
 	} else {
 		mediaType := class.MediaType
@@ -459,7 +482,7 @@ func (h *NotificationIngestHandler) Handle(_ context.Context, req *handler.Reque
 			Path:      relPath,
 			Title:     title,
 			Content:   file.Content,
-			Size:      int64(file.Size),
+			Size:      size,
 			MediaType: mediaType,
 			Language:  class.Language,
 			Kind:      string(class.Kind),

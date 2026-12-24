@@ -14,7 +14,6 @@ import (
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
-	"entity-workbench-go/workbench/filesplane"
 )
 
 // TestStage3_Case1_5_SubscriptionDriven is the subscription-driven
@@ -217,10 +216,14 @@ func TestStage3_Case1_5_SubscriptionDriven(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("bob's tree:get for own materialized file failed: ok=%v err=%v", ok, err)
 	}
-	// L-1: a tree:get returns the BINDING, which is `app/files/file`.
-	file, err := filesplane.FileDataFromEntity(fileEnt)
-	if err != nil {
-		t.Fatalf("decode bob's FileData: %v", err)
+	// L-1: a tree:get returns the BINDING, so it is read with the
+	// bound-record reader and not with F-2's decoder — FILES Amendment 14
+	// makes a mounted path bind `app/file-bundle/file`, and what this
+	// test is about is the blob being on both peers, not the tag.
+	file, ok := workbench.BoundFileRecord(fileEnt)
+	if !ok {
+		t.Fatalf("decode bob's file record: %s is bound at %s, want one of %s",
+			fileEnt.Type, sourcePrefix+"hello.md", workbench.BoundFileTypes)
 	}
 	if _, ok := alice.RawContentStore().Get(file.Content); !ok {
 		t.Errorf("alice's content store missing blob %s after chain", file.Content)

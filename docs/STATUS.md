@@ -71,78 +71,79 @@ carries their prepared 0.12.0 — as one tree state, not inferred from a previou
 kernel commit is deliberately not pinned here: this file publishes, and an internal SHA resolves
 to nothing for a reader of public `master`.)
 
-⭐ **Re-measured 2026-12-22 by one complete `make test-each` to completion, every suite — not a
-targeted re-run and not carried over.** 13 failures → **8**.
+⭐ **Re-measured 2026-12-24 by one complete `make test-each` to completion, every suite — not a
+targeted re-run and not carried over.** 13 → 8 → **0. All 11 suites green.**
 
 | | |
 |---|---|
-| `make build` / `make lint` | **all five binaries build**; `go vet` clean across eleven packages |
-| `sdk` `shell` `shellpanel` `programs` `publish` `fetch` `bridge` `inspect` `shellboot` | **green** (9 of 11 suites) |
-| `shellcmd` | **7 failures** — six are the record-type string, one is the size question |
-| `workbench` | **1 failure** (was 7) — the same record-type question, in our own reader. Three merge rows rebuilt against the settled reading, three were our own rigs (boxes below) |
+| `make build` / `make lint` / `make fmt` | **all five binaries build**; `go vet` clean across eleven packages; gofmt clean |
+| `make test-each` | ⭐ **11 of 11 green**, exit 0 — `sdk` 318s · `shellboot` 503s · `shellcmd` 431s · `programs` 201s · `publish` 162s · `workbench` 54s · `shell` 12s · `bridge` 4s · `inspect` 3s · `shellpanel` 3s · `fetch` 1s |
 | `make crossimpl-go` | **green** — our Go consumer walked core-go's signed root across a real TCP hop into a separate namespace; 3 of 3 keys verified, an absent key reported absent |
 | `make consume-live` | **green** — 5 names enumerated by walking the live registry's signed root, all 5 resolved, one followed through hop 2 to verified page bytes (12 CHAMP nodes, 89 keys) |
 | `make twopeer-sync` | **28 checks, 0 failed, 1 late** at `PHASE=restart`, twice (2026-12-20) |
 
 ⛔ **A count repeated from a previous session is how eight hours of imagined work gets onto a
-list.** This table once said eight failures were the missing size; exactly one is.
+list.** This table once said eight failures were the missing size; exactly one was.
 
-> ✅ **SETTLED 2026-12-22. The five merge fixtures are rebuilt and green.** This box carried three
-> verdicts in three days; this one has the folded text behind it and two independent
-> confirmations, and the earlier two are withdrawn.
->
-> **The kernel is right: a per-call `keep-both` owes no copy.** 4.2 §5.1 — a sync merge reads the
-> rule record in the state, else the default, and **never the call**; a per-call value *"decides
-> only where the rule with that value in it decides without a record"*, and `keep-both` at a
-> collision on a named field is *"the display, with the copies beside"*, an open conflict **with**
-> a record. So the call decides nothing and the default `three-way` stands; §2.2's copies come
-> from a sync merge reading a **`.merge-rule` record**. `W-21c-1` closes the text question too —
-> the §16/§18/§19/§23 the kernel cites are the **proposal's** sections, and a proposal is
-> rationale, never authority.
->
-> ⛔ **The daylight was never the rule; it is the ROAD, and it is ours.** Our folder rule rides the
-> **call** on every pull and we bind no `.merge-rule`, so **no folder in this product can ever
-> receive a kept copy** and FILES §6 is unsatisfiable here. Asked as `A-22a-1`; **asks the cut to
-> wait for nothing.** What §6 really claimed still holds — the record's `frontier` names every
-> write, so the unshown side is *reachable*, not *bound*. **Our original report conflated the two
-> and so reported data loss that had not happened.**
->
-> ✅ **The `fast_forward` finding was real** — a genuine kernel defect, fixed by core-go,
-> re-measured green here. It surfaced here because every pull we make carries a `strategy`.
->
-> **Still ours:** the folder reader meets `.conflicts/{p}` and cannot decode it, so a user sees one
-> side and no road to the other. Surface missing, not data. A published known limitation.
+⛔ **And then this file did the same thing one layer up.** It said *"the remaining 8 failures are
+TWO things, both ours"* — **it was three**, and because meta reads this file, that sentence scoped
+their `MW-24c-1` ask to six assertions plus the size, which is seven. The eighth
+(`TestE2E_Delete_ConcurrentEditDeletionWinsExplicit`) is **merge semantics and names no record type
+in its own failure line**: it says *"didn't converge to unbound."* We bucketed it with the rename
+because seven of eight agreed with the bucket. ⇒ **Seven-of-eight agreement is exactly the ratio
+that stops anybody reading the eighth** — count failures by reading each message, never by the
+bucket you just named.
 
-> ⛔ **A build break is not one item on a list; it is a window.** This tree went eight days
-> (2026-12-11 → 12-18) not compiling against the kernel, on one changed signature, and everything
-> that landed behind it landed unobserved. Account and ordering lesson:
-> `docs/agents/memory/BUILD-AND-ENVIRONMENT.md`.
+> ✅ **SETTLED 2026-12-22, and the account has moved to
+> `docs/agents/memory/FOLDER-SHARING-AND-SYNC.md`** — it is a finding now, not this week's news.
+> **The kernel is right: a per-call `keep-both` owes no copy** (4.2 §5.1 — a sync merge reads the
+> rule record in the state, never the call), confirmed by two seats and against the folded text.
+>
+> ⛔ **What stays here because it is a live product limit: the daylight was never the rule, it is
+> the ROAD, and it is ours.** Our folder rule rides the **call** and we bind no `.merge-rule`, so
+> **no folder in this product can ever receive a kept copy.** The bytes are not lost — the conflict
+> record names every side — but our folder view has no road to the other one, and the folder reader
+> cannot decode `.conflicts/{p}`. A published known limitation. Asked as `A-22a-1`; **asks the cut
+> to wait for nothing.**
 
-⭐ **The remaining 8 failures are TWO things, both ours, and both inside open item 0.** The five
-merge rows are closed (box above) and three more that read as kernel regressions were **our own
-instruments** (below). An earlier version of this section called the merge rows *"undecidable from
-4.2"*; they were decidable, and the answer arrived from two seats at once.
+> ⛔ **A build break is not one item on a list; it is a window** — eight days (2026-12-11 → 12-18)
+> not compiling against the kernel, on one changed signature, everything behind it unobserved.
+> Account: `docs/agents/memory/BUILD-AND-ENVIRONMENT.md`.
 
-| what | n | kind |
+✅ **CLOSED 2026-12-24.** What the 8 actually were, and what each took:
+
+| what | n | resolution |
 |---|---|---|
-| `app/files/file` → `app/file-bundle/file` | **7** | **FILES Am. 14, half-adopted.** Six are test assertions wanting the old name where the product emits the new one; **the seventh is production** — our own bridge binds the new type and our own folder reader demands the old (`files_folder_mount_test.go:153`). ⛔ **Do not fix the six strings alone**: with a production reader still on the old name, updating the assertions would hide the inconsistency rather than close it |
-| `md.Size = 0, want 20971520` | 1 | **a spec decision not absorbed** — the record carries no size by design; the blob is the only honest source |
+| `app/files/file` → `app/file-bundle/file` | **6** | **FILES Am. 14 was THREE production defects, not six strings.** For any *mounted* folder: `filesPlaneRows.Decode` dropped **every row** (bound in the tree, listed by the bridge, invisible in the folder); `FetchFolderBytes` answered *not a file* for **every file** in one; `folderFilePaths` counted Am. 14's `app/files/declaration` as a phantom non-file, **one per real file**. Fixed at the callers — `filesplane`'s decoder stays pinned to F-2 and is RIGHT to refuse a foreign tag (F-8: a bundle entry is a different *shape*, not a respelling) |
+| `md.Size = 0, want 20971520` | 1 | **absorbed, not skipped.** An Am. 14 entry carries no size (§2), so ingest wrote `size: 0` into **every document ingested from a mount** — a 20 MiB file listed as 0 bytes. New `BlobTotalSize` reads the blob's declared size without reassembling a chunk |
+| `deletion-wins didn't converge to unbound` | 1 | **not a record type and not a size** — see the box below. Green as a **tripwire**, asked of arch as `A-24b-1` |
 
-⇒ **So the whole red surface of this tree is one decision away from zero**, and it is item 0's:
-*where does a size come from, and which record type do our readers accept.* Not six fixes.
+⛔ **The one worth remembering: `localFilesRows.Decode`, sixty lines above the first of those in the
+same file, already carried a long doc comment about having been fixed for the identical bug on the
+sibling plane — pointing the other way.** A correction that lands as prose beside the uncorrected
+copy does not generalize. ⇒ The gate that should have caught it watched the **old tag**, so it was
+blind to readers gating on the tag that was correct yesterday. `TestNoReaderGatesOnTheFilesPlaneTagAlone`
+is keyed on the **construct** — a tag comparison, any spelling — which is the only form that
+survives a fourth type. It found three sites on its first run and its own staleness check caught
+three exemptions I had guessed wrong.
 
-> ⛔ **A rig that discards the kernel's own explanation manufactures kernel defects.** Three reds
-> read as kernel regressions and were our rigs — a missing own-code grant (two) and a delete
-> emitted with a zero `PreviousHash` (one, which the kernel then rightly declined as a content
-> conflict). **In all three the draft conclusion was *"route to core-go"***; every such refusal is
-> reported by the handler's `logf` and nothing else, and both rigs passed a **nil logger**. Giving
-> the reverse rig one turned two "regressions" into a log line each.
-> Full account: `docs/agents/memory/MOUNTS-AND-LOCAL-FILES.md`.
+> ⚠ **`deletion_resolution` is a setting this product accepts, stores, and cannot act on.** A
+> `deletion-wins` merge-config is written, listed, and decodes on both peers — and is never
+> consulted: `handleMerge` ends in `pfGoIn` unconditionally, and the per-file road limits a peer's
+> own configuration to **what the sync merge left open** (4.2 §4.4.4, §9.3); a delete-vs-edit is not
+> left open. The branch that did consult it survives only to fold a virtual base, with
+> `inventsNothing`. **No bytes are lost and the peers converge** — what is dropped is the delete
+> *intent*, `preserve-on-conflict`'s documented bias. This is `A-22a-1`'s sibling: two mechanisms,
+> one shape — *a rule a person expressed does not reach the merge that needed it, and nothing says
+> so.* Asked as `A-24b-1`; **asks the cut to wait for nothing.**
+>
+> ⚠ Most of that investigation was spent in the wrong half of the system, because *"config ignored"*
+> and *"config never written"* look identical from the outcome. The test now asserts the config's
+> presence and decodability **before** the scenario.
 
-**Scope of the catch-up, so it can be decided rather than guessed:** the string is about an hour,
-the bridge/reader disagreement about an hour, the size decision plus its six call sites about half
-a day, and rebuilding the five merge tests plus a conflict reader is one to two days — that last
-one being a feature, not a repair.
+> ⛔ **A rig that discards the kernel's own explanation manufactures kernel defects** — three
+> "kernel regressions" were our own rigs, passing a nil logger to the one call that explains every
+> refusal. Account: `docs/agents/memory/MOUNTS-AND-LOCAL-FILES.md`.
 
 > **Two cautions on reading any green here, both earned.**
 > **A green sweep is a measurement with a timestamp and a kernel, not a property of this
@@ -197,19 +198,15 @@ one being a feature, not a repair.
 
 **Ordered. Everything here is ours; nothing in this section is blocked on anybody else.**
 
-0. ⛔ **FILES Amendment 14 is half-adopted: the bundle entry carries no size, and six readers want
-   one.** `app/file-bundle/file` is `{content, executable?}` and §2 is explicit that there is no
-   size, media type, time or name on it — *the path is the name*. `BoundFileRecord`
-   (`workbench/bound_file_record.go`) reads it now, which is what took `shellboot` from 53
-   failures to 0 and restored folder delivery. **What is left is the six production call sites
-   that still use the strict `filesplane.FileDataFromEntity`** — `files_folder.go:158`,
-   `files_file.go:142` and `:408`, `files_byte_fetch.go:360`, `files_byte_handler.go:388` — and
-   the question under all of them is *where does a size come from now*. Measured symptom:
-   `md.Size = 0, want 20971520` (`cmd_local_files_e2e_largefile_test.go:107`). The blob is the
-   only honest source; deriving media type from the path's extension is the companion decision.
-   **One decision, not six fixes.** Owed to core-go as G-12a-1; answered in part by
-   `ROUTING-2026-12-18-a` §5. ⭐ A published known limitation (`CHANGELOG.md` `[0.12.0]`): a
-   mounted file reports size zero, the bytes are correct, the fix is to read size from content.
+0. ✅ **CLOSED 2026-12-24 — FILES Amendment 14 is adopted**; the measurement is in the section
+   above. The size comes from the blob (`BlobTotalSize`), the readers go through
+   `BoundFileRecord` behind the narrow `IsFilesPlaneFileType` gate, and the three production roads
+   this was costing — a mounted folder's rows, its bytes, and every ingested size — are fixed.
+   ⚠ **`CHANGELOG.md` `[0.12.0]` still publishes the known limitation** *"a mounted file reports
+   size zero"*, **and that sentence is now false.** Correcting it is the one piece of this item
+   still owed, and it is a release-text edit, not code. Media type from the path's extension stays
+   an open companion decision — inference happens at display time, never written into the record
+   (F-2; `APP-CONVENTION-APPLICATION` §6.3).
 
 1. ⛔ **The folder follower's timer run dials, and the file says twice that it does not.**
    Found by architecture on 2026-12-10 and traced here before answering: in

@@ -18,7 +18,6 @@ import (
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
-	"entity-workbench-go/workbench/filesplane"
 )
 
 // TestE2E_CollaborativeMarkdownEditor is the "two devices, one
@@ -347,10 +346,15 @@ func verifyConverged(t *testing.T, label string, alice, bob *collabPeer, sourceP
 			t.Errorf("%s: %s missing source binding at %s", label, p.name, sourcePath)
 			continue
 		}
-		// L-1: the path BINDS `app/files/file`; `local/files/file` is the
-		// shape of a read/write result only and is never bound.
-		if srcEnt.Type != filesplane.FileType {
-			t.Errorf("%s: %s source type = %s, want %s", label, p.name, srcEnt.Type, filesplane.FileType)
+		// L-1: the path BINDS a file record; `local/files/file` is the
+		// shape of a read/write result only and is never bound. Which
+		// of the bound tags it is depends on the kernel's version and
+		// is NOT what this test is about — FILES Amendment 14 made a
+		// mounted path bind `app/file-bundle/file`, and pinning the
+		// older tag here turned a convergence test red over a spelling.
+		if !workbench.IsBoundFileType(srcEnt.Type) {
+			t.Errorf("%s: %s source type = %s, want one of %s",
+				label, p.name, srcEnt.Type, workbench.BoundFileTypes)
 		}
 
 		// doc/markdown-file at target.

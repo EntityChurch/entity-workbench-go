@@ -18,7 +18,6 @@ import (
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
-	"entity-workbench-go/workbench/filesplane"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -166,14 +165,19 @@ func TestStage3_Case1_SubstrateExplicit(t *testing.T) {
 	if !ok {
 		t.Fatalf("bob's tree:get on %s returned not-found", aliceFileURI)
 	}
-	// L-1: a path binds `app/files/file`, and this is a tree:get of a
-	// BINDING, not a read result.
-	if fileEnt.Type != filesplane.FileType {
-		t.Fatalf("expected %s, got %s", filesplane.FileType, fileEnt.Type)
+	// L-1: a path binds a file record, and this is a tree:get of a
+	// BINDING, not a read result. ⚠ Which bound tag it is depends on the
+	// kernel — FILES Amendment 14 binds `app/file-bundle/file` under a
+	// mount — and this test's subject is that bob can reach alice's
+	// bytes cross-peer, so it asserts the record is readable, not how
+	// the current kernel spells it.
+	if !workbench.IsBoundFileType(fileEnt.Type) {
+		t.Fatalf("%s is bound at %s, want one of %s",
+			fileEnt.Type, aliceFileURI, workbench.BoundFileTypes)
 	}
-	file, err := filesplane.FileDataFromEntity(fileEnt)
-	if err != nil {
-		t.Fatalf("decode FileData: %v", err)
+	file, ok := workbench.BoundFileRecord(fileEnt)
+	if !ok {
+		t.Fatalf("decode the %s bound at %s", fileEnt.Type, aliceFileURI)
 	}
 	if file.Content.IsZero() {
 		t.Fatalf("file entity has zero Content hash — substrate migration not in effect?")

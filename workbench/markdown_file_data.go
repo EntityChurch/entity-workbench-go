@@ -95,6 +95,37 @@ func LoadMarkdownContent(cs store.ContentStore, d MarkdownFileData) ([]byte, boo
 	return buf, true, nil
 }
 
+// BlobTotalSize reads a content blob's declared `total_size` without
+// reassembling a byte of it. Returns (size, true, nil) when the blob is
+// present, (0, false, nil) when it is not, and (0, true, err) when it
+// is present and will not decode.
+//
+// # Why a reader needs this at all
+//
+// F-2's record carries its own `size`, and where one is written it is
+// authoritative — [filesplane.ValidateFileAgainstBlob] holds the two to
+// each other. ⚠ **But FILES Amendment 14's bundle entry carries no size
+// field at all** (§2: content and executable, and nothing else, because
+// the path is the name), and `ext/filebundle`'s own package doc states
+// the consequence: *a file's size is its blob's `total_size`.* So for a
+// record bound by a mount, this is **where the size is** — not a
+// fallback, and not an estimate.
+//
+// A caller that renders a size therefore asks the record first and this
+// second; a zero from [BoundFileRecord] is an absent field, never a
+// claim that the file is empty.
+func BlobTotalSize(cs store.ContentStore, blobHash hash.Hash) (uint64, bool, error) {
+	blobEnt, ok := cs.Get(blobHash)
+	if !ok {
+		return 0, false, nil
+	}
+	var blob types.ContentBlobData
+	if err := ecf.Decode(blobEnt.Data, &blob); err != nil {
+		return 0, true, fmt.Errorf("decode blob: %w", err)
+	}
+	return blob.TotalSize, true, nil
+}
+
 // LoadMarkdownFirstChunk returns the bytes of the first chunk of the
 // content blob, without materializing the full payload. Useful for
 // metadata extraction (e.g. first-heading title scan) on arbitrarily
