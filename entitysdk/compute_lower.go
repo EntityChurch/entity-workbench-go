@@ -306,11 +306,34 @@ func LowerCompare(cb *ComputeBuilder, intent NumericIntent, op string, left, rig
 }
 
 // LowerRecurse builds a recursive lambda + its first invocation via
-// closure-mode apply (ApplyClosure). The pure-hash fixpoint pattern
-// from GUIDE-CORE-COMPUTATIONAL-ARCHITECTURE §8.2/§9: store the
+// closure-mode apply (ApplyClosure). It is the **tree self-reference**
+// fixpoint of GUIDE-CORE-COMPUTATIONAL-ARCHITECTURE §8.2/§9: store the
 // lambda at a stable tree path; the body references that same path
 // via LookupTree to call itself; the evaluator's TCO trampolines
 // tail-position self-calls without consuming evaluator depth.
+//
+// ⛔ **This comment used to call it "the pure-hash fixpoint pattern",
+// and it is not one** — `self` is `LookupTree(lambdaPath, false)`, a
+// read through the tree, not a reference by hash. Corrected 2026-12-08
+// after `entity-system-architecture` cited the line while reviewing this
+// function against a COMPUTE draft (`WG-08p-1`). The distinction is not
+// pedantic and the wrong word hid the thing that matters:
+//
+// ⚠ **Whoever can write `lambdaPath` gets code run with the authority of
+// whoever evaluates the program.** The draft's rule is that code which
+// arrives as data runs with no authority — an expression bound at a path
+// an evaluation reads is evaluated in a frame without authority and in an
+// empty scope, so a tree-read lambda's body never runs at all. Under it,
+// **this function and path-mediated mutual recursion both stop working**,
+// and the replacement is self-application: the lambda takes itself as its
+// first argument, so every reference is by hash or scope and the whole
+// program is supplied code running with the caller's authority.
+//
+// Not changed yet, deliberately: the draft is a draft, nothing is owed by
+// a date, and `LowerRecurse` is EXPORTED SDK API — so redefining it is a
+// break against this repo's declared public surface and wants a release
+// boundary rather than a quiet edit. What is fixed here is the sentence
+// that described the current behaviour wrongly.
 //
 // The toolkit handles the fixpoint-bootstrap knot ("need the hash to
 // build the body, need the body to build the hash") mechanically.

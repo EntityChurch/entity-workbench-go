@@ -839,3 +839,60 @@ unwitnessed and the comfort the output gives about site 2 is unearned. AP142's c
 arm is a topology where the kernel's suppression cannot apply, not a tighter threshold on this one**
 — and the cheap check that found it is the one worth repeating: *disarm each named fix site in turn
 and see whether the gate notices.*
+
+## ⭐ Split a cross-impl corpus's pins by what a coming cutover can MOVE — the relational half does not wait (2026-12-08)
+
+Built for `APP-CONVENTION-FILE-BUNDLE`'s name
+(`entitysdk/filebundle/internal/corpus/`), and the reasoning generalizes to any fixture set facing
+a format change.
+
+**The situation.** A corpus has to be computed in `EXTENSION-CONTENT` v3.9's blob shape, which
+moves **every blob hash once**, and arch's instruction is that it computes in that shape from the
+start so nothing it pins is computed twice. The shape has not landed. The obvious conclusion — the
+whole corpus is blocked — **is wrong, and acting on it would have idled the work for weeks.**
+
+**The split that unblocks it:**
+
+| pin | what it is | moved by the cutover? |
+|---|---|---|
+| **absolute** | a hash — a blob's, or a name computed over hashes | **yes** |
+| **relational** | *case A and case B have the same name* / *different names* | ⭐ **no** |
+| **refusal** | the `(path, rule)` pairs a malformed input is refused with | **no** |
+
+**Why relational pins survive.** The cutover moves both sides of an equality the same way. More
+strongly here: each relation's two cases differ by a *flag*, a *path*, a *redundant entry* or a
+*deletion marker* — never by a blob — so **the boolean is invariant under which hash fills a label,
+and two implementations can compute relations on their own placeholders with no agreement about
+hash values at all.**
+
+> **And the relations were where the rules lived.** Every claim the convention marks *"authored;
+> not yet exercised"* about its naming rules is a relation: a redundant entry does not change a
+> name, deletion history does not, an executable flag does, normalization is forbidden. **The
+> absolute values are the part that waits; the rules are not.** 13 claims went from blocked to
+> ready-for-a-counterpart by reclassifying them.
+
+**The generalization worth keeping:** *before declaring a fixture set blocked on a format change,
+ask which of its claims the change can actually move.* A claim about a relationship between two
+fixtures usually survives a change that moves both.
+
+**Three more rules this corpus earned, each now a check rather than prose:**
+
+- ⛔ **A shared manifest must carry NO computed value, and that is a gate** — scan the serialized
+  manifest for hash-shaped strings and answer-key field names
+  (`TestTheManifestCarriesNoComputedValue`, falsified by leaking one in). A second stack handed an
+  expected hash stops being an independent oracle and becomes a stack debugging until it matches:
+  **cohort consistency wearing convergence's clothes.** It is destroyed by one helpful-looking
+  field in a diff, which is why it is a test and not a convention.
+- ⛔ **Reconcile must take TWO results files, and must catch *agreed and wrong*.** Two
+  implementations matching on a value the rules forbid is not agreement — and it is not
+  hypothetical: it is the shape of `BR-08i-1`, where two mirrored bugs made six corridor gates
+  pass across two stacks. Provide no verb that computes and reconciles in one step.
+- ⛔ **A language's standard PRNG is not a specification.** *"Random bytes from a named seed"*
+  gives Go, Rust and Python three different streams from one integer seed — three corpora, and a
+  mismatch that reads as a chunker disagreement. State a construction instead:
+  `SHA256(seed_utf8 || u64le(i/32))[i mod 32]`, which every stack already has, and test it for
+  **prefix stability** so two stacks generating in different block sizes agree.
+
+**And one honest-reporting shape:** the pending pins say *why*, and the test asserting they are
+pending is written to **fail when the shape lands** — the failure is the signal to compute. A
+pending entry with no stated reason reads as an oversight and gets filled in by somebody.

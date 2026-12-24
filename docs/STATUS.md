@@ -148,15 +148,28 @@ desktop frontend built from that clone passes 231 of 231.
    and derives one name for any set of them. **Four separate agreement checks in the build work
    now reduce to that one name**: two implementations naming one directory, two builders naming
    one output, two runners naming one result, a folder and the repository it holds being the same
-   files. It is implemented nowhere yet, and the convention itself records that its naming rules
-   are authored and not exercised. **It is also the one part that cannot be corrected later** — a
-   rebuilt reader costs a release, a changed name invalidates every record that cited it. So the
-   work here is sequenced deliberately: the naming function first, on its own, with a fixture set
-   published in a form another language's implementation can consume; then the records that rest
-   on it. Two findings have been raised against the convention first, both from this tree's own
-   code: a file's chunking is inside its name and nothing checks that two writers chose the same
-   chunking, and the check that was meant to prove the naming works across storage formats cannot
-   be run by any implementation in a single process.
+   files. **It is also the one part that cannot be corrected later** — a rebuilt reader costs a
+   release, a changed name invalidates every record that cited it. So the work here is sequenced
+   deliberately: the naming function first, on its own, with a fixture set published in a form
+   another language's implementation can consume; then the records that rest on it. Two findings
+   have been raised against the convention first, both from this tree's own code: a file's
+   chunking is inside its name and nothing checks that two writers chose the same chunking, and
+   the check that was meant to prove the naming works across storage formats cannot be run by any
+   implementation in a single process.
+   **The naming function and the fixture set are now built here** — the function computes a name
+   from a set of files and nothing else, refuses the malformed sets the convention says to refuse,
+   and refuses outright rather than guessing when it cannot compute a name two parties would
+   agree on. The fixture set is published as a plain document any language can read, and it
+   carries no answers: each implementation computes every case from the case's description alone,
+   and a case counts as agreed only when two of them match independently. Thirteen of its claims
+   compute and hold on our side and are waiting on a second implementation's results.
+   **What is still open is the half that waits on a storage change elsewhere.** A file's stored
+   form is about to gain a field, which moves every file's identity exactly once; the fixture set
+   is meant to be computed in the new form so nothing in it is computed twice, and that form has
+   not landed yet. So the twenty-four fixtures that pin an identity are deliberately unanswered
+   and say why. The useful discovery is that the convention's *rules* do not wait for it: a rule
+   like *marking a file executable changes the name* compares two cases that move together, so it
+   can be settled now, without either implementation agreeing on a single identity first.
    **One constraint on the fixture set is now measured rather than assumed:** no case in it may be
    produced by scanning a whole peer. A publication that commits to everything a peer holds also
    commits to the peer's own start-up records, and those are stamped with the clock — so the same

@@ -1,0 +1,508 @@
+{
+  "corpus": "file-bundle-name",
+  "version": "1",
+  "convention": "APP-CONVENTION-FILE-BUNDLE",
+  "blob_shape": "EXTENSION-CONTENT v3.9 (sizes, one chunker)",
+  "discipline": [
+    "This manifest carries NO computed values. Each implementation computes every case from the case's declared inputs alone and writes its own results file.",
+    "A case is `agreed` only when TWO INDEPENDENT computations match. One implementation computing and the other confirming is cohort consistency, not convergence.",
+    "A mismatch publishes BOTH values and names neither as right.",
+    "A case that cannot be computed is `pending` — never a mismatch, and never agreed.",
+    "Absolute values (hashes) wait for the EXTENSION-CONTENT v3.9 cutover, which moves every blob hash once. Relations and refusals do not wait: a relation's boolean is invariant under which blob hash fills a label, so two stacks need no agreement on blob values at all to agree on every naming RULE.",
+    "No case may be produced by scanning a peer tree. A whole-peer scan commits to the peer's own bootstrap records, stamped with the clock, so identical inputs give a different answer per run (measured: four runs, four roots)."
+  ],
+  "seed_rule": "out[i] = SHA256(seed_utf8 || u64le(i/32))[i mod 32] — a language's standard PRNG is not a specification; three stacks seeded with one integer produce three streams",
+  "blob_cases": [
+    {
+      "id": "OC-1",
+      "bytes": {
+        "generator": "zero",
+        "length": 0
+      },
+      "why": "the empty file. `chunks: []` and `sizes: []` — §1.3's \"a single chunk\" was wrong and is fixed (OC4). A chunker that emits one empty chunk here disagrees with one that emits none, and nothing smaller finds it",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-2",
+      "bytes": {
+        "generator": "seeded",
+        "length": 262144,
+        "seed": "file-bundle-corpus/v1"
+      },
+      "why": "at or below `min_size` the remainder is one final chunk: no scan runs, so this is the arm where a chunker's minimum is visible and its gear table is not",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-3",
+      "bytes": {
+        "generator": "seeded",
+        "length": 262145,
+        "seed": "file-bundle-corpus/v1"
+      },
+      "why": "one byte over `min_size`, where the scan starts. OC-2 and OC-3 differ by one byte and by whether any content-defined decision is taken at all",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-4a",
+      "bytes": {
+        "generator": "seeded",
+        "length": 1048575,
+        "seed": "file-bundle-corpus/v1"
+      },
+      "why": "just under the mask normalization boundary",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-4b",
+      "bytes": {
+        "generator": "seeded",
+        "length": 1048576,
+        "seed": "file-bundle-corpus/v1"
+      },
+      "why": "at the mask normalization boundary — the normalized target",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-4c",
+      "bytes": {
+        "generator": "seeded",
+        "length": 1048577,
+        "seed": "file-bundle-corpus/v1"
+      },
+      "why": "one byte over it, where a normalization off by one shows",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-5a",
+      "bytes": {
+        "generator": "zero",
+        "length": 2097152
+      },
+      "why": "⭐ all-zero: NO content cut point exists, so every cut is forced at `max_size`. Arch: \"the case two implementations of §3.6.3 most likely disagree on, and the cheapest to state in a manifest\"",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-5b",
+      "bytes": {
+        "generator": "zero",
+        "length": 2097153
+      },
+      "why": "one byte past a forced cut: the remainder is a 1-byte final chunk",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-5c",
+      "bytes": {
+        "generator": "zero",
+        "length": 5242880
+      },
+      "why": "several forced cuts in a row, so an off-by-one in the forced path accumulates",
+      "pin": "absolute"
+    },
+    {
+      "id": "OC-6",
+      "bytes": {
+        "generator": "seeded",
+        "length": 10485760,
+        "seed": "file-bundle-corpus/v1"
+      },
+      "why": "where a gear-table or rolling-hash divergence shows, and nowhere smaller. The expensive case, and the one that catches what the boundaries cannot",
+      "pin": "absolute"
+    }
+  ],
+  "bundle_cases": [
+    {
+      "id": "B-plain",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "run",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "one non-executable file"
+    },
+    {
+      "id": "B-exec",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "run",
+          "kind": "file",
+          "content": "OC-2",
+          "executable": true
+        }
+      ],
+      "why": "T2: the same file, executable. Two names, or a program arrives unrunnable"
+    },
+    {
+      "id": "B-one-file-in-a-dir",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "f",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "T14: a directory holding one file — held under `held/tree/`"
+    },
+    {
+      "id": "B-the-file-itself",
+      "kind": "entry",
+      "entries": [
+        {
+          "path": "",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "T14: a bundle that IS that file — held at `held/entry/`. A different bundle"
+    },
+    {
+      "id": "B-redundant-dir",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "d",
+          "kind": "directory"
+        },
+        {
+          "path": "d/g",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "T3a/T11d: one side deleted the last file in `d/` and bound `d → directory`; the other added `d/g`. The merge is clean and git merges it cleanly too"
+    },
+    {
+      "id": "B-no-redundant-dir",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "d/g",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "T3a: the same files, written without the redundant entry"
+    },
+    {
+      "id": "B-empty-dir",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "d/g",
+          "kind": "file",
+          "content": "OC-2"
+        },
+        {
+          "path": "e",
+          "kind": "directory"
+        }
+      ],
+      "why": "the anti-vacuity control for T3a: a `directory` at an EMPTY path is NOT redundant and MUST stay in the name, or an empty directory cannot be expressed"
+    },
+    {
+      "id": "B-no-history",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "a",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "T7: committed from a live tree, which never holds a marker"
+    },
+    {
+      "id": "B-with-history",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "a",
+          "kind": "file",
+          "content": "OC-2"
+        },
+        {
+          "path": "gone",
+          "kind": "deletion-marker"
+        },
+        {
+          "path": "also/gone",
+          "kind": "deletion-marker"
+        }
+      ],
+      "why": "T7: the same files, written by a producer that emitted markers. One bundle name and two version roots — the version root is the history's identity"
+    },
+    {
+      "id": "B-composed",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "café",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "T5: é as one code point"
+    },
+    {
+      "id": "B-decomposed",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "café",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "T5: é as e + combining accent. ⭐ Load-bearing for a THIRD implementation: go and rust read trie keys as identity, py read NFC, so any non-NFC key gave py a different root"
+    },
+    {
+      "id": "B-both-spellings",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "café",
+          "kind": "file",
+          "content": "OC-2"
+        },
+        {
+          "path": "café",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "T5: both spellings in one bundle are TWO entries. A producer that normalized would collapse them into one, which is a different bundle"
+    },
+    {
+      "id": "B-T1",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "src/main.go",
+          "kind": "file",
+          "content": "OC-2"
+        },
+        {
+          "path": "bin/run",
+          "kind": "file",
+          "content": "OC-3",
+          "executable": true
+        },
+        {
+          "path": "link",
+          "kind": "link",
+          "target_hex": "2e2e2fff802f78"
+        },
+        {
+          "path": "empty",
+          "kind": "directory"
+        },
+        {
+          "path": "café",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "why": "⭐ T1, the headline row: an executable file, a link, an empty directory and a name with a decomposed character. Two implementations given this fixture — as entries, and as a file system each reads directly — compute ONE name"
+    },
+    {
+      "id": "B-empty",
+      "kind": "tree",
+      "entries": null,
+      "why": "T14: an empty bundle's name is EXTENSION-TREE §3's empty-root node"
+    }
+  ],
+  "relations": [
+    {
+      "id": "R-exec",
+      "left": "B-plain",
+      "right": "B-exec",
+      "equal": false,
+      "row": "T2",
+      "why": "two bundles differing only in one file's executable flag have TWO names. §2.2: no other projection — an entry carries only behaviour, so nothing inside one is ignored"
+    },
+    {
+      "id": "R-naming-cases",
+      "left": "B-one-file-in-a-dir",
+      "right": "B-the-file-itself",
+      "equal": false,
+      "row": "T14",
+      "why": "a directory holding one file and that file as a bundle are different bundles. If these collide, `held/tree/` and `held/entry/` collide and a fetcher cannot tell them apart"
+    },
+    {
+      "id": "R-redundant-dir",
+      "left": "B-redundant-dir",
+      "right": "B-no-redundant-dir",
+      "equal": true,
+      "row": "T3a / T11d",
+      "why": "a redundant `directory` is removed before the name, so two peers that merged cleanly reach ONE name with nothing to resolve"
+    },
+    {
+      "id": "R-empty-dir-is-not-redundant",
+      "left": "B-empty-dir",
+      "right": "B-no-redundant-dir",
+      "equal": false,
+      "row": "T3a (anti-vacuity)",
+      "why": "the control for R-redundant-dir: if these are equal too, the removal is \"ignore every directory entry\" and an empty directory stops existing"
+    },
+    {
+      "id": "R-deletion-history",
+      "left": "B-no-history",
+      "right": "B-with-history",
+      "equal": true,
+      "row": "T7",
+      "why": "deletion markers are not bindings of the bundle. The version root is the history's identity; the bundle name is the files'"
+    },
+    {
+      "id": "R-normalization",
+      "left": "B-composed",
+      "right": "B-decomposed",
+      "equal": false,
+      "row": "T5",
+      "why": "the composed and decomposed spellings of one name are two names. Equal here means something normalized, which §2 forbids a producer from doing"
+    }
+  ],
+  "refusal_cases": [
+    {
+      "id": "X-exec-false",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "f",
+          "kind": "file-raw-exec-false",
+          "content": "OC-2"
+        }
+      ],
+      "expect": [
+        {
+          "path": "f",
+          "rule": "W2"
+        }
+      ],
+      "posture": "every",
+      "row": "T3"
+    },
+    {
+      "id": "X-exec-null",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "f",
+          "kind": "file-raw-exec-null",
+          "content": "OC-2"
+        }
+      ],
+      "expect": [
+        {
+          "path": "f",
+          "rule": "W2"
+        }
+      ],
+      "posture": "every",
+      "row": "T3"
+    },
+    {
+      "id": "X-extra-key",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "f",
+          "kind": "file-raw-extra-key",
+          "content": "OC-2"
+        }
+      ],
+      "expect": [
+        {
+          "path": "f",
+          "rule": "W2"
+        }
+      ],
+      "posture": "every",
+      "row": "T3"
+    },
+    {
+      "id": "X-below-a-file",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "leaf",
+          "kind": "file",
+          "content": "OC-2"
+        },
+        {
+          "path": "leaf/below",
+          "kind": "file",
+          "content": "OC-3"
+        }
+      ],
+      "expect": [
+        {
+          "path": "leaf/below",
+          "rule": "W3"
+        }
+      ],
+      "posture": "every",
+      "row": "T3"
+    },
+    {
+      "id": "X-dir-at-root",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "",
+          "kind": "directory"
+        }
+      ],
+      "expect": [
+        {
+          "path": "",
+          "rule": "W4"
+        }
+      ],
+      "posture": "every",
+      "row": "T3"
+    },
+    {
+      "id": "X-control-char",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "d/\u0001f",
+          "kind": "file",
+          "content": "OC-2"
+        }
+      ],
+      "expect": [
+        {
+          "path": "d/\u0001f",
+          "rule": "W5"
+        }
+      ],
+      "posture": "every",
+      "row": "T3 / W5"
+    },
+    {
+      "id": "X-w6-wrong-pair",
+      "kind": "tree",
+      "entries": [
+        {
+          "path": "f",
+          "kind": "file-noncanonical-blob",
+          "content": "OC-2"
+        }
+      ],
+      "expect": [
+        {
+          "path": "f",
+          "rule": "W6"
+        }
+      ],
+      "posture": "naming-and-holding",
+      "row": "T20"
+    }
+  ]
+}
