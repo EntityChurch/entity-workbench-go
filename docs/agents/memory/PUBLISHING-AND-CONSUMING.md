@@ -587,3 +587,59 @@ reader of that value, not the package that declares it.* Reasoning *"this is con
   **When one string has two meanings depending on which side of a boundary it came from, give the
   question a name**: `publishedroot.CoversWholePeer` / `ConfiguredPrefix` / `AbsolutePrefix` now
   sit in `publishedroot`, which is below `fetch`, so there is one home.
+
+## ⭐ Listing a directory statically costs the whole VERSION — measured, and a small fixture hides it (2026-12-10)
+
+**`publish/repo_static_probe_test.go` is the instrument; open it before re-deriving any of
+this.** It publishes a repository as static objects, serves them with `http.FileServer` and
+nothing else, and walks from the origin root with a `store.ContentStore` over the `content/`
+route — which is the trick worth reusing: the **kernel's own** CHAMP walkers take a
+ContentStore, so every node the real algorithm touches is one counted fetch and nothing has to
+reimplement the descent.
+
+One 16-file directory, in a repository of N files:
+
+| N | point read | list that one directory | bytes | `.list` road |
+|---|---|---|---|---|
+| 16 | 2 | 1 | 1 KB | 1 |
+| 1024 | 3 | 58 | 66 KB | 1 |
+| 4096 | 4 | **601** | **298 KB** | 1 |
+
+Requests equal distinct objects in every row, so **a cache saves nothing** — that is what makes
+it a property of the structure and not of our client. `EXTENSION-TREE` 4.19 fixes how a key
+routes and sorts, not where it lands.
+
+⛔ **The trap, and we nearly published the wrong conclusion.** The first run used a 9-file
+repository and reported listing at **1 fetch**. A CHAMP node fans out 32 ways, so that whole
+trie was a single node: the row measured the fixture. **Any cost question about a trie needs a
+size curve, not a fixture** — one point on a log-fan-out structure is indistinguishable from
+free.
+
+⚠ **The two roads are not alternatives.** The trie walk enumerates a *version* (any version,
+including history) and verifies every node against the hash that named it. The publisher's
+`.list` enumerates the *currently bound* paths only, is computed at publish time, and is not
+covered by the signed root's closure — so it can never answer *"list this directory at tag
+v0.1.0"*, which is most of what browsing a repository is.
+
+Four things a repository publication needs that nothing else did:
+
+- **`publish.Opts.References` must be wired, and had ZERO production call sites before this.**
+  The path walk reaches what is *bound*; a version's files are not — `system/revision/entry` is
+  `{root, parents}` and `root` is a hash-linked trie. Unwired, the refs publish and **every
+  pointer under them 404s.**
+- **A reader cannot find a ref without the tracked prefix STRING.** Refs sit at
+  `system/revision/{H}/…` where `H` hashes the absolute prefix, so the directory is named by a
+  digest the reader must compute. The repository record that names the prefix is the entry point,
+  not metadata.
+- **A repository needs two disjoint subtrees published** (`system/revision/{H}/…` and `wt/…`) and
+  `publish.Opts` takes **one** prefix. Today that means the whole peer with `AllowWholePeer`, so
+  every byte figure is an upper bound.
+- **A fresh repository has no branches.** Commit advances `head`; a branch ref exists only once
+  created, and advances only once it is the *active* branch. "Publish one chosen branch"
+  presupposes creating and checking it out.
+
+And the reader-side one, which is a re-run of this file's own 2026-08-19 lesson: the first draft
+of the probe hardcoded `content/{hex}` and 404'd, because this publisher emits `sharded-2-4`.
+**Derive every route from the advertised profile** (`types.BuildContentURL`, the endpoint's
+effective suffixes). That is one of the exact four divergences `fetch/`'s package comment
+records, reproduced from scratch in a fresh reader three months later.

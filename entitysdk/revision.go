@@ -268,13 +268,35 @@ func (rc *RevisionClient) BranchDelete(ctx context.Context, prefix, name string)
 	})
 }
 
-// BranchSwitch moves the active branch pointer at prefix to name.
-// Use Checkout to swap working state to a branch's head; Switch is
-// the lightweight pointer move.
+// BranchSwitch makes name the active branch at prefix, so that the next
+// commit advances that branch's ref.
+//
+// ⛔ **This used to be dead code, and it was reachable from a shipped
+// verb.** It sent `action: "switch"` to `system/revision:branch`, which
+// accepts **create, list and delete only** — so every call returned
+// `400 invalid_params`, including every `entity-shell`
+// `revision branch switch` a user ever ran. Found 2026-12-10 while
+// building P1's static repository slice, which needed a branch that
+// tracks the head; no test covered it, which is why a method that could
+// not succeed under any input survived.
+//
+// ⚠ **There is no pointer-only switch at the kernel**, which is what the
+// old comment here promised. The active branch is set by
+// `system/revision:checkout`, and checkout also binds the branch head's
+// files into the prefix — so this is a checkout, and on a prefix with
+// uncommitted work it moves more than a pointer. Named rather than
+// hidden behind the lighter-sounding word.
+//
+// Returns the branch set after the switch, so the result shape is
+// unchanged for callers; [RevisionClient.Checkout] gives the cascade
+// warnings if you need them.
 func (rc *RevisionClient) BranchSwitch(ctx context.Context, prefix, name string) (types.RevisionBranchResultData, error) {
-	return rc.Branch(ctx, types.RevisionBranchParamsData{
-		Prefix: prefix, Action: "switch", Name: name,
-	})
+	if _, err := rc.Checkout(ctx, types.RevisionCheckoutParamsData{
+		Prefix: prefix, Branch: name,
+	}); err != nil {
+		return types.RevisionBranchResultData{}, err
+	}
+	return rc.BranchList(ctx, prefix)
 }
 
 // --- Checkout (move working state) ---

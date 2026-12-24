@@ -169,6 +169,14 @@ How to get a true reading of the tree's state, which suites lie to you and why, 
   defect and the actual failure is four lines further down in the harness. ⇒ **When a suite is red,
   grep for `--- FAIL` and then read what is UNDER it**: `RemoveAll cleanup`, a timeout, or a panic
   in a goroutine are the harness failing, not the product.
+  ⭐ **2026-12-10: `TestBootstrap_ANameDisclosingConfigDoesNotStopTheBoot` (shellboot) joined the
+  set, so this is a SHAPE and not one test's quirk.** Same signature exactly — suite red, every
+  assertion passed, the only error line `testing.go:1369 … directory not empty`, and a long,
+  alarming `warning: the stored resolver-config discloses names …` printed above it that the test
+  emits **on purpose** (it is the condition under test). Both red suites in that sweep were this,
+  both passed alone, and the delta from the green sweep 40 minutes earlier touched neither path.
+  ⇒ Two different suites now produce "red with no failing assertion, preceded by a deliberate
+  diagnostic that reads like the cause". Expect a third; check the error line first.
   ⭐ **Where it reproduces, measured rather than guessed — and the first two answers were both
   wrong:** it fails in a **full-suite** run (twice) and **passes alone, natively AND inside the
   sweep's own container.** So it is neither self-inflicted load (the first guess, from one isolated

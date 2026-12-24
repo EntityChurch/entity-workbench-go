@@ -58,7 +58,7 @@ kernel moves daily), as one tree state, not inferred from a previous run.**
 >
 > | what moved upstream | how it reached us |
 > |---|---|
-> | the mode that let a background pass decline to open a connection — removed from the protocol | the build failed |
+> | the mode that let a background pass decline to open a connection — removed from the protocol, then **rebuilt one tier lower** the next day | the build failed; the rebuild arrived in a packet |
 > | a size constant retired by the content specification | the build failed |
 > | a 404 code renamed by the local-files specification, with no alias kept | ⛔ **nothing failed.** It compiled, and one behaviour quietly reverted |
 > | the filter that made one read incremental — withdrawn | the build failed, and a packet had already warned us |
@@ -145,7 +145,59 @@ desktop frontend built from that clone passes 231 of 231.
 
 **Ordered. Everything here is ours; nothing in this section is blocked on anybody else.**
 
-1. **Three documentation corrections accepted in August 2026 and never executed — 102 days.**
+0. ⛔ **The folder follower's timer run dials, and the file says twice that it does not.**
+   Found by architecture on 2026-12-10 and traced here before answering: in
+   `workbench/folder_follow.go`'s `loop()`, the `<-timer.C` arm runs `runOnce` **unconditionally**
+   — not gated on the subscription succeeding — and `runOnce` issues two dispatches
+   (`PullFilesFolder`, `FetchFolderBytes`) on a **plain context**. With no session the kernel
+   opens one on a pool miss, so a declared follower dials a shut counterpart every interval,
+   forever. The claim *"It does not dial"* sits at `FolderFollowTriggerTimer` and at
+   `ensureSubscribed`; the second is about `SubscribeAt` and may be true, the first generalises it
+   to a run that is three legs. **This is the `shellcmd/catchup.go` defect again, in a second
+   file** — documented, believed, absent.
+   ⚠ **Do not fix it with the one-line mark alone.** That change looks complete and cannot be
+   trusted without a fixture: our A13 gate went green against three different mechanisms in three
+   days, and its at-the-holder assertion turned out to be *silent* in its own fixture because the
+   dial dies at address resolution. Needs the two-peer fixture with a real disconnect, a tick, and
+   a falsifier arm proving an unmarked run from the same state differs — plus a decision on
+   reporting, since a refusal must read as "we did not look" and `FolderFollowRun.Err` is
+   specified as a reason rather than a flag. Answered to arch in
+   `ROUTING-2026-12-10-g`; it is first because the next build item (below) would otherwise
+   register a folder's status in one place while the pass underneath it still dials.
+1. ⛔ **A shipped verb named `follow` is built on a road the specification says carries no
+   delete, and nothing here tests it.** `entity-shell revision follow`
+   (`shellcmd/cmd_revision_follow.go`) and `entitysdk.Reconcile` (`entitysdk/reconcile.go`) both
+   ride the `revision:fetch-diff → tree:merge` chain, each citing REVISION §4.4.19 as its
+   authority. Arch's REVISION 3.18 draft (R-2) reclassifies that chain as a **content transport,
+   not a follow**: `tree:merge` is additive, so a path the publisher deleted stays bound at the
+   follower. The draft's own code column reads *"none; text and glossary only"* — **it is not
+   none here**, and we said so in `docs/outbox/ROUTING-2026-12-10-h-entity-system-architecture-…`.
+   ⚠ **Unproven and deliberately so.** A grep for delete / unbind / removal across both files
+   returns nothing on this road, which establishes that the question is untested, not that the
+   bug is real. **Fixture first** — publisher deletes a path, follower runs `revision follow`,
+   assert the path is unbound — and the same fixture is `REV-DELETE-TRAVELS`'s control arm, so it
+   is owed to the conformance set either way. Same shape as item 0: documented, believed,
+   never measured.
+2. ⛔ **`entitysdk`'s blob share derives a grant that can never match, and the test written to
+   stop over-granting locked in under-granting.** `ShareGrants(BlobTarget(h))`
+   (`entitysdk/share.go:424`) sets `resources: ["system/content/<hash>"]`. core-go's
+   `system/content:get` requires the resource to target the **namespace path**, the hash being a
+   parameter (`ext/content/handler.go:180`, `:173`), and a bare resource pattern is an exact match
+   with no bare-prefix self-match (`core/capability/check.go:989`). So the grant matches no
+   request and every SDK-minted blob share refuses cross-peer. **Zero production call sites** —
+   `shellcmd/share_op.go:42` uses the policy table instead — which is why nothing caught it; the
+   second zero-call-site exported API found wrong in two days, after `publish.Opts.References`.
+   `share_test.go:362` asserts the shape and never dispatches, and the file's own
+   `ValidateShareGrants` comment warns that local tests collapse granter/grantee. **Read-measured,
+   not executed: fixture first**, then the fix (namespace-path resource, or a documented refusal
+   if a per-blob grant is not expressible). Reported in `ROUTING-2026-12-10-i-…` §2.
+3. **Two unaccounted widenings in the mirror road's grant set.** `workbench.SyncSenderGrants`
+   (`access_policy.go:208`) grants `system/subscription` with `operations: ["*"]`, where the files
+   road names `subscribe`, `unsubscribe` and says why. Worse, the comment eight lines above it
+   calls the offer-prefix wildcard *"the one wildcard left in this set"* — **false, and a grant set
+   is only as trustworthy as the audit that wrote its exceptions.** Narrow the operations, fix the
+   comment, and add the negative arm.
+4. **Three documentation corrections accepted in August 2026 and never executed — 102 days.**
    (a) `docs/architecture/DOCTRINE-CRASH-FORENSICS.md` uses a **reserved** filename and must
    become `WORKFLOW-CRASH-FORENSICS.md`, references with it. (b) `AGENTS.md`'s *"the rest are
    still owed"* is wrong — the three procedures it calls owed exist, complete, in the shared
@@ -156,7 +208,7 @@ desktop frontend built from that clone passes 231 of 231.
    citations. **The two checks that govern this are warnings in a tool no `make` target here
    runs**, so they have been clean-by-absence the whole time. That is the reusable part: a check
    nobody runs is indistinguishable from a check that passes.
-2. **A review we owe upstream of the repository-versioning convention, now at its fifth draft.**
+5. **A review we owe upstream of the repository-versioning convention, now at its fifth draft.**
    The oldest outstanding obligation this seat has. **It was draft 1 when we queued it, then 2,
    now 5, and we have reviewed none of them** — the document is being revised faster than we
    read it, which is the failure, not the drafting. Two of its open questions are ours to answer
@@ -167,44 +219,54 @@ desktop frontend built from that clone passes 231 of 231.
    repository version, named the way the convention names it — and the two are one act: building
    it answers both open questions from a measurement instead of from prose, which is the only
    version of the review that will not be stale again before it is read.
-   ⭐ **This is the NEXT thing this project builds, and it is now the operator's stated priority.**
-   The ask on 2026-12-10 was to start it immediately and not to hold it behind a second
-   implementation's results — and that reasoning no longer applies either way, because those
-   results arrived (item 8). The slice: hold one repository with two diverged branches and a tag,
-   publish it as plain stored objects with nothing running to serve them, and then have a reader
-   that holds only the publisher's address walk it — list the branches and tags, follow one branch
-   back a step, read a file, **list a directory**, read the first page of the log — **reporting
-   what each of those costs in requests and bytes.** That table is the answer to a question nobody
-   can currently answer from the drafts: what a browser actually does to browse a repository.
-   ⚠ **Two deliberate constraints on it.** The reader will *not* share code with the publisher, or
-   the table measures what our own two halves agree on rather than what a reader can do. And we
-   will **not** invent a per-directory index to make listing cheap: whether listing a directory
-   costs the whole structure is an open question upstream, and a slice that hides the cost behind
-   an index of our own invention would answer it wrongly and permanently. If it is expensive, the
-   table says so with a number, and that is the evidence that was asked for.
-3. **The soak's disk floor has never been witnessed.** The only instrument here we know to be
+   ⭐ **The measurement slice is DONE, 2026-12-10, and it answered the upstream question with a
+   number.** `publish/repo_static_probe_test.go` publishes a repository as static objects with
+   nothing serving them and walks it from the origin root alone; both constraints held (the
+   reader shares no publisher code — it is a content store over the origin's `content/` route, so
+   the kernel's own CHAMP walkers do the descent — and no per-directory index was invented). The
+   table is in `docs/outbox/ROUTING-2026-12-10-f-…`. **The headline: across 256× more files a
+   point read goes 2 → 4 fetches, and listing the SAME 16-file directory goes 1 → 601 fetches and
+   1 KB → 298 KB.** Request count equals distinct-object count in every row, so a cache saves
+   nothing and the number is a property of the structure rather than of our client. Listing a
+   directory costs the whole version; the publisher's precomputed `.list` is 1 fetch at every size
+   but can only answer for the *head*, never "list this directory at tag v0.1.0".
+   ⚠ **A near miss worth keeping:** the first table, on a 9-file repository, reported listing at
+   **1 fetch** and looked like good news. A CHAMP node fans out 32 ways, so that whole trie was
+   one node and the row measured the fixture. The probe now prints the warning under its own
+   table, because the number was about to be quoted on its own.
+   **What is left here:** read between two versions (`TrieDiff` exists, and a browser moves
+   between commits, which nothing has measured), and P1-4's multi-prefix publish — a repository
+   needs two disjoint subtrees published and `publish.Opts` takes one prefix, so every byte figure
+   we report today is an upper bound until that is fixed. Four findings a second publisher will
+   hit are in the packet's §4. **The review this item started as is answered by the build**, which
+   was the point of merging the two.
+6. **The soak's disk floor has never been witnessed.** The only instrument here we know to be
    unproven. Needs an idle host, and now has the disk for one.
-4. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, not yet applied:
+7. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, not yet applied:
    it needs one `make test-each` run to confirm the cap does not fail a *healthy* run of eleven
    suites that run their packages in parallel. A cap that converts a runaway into a failed run
    is worth nothing if it converts a good run into one too.
-5. **The folder share is not yet written as a share record.** Cheap here, and deliberately
+8. **The folder share is not yet written as a share record.** Cheap here, and deliberately
    partial: write the record, do **not** design the discovery half, which depends on a
    convention that is not settled upstream.
-6. **One path in the catch-up pass is reasoned and not measured.** A pass started by a clock
+9. **One path in the catch-up pass is reasoned and not measured.** A pass started by a clock
    reads only over a connection already open, before the pass and at each step of it, and three
-   tests hold it, one of them proven by running it with the restriction switched off. **What
-   changed on 2026-12-10 is who guarantees that**: the rule was a specification requirement for
-   two days and is now this product's own choice, enforced one layer higher up, which covers a
-   machine already switched off and not a connection lost mid-pass. What is not measured is **resuming a pass that stopped
+   tests hold it, one of them proven by running it with the restriction switched off. **Who
+   guarantees it changed twice on 2026-12-10**: a specification requirement for two days, then
+   this product's own choice for a few hours, and now the kernel's again as go's SDK-tier option —
+   so it is enforced *under* the dispatcher, reaches a sub-dispatch at any depth, and has no
+   check-then-dial race. Measured by disabling our own half and watching the gate stay green with
+   its falsifier arm still clean. ⚠ That run also showed `errors.Is` against the sentinel is
+   **false** for a remote refusal (it arrives as a response-shaped 503), which inverted what the
+   classifier's own comment claimed; it now has a gate. What is not measured is **resuming a pass that stopped
    half way through a folder larger than a single pass covers**: it must pick up at the last file
    it finished, and taking the wrong resume point would skip files silently and permanently.
    The code takes the right one; no test drives it, because the fixture needs a connection
    dropped at a precise moment this harness cannot yet express. Named here rather than left to be
    discovered.
-7. **Entity ids are truncated to 12–14 characters** on every surface except `info`, so a user
+10. **Entity ids are truncated to 12–14 characters** on every surface except `info`, so a user
    cannot copy a full id out of the product. Rowed since 2026-10-02.
-8. **One name for a directory of files, agreed by a second implementation before anything rests
+11. **One name for a directory of files, agreed by a second implementation before anything rests
    on it — ✅ the agreement is DONE; what is left is four more cases and the records that rest on
    it.** A convention settled on 2026-12-08 gives one model for a file wherever it appears — a
    person's folder, a repository's version, a build's input and output, an application's payload —
@@ -267,7 +329,7 @@ desktop frontend built from that clone passes 231 of 231.
    time is not enough, because none of them pins the peer. A name for a set of files is a plain
    function of those files and needs no peer at all, so the fixture set itself is unaffected; what
    this rules out is cutting any of its values the convenient way.
-9. **This project's files do not yet carry an executable bit or a symbolic link.** Under the same
+12. **This project's files do not yet carry an executable bit or a symbolic link.** Under the same
    convention a file records whether it may run, and a link records its target without following
    it — so a developer's folder of code keeps its programs runnable across devices. Neither is
    carried today, and one of the two blockers is below this project: the sync write into a mounted
@@ -275,7 +337,7 @@ desktop frontend built from that clone passes 231 of 231.
    changed nothing. Raised where it belongs. The second is a genuine conflict rather than a bug —
    the mounted-folder road refuses symbolic links deliberately, as containment — and which way
    that goes is not this project's decision.
-10. **A `doctor` warning for a fat `.soak-runs/`.** A 12 GB soak directory sat inside the
+13. **A `doctor` warning for a fat `.soak-runs/`.** A 12 GB soak directory sat inside the
    Avalonia build context and every image build was unpacking it, which is most of why a GUI
    build took thirty minutes. **`.soak-runs/` is correctly gitignored and `git status` was clean
    the entire time** — a clean working tree says nothing about what the build context contains.
@@ -316,6 +378,10 @@ interface) waits on a third input device that is not ours to specify. None of it
   names an entity, another implementation writes newline-delimited text. We read both, so it
   costs us nothing now, and it is worth knowing which reading is wrong before a third
   implementation picks one.
+- **A second implementation's naming values for our 13 settleable corpus cases, dated 2026-12-17.**
+  Promised by packet, computed from each case's manifest rather than from our published values, with
+  the disagreements listed rather than a pass count. The 24 absolute pins are *not* in that date —
+  they wait on `EXTENSION-CONTENT` v3.9 landing at a kernel. Nothing of ours is blocked meanwhile.
 - **Direct manipulation in the programs track** waits on an input device this product does not
   get to specify.
 
