@@ -187,6 +187,11 @@ func TestMirrorSinceLastSeen_RejectsSelf(t *testing.T) {
 // TestMirrorSourcePrefix is the resolution rule on its own: which
 // requested prefixes are admissible against a publisher's declared
 // one, and what the empty request means.
+// mirrorPub stands in for the PUBLISHER's peer-id — the prefix is their
+// declaration about their own tree, so the peer-qualified shape is spelled
+// with theirs and not with ours.
+const mirrorPub = "2KPublisherIdStandIn"
+
 func TestMirrorSourcePrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name, requested, declared, want, wantCode string
@@ -205,9 +210,23 @@ func TestMirrorSourcePrefix(t *testing.T) {
 		{"universal tree admits any subtree", "docs/", "/", "docs/", ""},
 		{"universal tree needs a named subtree", "", "/", "", "invalid_prefix"},
 		{"publisher declared nothing", "docs/", "", "", "missing_prefix"},
+		// §3.3's PEER-QUALIFIED shape, which is what an empty configured
+		// prefix declares (`BR-08i-1`). It means the same thing as the
+		// universal tree for this publisher — everything they hold — and
+		// it is absolute, so it is not a usable relative source prefix
+		// either. Before the publisher's declaration was corrected, an
+		// empty prefix arrived here spelled "/" and these two rows were
+		// one.
+		{"peer-qualified admits any subtree", "docs/", "/" + mirrorPub + "/", "docs/", ""},
+		{"peer-qualified needs a named subtree", "", "/" + mirrorPub + "/", "", "invalid_prefix"},
+		// ⛔ And the row that keeps the whole-tree test from being
+		// loosened to "is it absolute": a NARROW absolute prefix must
+		// still police containment.
+		{"a narrow absolute prefix still refuses what is outside it",
+			"docs/", "/" + mirrorPub + "/system/", "", "prefix_not_published"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := mirrorSourcePrefix(tc.requested, tc.declared)
+			got, err := mirrorSourcePrefix(tc.requested, tc.declared, mirrorPub)
 			if tc.wantCode != "" {
 				wantSDKError(t, err, tc.wantCode)
 				return

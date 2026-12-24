@@ -810,15 +810,13 @@ func (c *Consumer) SignatureEntityOver(ctx context.Context, what, signer string,
 // The universal case returns the empty string on purpose. Trimming the
 // local peer-id there would leave every *other* peer's keys qualified
 // and produce a mixed key space — §3.3 rules that out in as many words.
+// ⛔ **One line, delegating, since 2026-12-08: this was the THIRD copy of
+// §3.3's table in the tree and the copies had already disagreed twice.**
+// `publishedroot` is below this package and is the one home. The exported
+// name stays — it is part of our public surface and consumers read it — but
+// the rule does not live here any more. Do not re-inline it.
 func AbsolutePrefix(prefix, peerID string) string {
-	switch {
-	case prefix == "" || prefix == "/":
-		return ""
-	case strings.HasPrefix(prefix, "/"):
-		return prefix
-	default:
-		return "/" + peerID + "/" + prefix
-	}
+	return publishedroot.AbsolutePrefix(prefix, peerID)
 }
 
 // AbsolutePath reconstructs the absolute tree path of a committed key —

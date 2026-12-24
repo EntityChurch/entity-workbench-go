@@ -24,6 +24,8 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
+
+	"entity-workbench-go/entitysdk/publishedroot"
 )
 
 // ReconcileResult summarizes a reconciliation pass.
@@ -171,7 +173,7 @@ func (a *AppPeer) MirrorDestination(ctx context.Context, remotePeerID, prefix st
 	if err != nil {
 		return MirrorDest{}, err
 	}
-	source, err := mirrorSourcePrefix(prefix, pr.Data.Prefix)
+	source, err := mirrorSourcePrefix(prefix, pr.Data.Prefix, remotePeerID)
 	if err != nil {
 		return MirrorDest{}, err
 	}
@@ -215,7 +217,7 @@ func (a *AppPeer) MintMirrorCapability(remotePeerID string) (entity.Entity, erro
 // the publisher's declared one: empty means "all of it", and anything
 // outside it is refused rather than silently mirrored to a path the
 // publisher never claimed.
-func mirrorSourcePrefix(requested, declared string) (string, error) {
+func mirrorSourcePrefix(requested, declared, publisherID string) (string, error) {
 	if declared == "" {
 		return "", NewError(500, "missing_prefix",
 			"publisher's published-root declares no prefix")
@@ -223,7 +225,24 @@ func mirrorSourcePrefix(requested, declared string) (string, error) {
 	// "/" designates the universal tree (EXTENSION-TREE §3.3a), which
 	// is not itself a usable relative source prefix — it means the
 	// publisher tracks everything, so the caller must name a subtree.
-	universal := declared == "/"
+	//
+	// ⚠ **`/{publisherID}/` is treated the same way, and for the same
+	// reason rather than by analogy.** It is §3.3's peer-qualified shape
+	// — what an empty configured prefix declares — so it also means *the
+	// publisher tracks everything*, and it is also absolute, so it is
+	// also not a usable RELATIVE source prefix. Before `BR-08i-1` an
+	// empty prefix declared `"/"` and the one test caught both; after the
+	// declaration was corrected, this would have returned `/{peer}/` to a
+	// caller expecting a relative prefix and the mirror would have asked
+	// for double-qualified paths.
+	//
+	// ⛔ The id is the PUBLISHER's, not ours: the prefix is their
+	// declaration about their own tree. And the test is
+	// `CoversWholePeer`, not `HasPrefix(declared, "/")` — the loose
+	// version would treat `/{peer}/sites/` as whole-tree and skip the
+	// containment check below, which is the one thing here that refuses
+	// to mirror a path the publisher never claimed.
+	universal := publishedroot.CoversWholePeer(declared, publisherID)
 	if requested == "" {
 		if universal {
 			return "", NewError(400, "invalid_prefix",

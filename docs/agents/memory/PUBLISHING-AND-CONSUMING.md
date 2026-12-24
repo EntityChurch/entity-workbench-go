@@ -537,3 +537,53 @@ which reads as *the fix moved it*. It cannot: the mint is single-pass and `entri
 before it, so `Data.Prefix` never reaches `BuildTrie`. **The two stable cuts are what proved the
 fix innocent** — a changed value next to a change is not evidence until something unchanged is
 measured beside it.
+
+## ⛔⭐ Fixing a declared VALUE breaks every consumer that pattern-matched the broken one — grep the old literal before shipping (2026-12-08)
+
+**The same day as the entry above, and caused by it.** Correcting an empty configured prefix to
+declare `/{peer}/` instead of `"/"` broke three live surfaces. **`make test-each` found it;
+`publish/`, `fetch/` and `entitysdk/` — the three suites reasoned to be the blast radius — did
+not.**
+
+**What actually broke, and why it was invisible.** There was an implicit, undocumented convention
+across **five** call sites that `publishedRoot.Data.Prefix == "/"` means *"this peer's whole
+tree."* It never did — `"/"` is the **universal tree** — and it answered correctly only because
+the publisher mis-declared. Three were defects the moment the publisher was right:
+
+| site | what it said about a correct peer-root publish |
+|---|---|
+| `entitysdk.FeedAuthor.SignatureCoverage` | *"a reader … cannot attribute any entry"* — about a root committing to every one of those signatures |
+| `shellcmd.prefixCoversFeed` | that a root covering everything did not cover the feed |
+| `entitysdk.mirrorSourcePrefix` | would hand `/{peer}/` back as a **relative** source prefix, so the mirror asks for double-qualified paths |
+
+> **Two false problem lines on a correct publish, which is how an operator learns to skip the
+> problem list** — the exact failure two comments in this tree already warn about, arrived at from
+> a new direction. A warning that fires after the defect it describes is repaired is worse than the
+> original omission.
+
+**The rule, which is the transferable part:**
+
+> **When you correct a value that other code reads, the fix is not done until you have grepped for
+> the OLD literal.** Every consumer that pattern-matched it is now wrong, and none of them will
+> fail to compile. `grep -rn '== "/"' ` would have found all five in one command, before the sweep
+> did.
+
+**And the corollary about test scope:** *the blast radius of a changed declared value is every
+reader of that value, not the package that declares it.* Reasoning *"this is confined to
+`publish/`"* was wrong by four packages. Run the sweep.
+
+**Two sub-findings worth keeping:**
+
+- **Hand-maintained identical is still two copies.** `trimPublishedPrefix` and
+  `currentPublishPrefix` were two spellings of one conversion, kept identical deliberately, with a
+  comment explaining that *"two spellings … that disagree by one character is exactly what produced
+  the false alarm."* The comment was right and the duplication still broke, because the hand that
+  maintained them was not there when the declaration changed. Both now delegate to
+  `publishedroot.ConfiguredPrefix`.
+- ⚠ **"Is this the whole peer" and "is this the universal tree" are different questions that
+  shared a spelling**, and so are "configured prefix" and "declared prefix" — where `""` means
+  *the whole tree* in the first and *the field is missing* in the second. The first version of the
+  fix routed `SignatureCoverage` through the declared-form helper and broke it a second way.
+  **When one string has two meanings depending on which side of a boundary it came from, give the
+  question a name**: `publishedroot.CoversWholePeer` / `ConfiguredPrefix` / `AbsolutePrefix` now
+  sit in `publishedroot`, which is below `fetch`, so there is one home.

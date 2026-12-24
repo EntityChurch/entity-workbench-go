@@ -8,6 +8,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/hash"
 
 	"entity-workbench-go/entitysdk"
+	"entity-workbench-go/entitysdk/publishedroot"
 	"entity-workbench-go/publish"
 	"entity-workbench-go/workbench"
 )
@@ -222,7 +223,7 @@ func (ws *ShellWorkspace) feedReach(ctx context.Context, author *entitysdk.FeedA
 		out.Published = true
 		out.Prefix = pr.Data.Prefix
 		out.RootHash = pr.Data.RootHash.String()
-		out.CoversFeed = prefixCoversFeed(pr.Data.Prefix)
+		out.CoversFeed = prefixCoversFeed(pr.Data.Prefix, ap.PeerID())
 		out.ContentSet = contentSet
 
 		// Rebuilt over the PUBLISHED prefix rather than over the feed's —
@@ -234,7 +235,7 @@ func (ws *ShellWorkspace) feedReach(ctx context.Context, author *entitysdk.FeedA
 		// Using the wrong one reports "your root is behind" on a root that
 		// is exactly current, permanently — a standing false line in a
 		// problems list is how an operator learns to skip the list.
-		if now, err := publish.RootNow(ap, trimPublishedPrefix(pr.Data.Prefix),
+		if now, err := publish.RootNow(ap, trimPublishedPrefix(pr.Data.Prefix, ap.PeerID()),
 			publishContentSetNamed(contentSet)); err == nil {
 			out.RootNow = now.String()
 			out.Current = now == pr.Data.RootHash
@@ -272,7 +273,7 @@ func (ws *ShellWorkspace) attributionNote(reach FeedReach, contentSet string, au
 		// that matters and is one an operator can act on.
 		return ""
 	}
-	prefix := trimPublishedPrefix(reach.Prefix)
+	prefix := trimPublishedPrefix(reach.Prefix, ws.Local.Peer.PeerID())
 	covered, note := author.SignatureCoverage(prefix)
 	if !covered {
 		return note
@@ -289,8 +290,8 @@ func (ws *ShellWorkspace) attributionNote(reach FeedReach, contentSet string, au
 // contains nothing of this convention. Same discriminator the ref classifier
 // and the layout rebaser use, and the reason both are written this way is that
 // the substring version is right on every example anybody thinks of.
-func prefixCoversFeed(publishedPrefix string) bool {
-	p := strings.Trim(strings.TrimSpace(trimPublishedPrefix(publishedPrefix)), "/")
+func prefixCoversFeed(publishedPrefix, peerID string) bool {
+	p := strings.Trim(strings.TrimSpace(trimPublishedPrefix(publishedPrefix, peerID)), "/")
 	if p == "" {
 		return true // the whole tree
 	}
@@ -311,16 +312,18 @@ func prefixCoversFeed(publishedPrefix string) bool {
 // three seconds earlier and posted nothing — a permanent problem line, which
 // is how an operator learns to skip the problem list.
 //
-// This is `currentPublishPrefix`'s conversion and it stays identical to it on
-// purpose: two spellings of "what prefix is published" that disagree by one
-// character is exactly what produced the false alarm.
-func trimPublishedPrefix(prefix string) string {
-	if prefix == "/" {
-		// §3.3a spells the universal tree "/" inside the root; the
-		// peer-relative form the builder lists on is "".
-		return ""
-	}
-	return prefix
+// ⛔ **It is now one line delegating to `publishedroot.ConfiguredPrefix`, and
+// that is the fix rather than tidiness.** This function and
+// `currentPublishPrefix` were two copies of one conversion, kept identical
+// by hand because *"two spellings of 'what prefix is published' that
+// disagree by one character is exactly what produced the false alarm."* Both
+// copies encoded `"/"` as the only whole-peer spelling — complete only while
+// the publisher declared `"/"` for an empty configured prefix. When that was
+// corrected to `/{peerID}/` (`BR-08i-1`), both copies started reporting that
+// a root covering everything did not cover the feed. **Kept identical by
+// hand is still two copies**; there is now one.
+func trimPublishedPrefix(prefix, peerID string) string {
+	return publishedroot.ConfiguredPrefix(prefix, peerID)
 }
 
 // feedProblems is the "what is not done" list, in the order an operator would

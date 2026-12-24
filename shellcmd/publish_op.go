@@ -11,6 +11,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/entitysdk"
+	"entity-workbench-go/entitysdk/publishedroot"
 	"entity-workbench-go/publish"
 	"entity-workbench-go/workbench"
 )
@@ -283,13 +284,17 @@ func (ws *ShellWorkspace) currentPublishPrefix(ctx context.Context) string {
 	if err != nil || pr.Data.Prefix == "" {
 		return DefaultPublishPrefix
 	}
-	// §3.3a spells the universal tree "/" inside the root; the
-	// peer-relative form `prepareMint` lists on is "". Every other prefix
-	// is already peer-relative and passes through.
-	if pr.Data.Prefix == "/" {
-		return ""
-	}
-	return pr.Data.Prefix
+	// §3.3's declared form is not always the peer-relative form
+	// `prepareMint` lists on: BOTH `"/"` (universal) and `"/{peer}/"`
+	// (peer-qualified — what an empty configured prefix declares) mean
+	// "everything this peer holds", which `prepareMint` spells `""`.
+	//
+	// ⛔ This used to test `== "/"` alone, which was the complete answer
+	// only while the publisher declared `"/"` for an empty prefix
+	// (`BR-08i-1`). It is one call now, shared with
+	// `trimPublishedPrefix`, because the two were hand-kept copies of one
+	// conversion and the hand slipped the moment the declaration changed.
+	return publishedroot.ConfiguredPrefix(pr.Data.Prefix, ws.Local.Peer.PeerID())
 }
 
 // Publish mints this peer's signed published root over a prefix and

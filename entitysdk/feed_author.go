@@ -639,8 +639,23 @@ func (f *FeedAuthor) readEntry(peerID string, ref EntityRef, page uint64) (FeedR
 // Returned as a fact for a surface to print, because the operator who publishes
 // is the only party who can act on it, and nothing else in the chain will
 // mention it.
+// ⚠ **It accepts the prefix in EITHER form** — the peer-relative one its
+// callers pass (`""` for the whole tree) or a root's declared §3.3a one
+// (`"/"` universal, `"/{peer}/"` peer-qualified) — because it is exported
+// and a caller holding a published root has the declared form in hand.
+// `/{peer}/` is spelled out below for that reason: it is what an empty
+// configured prefix DECLARES, and treating it as a narrow prefix is a
+// regression this tree shipped for one commit. The symptom was a feed
+// published over the peer root telling its operator that *"a reader … cannot
+// attribute any entry"* about a root committing to every one of those
+// signatures — caught by `shellboot`'s `TestFeedPublishCurated_…` and by no
+// suite in `publish/`.
 func (f *FeedAuthor) SignatureCoverage(prefix string) (covered bool, note string) {
 	p := strings.Trim(strings.TrimSpace(prefix), "/")
+	if p == f.ap.PeerID() {
+		// §3.3's peer-qualified shape, which is this peer's whole tree.
+		p = ""
+	}
 	if p == "" {
 		// The whole tree. Legal to sign, and the one prefix that does cover
 		// the signatures — which is why the note says what it costs.

@@ -52,8 +52,20 @@ func TestFeedPublishCurated_TheVerbCommitsToTheSignaturesAndStaysCurrent(t *test
 
 	// `-feed` publishes at the peer root, because that is the only prefix
 	// containing both `app/feed/…` and `system/signature/…`.
-	if strings.Trim(out.Prefix, "/") != "" {
-		t.Errorf("publish -feed committed to prefix %q, want the peer root", out.Prefix)
+	//
+	// ⛔ **"The peer root" has TWO admissible spellings and this assertion
+	// used to accept only one.** It read `strings.Trim(out.Prefix, "/") != ""`,
+	// which passes for `"/"` — the universal tree — and that is what our
+	// publisher wrongly declared for an empty configured prefix until
+	// `BR-08i-1` was fixed. The correct declaration is §3.3's
+	// peer-qualified shape, `/{peer}/`, which trims to the peer-id.
+	// **This gate going red is how the regression in `prefixCoversFeed`
+	// and `SignatureCoverage` was found, and no suite in `publish/` saw
+	// it** — so it is widened to the rule rather than to a second literal.
+	if p := strings.Trim(out.Prefix, "/"); p != "" && p != ws.Local.Peer.PeerID() {
+		t.Errorf("publish -feed committed to prefix %q, want the peer root — either the "+
+			"universal tree %q or this peer's own namespace %q",
+			out.Prefix, "/", "/"+ws.Local.Peer.PeerID()+"/")
 	}
 	if out.ContentSet != workbench.PublishContentFeed {
 		t.Errorf("publish -feed reported content set %q, want %q — the surface has no other way "+

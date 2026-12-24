@@ -208,3 +208,108 @@ func VerifySignatureOver(what, where string, signed, sigEnt entity.Entity, pub [
 	}
 	return sig, nil
 }
+
+// AbsolutePrefix resolves a published root's **configured** `prefix` field
+// into the absolute form `EXTENSION-TREE` §3.3's reconstruction rule is
+// stated over — the operand for `absolute_prefix + relative_key`.
+//
+// ⭐ **This is the ONE site for §3.3's three admissible shapes, and it is
+// here because every other copy of it has been wrong at least once.**
+// `[MUST; ruled 2026-08-08]`:
+//
+//	"system/"      peer-relative   → /{peer_id}/system/
+//	"/{peer_id}/"  peer-qualified  → /{peer_id}/            (already absolute)
+//	"/"            universal tree  → ""  — the trim is a NO-OP, so the
+//	                                 committed keys are fully qualified
+//
+// ⛔ **The history, because it is the argument for not writing a fourth
+// copy.** There have been three, and two were defects:
+//
+//   - our publisher declared `"/"` while keying peer-qualified, which made
+//     every default `entity-publish` run unreadable by a conformant
+//     consumer (`BR-08i-1`, fixed 2026-12-08);
+//   - `entity-browser-rust`'s reader read `"/"` as *no prefix*, the exact
+//     mirror, so **the two cancelled and six corridor gates passed across
+//     two implementations**;
+//   - a probe helper in our own publish tests had a special case fitted to
+//     the bug, and went red the moment the bug was fixed.
+//
+// The universal case returns the empty string on purpose. Trimming the
+// local peer-id there would leave every *other* peer's keys qualified and
+// produce a mixed key space — §3.3 rules that out in as many words, because
+// the universal tree spans every peer's namespace and "the peer_id" is not
+// a single value there.
+func AbsolutePrefix(prefix, peerID string) string {
+	switch {
+	case prefix == "" || prefix == "/":
+		return ""
+	case strings.HasPrefix(prefix, "/"):
+		return prefix
+	default:
+		return "/" + peerID + "/" + prefix
+	}
+}
+
+// AbsolutePath reconstructs the absolute tree path of one committed key —
+// §3.3's `absolute_prefix + relative_key`, with `prefix` resolved.
+func AbsolutePath(prefix, peerID, key string) string {
+	return AbsolutePrefix(prefix, peerID) + key
+}
+
+// CoversWholePeer reports whether a root declaring `prefix` commits to
+// everything `peerID` holds — which is a DIFFERENT question from *"is this
+// the universal tree"*, and conflating the two is how a correct publish
+// started printing a false warning.
+//
+// Two of §3.3's three shapes cover this peer entirely:
+//
+//   - `"/"`, the universal tree, which covers every peer including this one;
+//   - `"/{peerID}/"`, the peer-qualified shape — what an empty configured
+//     prefix declares.
+//
+// ⛔ **Callers used to ask this by testing `declared == "/"`, and that was
+// right only while the publisher was broken.** An empty configured prefix
+// declared `"/"` until 2026-12-08, so `== "/"` happened to answer *"the
+// whole peer"* correctly; when the declaration was corrected to
+// `/{peerID}/`, every such test silently started answering no. The visible
+// symptom was a feed publish over the peer root printing *"a reader … cannot
+// attribute any entry"* about a root that commits to every signature —
+// `entitysdk.FeedAuthor.SignatureCoverage`, caught by `shellboot`'s gate and
+// not by any suite in `publish/`.
+//
+// So: ask this question by name. A bare string comparison against `"/"`
+// answers *"universal"*, and almost nothing in this tree wanted that.
+func CoversWholePeer(prefix, peerID string) bool {
+	if prefix == "" {
+		return false // no declaration at all; §3.3a makes the field REQUIRED
+	}
+	abs := AbsolutePrefix(prefix, peerID)
+	return abs == "" || abs == "/"+peerID+"/"
+}
+
+// ConfiguredPrefix is the inverse of what a publisher's `publishedPrefix`
+// did: it converts a root's declared §3.3a prefix back to the
+// **peer-relative** form the trie builder lists on — the same string the
+// mint used.
+//
+// ⚠ **The trailing slash is load-bearing**: a trie's keys are relative to
+// its prefix, so `app/feed` and `app/feed/` produce different relative keys
+// (`/index` versus `index`) and therefore different roots over identical
+// bytes. Everything but the whole-peer shapes passes through untouched.
+//
+// ⛔ **Both of the shapes that mean "this peer's whole tree" map to `""`,
+// and missing the second one is a regression this tree shipped for one
+// commit.** Callers wrote `if declared == "/" { return "" }`, which was the
+// complete answer only while the publisher declared `"/"` for an empty
+// configured prefix. After that was corrected to `/{peerID}/`
+// (`BR-08i-1`), a peer-root publish round-tripped to `/{peerID}/` instead of
+// `""` — and two surfaces then reported, about a root that covers
+// everything, that it did not cover the feed and that its entries could not
+// be attributed. Two false problem lines on a correct publish, which is how
+// an operator learns to skip the problem list.
+func ConfiguredPrefix(declared, peerID string) string {
+	if CoversWholePeer(declared, peerID) {
+		return ""
+	}
+	return declared
+}
