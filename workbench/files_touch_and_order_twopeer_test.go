@@ -7,6 +7,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/hash"
 
+	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
 	"entity-workbench-go/workbench/filesplane"
 )
@@ -16,8 +17,46 @@ import (
 type pathOutcome struct {
 	fixture        string
 	ownerHeadFirst bool
-	winner         string
-	keptCopies     int
+	// shown is the side whose bytes the merge bound at the path (§2.2's
+	// display). It is NOT a winner: the other side stays in the frontier.
+	shown string
+	// smallestContent is the side whose RECORD ENTITY hash is the smaller
+	// of the frontier's — the side §2.2 requires the display to show.
+	smallestContent string
+	// smallestEntityIsShown is §2.2's display rule as the record itself
+	// reports it: `shown` names the smallest frontier entity.
+	smallestEntityIsShown bool
+	// shownMatchesPath cross-checks the record against the tree: the
+	// entity `shown` names is the one actually bound at the path.
+	shownMatchesPath  bool
+	status            string
+	conflictOpen      bool
+	frontierNamesBoth bool
+	keptCopies        int
+}
+
+// sideOfEntity names which side's bytes a frontier entity carries, for a
+// readable report. "neither" where the entity is absent or holds other bytes.
+func sideOfEntity(t *testing.T, ap *entitysdk.AppPeer, ent hash.Hash, ownerHash, readerHash string) string {
+	t.Helper()
+	if ent.IsZero() {
+		return "neither"
+	}
+	e, ok := ap.Store().GetByHash(ent)
+	if !ok {
+		return "neither"
+	}
+	fd, err := filesplane.FileDataFromEntity(e)
+	if err != nil {
+		return "neither"
+	}
+	switch fd.Content.String() {
+	case ownerHash:
+		return "owner"
+	case readerHash:
+		return "reader"
+	}
+	return "neither"
 }
 
 // Three measurements about a content-addressed file sync, none of which
@@ -428,13 +467,23 @@ func testTouchAgainstEdit(t *testing.T) {
 // testWhichSideKeepsThePath settles, by measurement, the claim that our
 // favourable `FILES-KEEP-BOTH` result was luck.
 //
-// Amendment 1 `A-D6-5` says: *"which change keeps the path is decided by
-// hash order, once per collision… Both are one coin flip on the same
-// inputs. The measured run is the favourable side of it."* The mechanism
-// they name is `normalizeMergeSides` in `ext/revision/merge.go`, which
-// orders the two heads lower-hash-first before `applyMergeStrategy` puts
-// *local* at the path — and it runs whenever the merge order is
-// `deterministic`, which is the default with no config.
+// ⛔ **The premise this was built on is GONE, and the fixture now pins what
+// replaced it.** Amendment 1 `A-D6-5` said: *"which change keeps the path is
+// decided by hash order, once per collision… Both are one coin flip on the
+// same inputs. The measured run is the favourable side of it."* The mechanism
+// it named is `normalizeMergeSides` in `ext/revision/merge.go`, ordering the
+// two heads lower-hash-first before `applyMergeStrategy` put *local* at the
+// path. **`normalizeMergeSides` no longer exists in the kernel**: core-go
+// `bbb34b6d` deleted the 3.21 merge path whole when `EXTENSION-REVISION` 4.0
+// landed (arch `-19-h` A-19h-1 step 2), and 4.x is go's only build.
+//
+// Under the per-file merge there is no winner to flip. A `content` collision
+// is an **open conflict**: one side is *shown* at the path, the other stays in
+// the record's frontier, and §2.2 decides the display from **the smallest
+// content hash in the floor format, compared as unsigned bytes** — *"It reads
+// entities, never a version hash, so every peer shows one entity."* That is
+// what is asserted below, per fixture, and head order is reported beside it
+// precisely so a coincidental agreement cannot be read as the old rule.
 //
 // Arch's own new arm asks for *"the one-way road run twice, with the
 // owner's head ordered first and then second… plant a reversed order in
@@ -463,73 +512,112 @@ func testWhichSideKeepsThePath(t *testing.T) {
 			o.fixture = fixture
 			seen = append(seen, o)
 
-			// The falsifier: the side whose version head sorts first by
-			// raw bytes is the side that keeps the path.
-			wantWinner := "reader"
-			if o.ownerHeadFirst {
-				wantWinner = "owner"
+			// The falsifier, 4.2 §2.2: the entity the record names as
+			// `shown` is the SMALLEST frontier entity by raw bytes, and
+			// it is the one actually bound at the path. Not the head
+			// order — *"It reads entities, never a version hash."*
+			if !o.smallestEntityIsShown {
+				t.Errorf("⛔ %s: the record's `shown` is not the smallest entity in its own "+
+					"frontier (shown side = %s, smallest = %s). §2.2 binds *\"the smallest "+
+					"content hash, in the floor format, compared as unsigned bytes\"*, which "+
+					"is what makes every peer show the same side; a display that picks another "+
+					"member is peer-dependent and is a kernel finding — route it with the "+
+					"frontier", fixture, o.shown, o.smallestContent)
 			}
-			if o.winner != wantWinner {
-				t.Errorf("⛔ %s: the head that sorted FIRST was the %s's, and the path went to "+
-					"the %s's bytes. `normalizeMergeSides` orders the heads lower-hash-first and "+
-					"`keep-both` binds *local* at the path, so either the kernel changed or "+
-					"A-D6-5's premise about why our run converged is wrong",
-					fixture, ownerOrReader(o.ownerHeadFirst), o.winner)
+			if !o.shownMatchesPath {
+				t.Errorf("⛔ %s: the record says `shown` is the %s's and the path holds the "+
+					"%s's. §2.2 keeps the shown entity bound at `p`, so the record and the "+
+					"tree disagreeing means one of them is stale — which a reader of either "+
+					"alone cannot detect", fixture, o.smallestContent, o.shown)
+			}
+			// No side is discarded, and nothing is bound beside.
+			if !o.conflictOpen {
+				t.Errorf("⛔ %s: no conflict record at .conflicts/%s, so the side the path does "+
+					"not show is reachable from nothing", fixture, "notes.txt")
+			}
+			if !o.frontierNamesBoth {
+				t.Errorf("⛔ %s: the conflict record does not name both edits in its frontier — "+
+					"that is a person's change actually lost, not merely not shown", fixture)
+			}
+			if o.keptCopies != 0 {
+				t.Errorf("⛔ %s: %d kept cop(ies) bound. The rule rides the CALL here and 4.2 "+
+					"§5.1 binds copies only from a `.merge-rule` record in the state, so a copy "+
+					"means W-21c-2 is reopened", fixture, o.keptCopies)
 			}
 		})
 	}
 
 	owner, reader := 0, 0
 	for _, o := range seen {
-		if o.winner == "owner" {
+		if o.shown == "owner" {
 			owner++
 		} else {
 			reader++
 		}
 	}
-	t.Logf("⭐ across %d fixtures: the OWNER's change kept the path %d time(s), the READER's "+
-		"stale edit kept it %d time(s) — and nothing varied but the bytes a person typed",
+	t.Logf("⭐ across %d fixtures: the OWNER's change was shown %d time(s), the READER's stale "+
+		"edit %d time(s) — and nothing varied but the bytes a person typed",
 		len(seen), owner, reader)
+	headAgreed := 0
 	for _, o := range seen {
-		t.Logf("   %s: first-ordered head = %s, path = %s's bytes, kept copies = %d",
-			o.fixture, ownerOrReader(o.ownerHeadFirst), o.winner, o.keptCopies)
+		agreed := (o.ownerHeadFirst && o.shown == "owner") || (!o.ownerHeadFirst && o.shown == "reader")
+		if agreed {
+			headAgreed++
+		}
+		t.Logf("   %s: first-ordered head = %s, shown = %s, smallest content = %s, "+
+			"kept copies = %d, record names both = %v",
+			o.fixture, ownerOrReader(o.ownerHeadFirst), o.shown, o.smallestContent,
+			o.keptCopies, o.frontierNamesBoth)
 	}
 
+	// ⭐ **`A-D6-5`'s question, answered — and the answer is that it no
+	// longer has a subject.** Amendment 1 said which change keeps the path
+	// is *"one coin flip"* on two version heads, naming
+	// `normalizeMergeSides` in `ext/revision/merge.go`. **That function and
+	// the whole 3.21 merge path it lived in were deleted when 4.0 landed**
+	// (core-go `bbb34b6d`, *"the 3.21 merge path is gone"*; go's only build
+	// is 4.x). Under the per-file merge no side wins at all: the display is
+	// a function of CONTENT, so every peer shows the same side, and the
+	// side not shown stays in the frontier rather than being discarded. So
+	// there is nothing to be lucky about — which is a stronger answer to
+	// arch's correction than conceding it, and it is measured here rather
+	// than read.
+	t.Logf("⭐ head order agreed with the shown side in %d of %d fixtures. It is reported and "+
+		"NOT asserted: §2.2 decides the display from content, so any agreement here is "+
+		"coincidence. A run where it agrees 8/8 is not evidence that head order decides.",
+		headAgreed, len(seen))
 	if owner == 0 || reader == 0 {
-		t.Logf("⚠ only one outcome appeared in this set, so this run does not exhibit the flip " +
-			"itself. The correlation asserted per fixture is the finding; a set that shows both " +
-			"sides winning is stronger evidence and is fixture-dependent, not behaviour-dependent")
-	} else {
-		t.Logf("⛔ BOTH OUTCOMES APPEAR. `keep-both`'s path winner is decided by the hash order " +
-			"of two version heads, which no person chose and neither device controls. Our " +
-			"`A-D6-3` convergence result holds for the bytes it ran on and generalizes to " +
-			"nothing — arch's correction is confirmed at this host, by measurement")
+		t.Logf("⚠ only one side was ever shown in this set. The per-fixture assertion is the " +
+			"finding; a set showing both sides is stronger evidence and is fixture-dependent, " +
+			"not behaviour-dependent")
 	}
 }
 
-// testLosingOrderChurns measures the cost side of the coin flip.
+// testLosingOrderChurns measured the cost side of the coin flip, and **the
+// churn it was built to catch cannot happen on this road.**
 //
-// Amendment 1 predicts it: *"If the order is the other way, the reader's
-// stale edit holds the path, the next owner version collides with it
-// again, and each owner version arrives as a new kept copy. That is the
-// churn the host's objection predicted."* Our own `one way` arm never saw
-// it, because its fixture landed on the favourable side — so the claim it
-// reported (*"ONE stable kept-copy name, no accumulation"*) was true of
-// that fixture and was offered as a property of the road.
+// Amendment 1 predicted it: *"If the order is the other way, the reader's
+// stale edit holds the path, the next owner version collides with it again,
+// and each owner version arrives as a new kept copy. That is the churn the
+// host's objection predicted."* Our own `one way` arm never saw it, and the
+// claim it reported (*"ONE stable kept-copy name, no accumulation"*) was true
+// of that fixture and was offered as a property of the road — which was the
+// error, and arch was right to call it.
 //
-// This runs the same topology over several fixtures for three rounds each
-// and reports, per round, who holds the path and how many kept copies
-// exist. The kernel's kept-copy name is `{path}.keep-both-{hex8}` taken
-// from the **losing side's** content hash (`ext/revision/strategy.go`),
-// so a fixture where the owner keeps losing produces a stable name, and
-// one where the reader keeps the path produces a new name per owner
-// version. Both are reported from the same code path.
+// ⭐ **Under 4.2 the answer is better than either side argued, and it is
+// structural.** The kept-copy name the prediction turns on
+// (`{path}.keep-both-{hex8}`, from the losing side's content hash) is bound
+// only by a sync merge reading a `keep-both` **`.merge-rule` record**; this
+// folder's rule rides the CALL, where §5.1 says a `keep-both` decides nothing
+// at a full-field collision. **So no copies are bound, and nothing can
+// accumulate.** Each round leaves one open conflict whose frontier names both
+// sides — the reader's edit is reachable on every round, at no path.
 //
-// ⚠ **Reported, not asserted.** The accumulation is the landed kernel's
-// behaviour under a rule arch is already replacing (`H-8`), and a gate
-// that goes red for that would be red for someone else's reasons. The one
-// thing asserted is the invariant that holds under every ordering: **no
-// change a person made is ever gone.**
+// What is asserted: the reader's change is reachable every round, and the
+// kept-copy count is **zero** every round. The second is asserted rather than
+// reported because a copy appearing here would mean the kernel binds one from
+// a per-call value, which is `W-21c-2` reopened and routed before this test
+// changes again.
 func testLosingOrderChurns(t *testing.T) {
 	for seed := 1; seed <= 4; seed++ {
 		t.Run(fmt.Sprintf("fixture-%d", seed), func(t *testing.T) {
@@ -607,22 +695,47 @@ func testLosingOrderChurns(t *testing.T) {
 					ownerOrReader(ownerFirst), holder, len(kept), renderBindings(b, names))
 
 				// The invariant that must hold under every ordering: the
-				// reader's own edit is still somewhere.
-				found := false
+				// reader's own edit is still REACHABLE.
+				//
+				// ⚠ Reachable, not bound. Under the per-file merge the
+				// unshown side lives in the record's frontier (§2.2) and
+				// is bound at no path, so a bindings-only search reports
+				// it lost on every round while nothing is lost at all.
+				// Both places are checked and which one holds it is
+				// reported.
+				bound := false
 				for _, h := range b {
 					if h == readerEditHash {
-						found = true
+						bound = true
 					}
 				}
-				if !found {
-					t.Errorf("⛔ round %d: the reader's own edit is gone from %s entirely. "+
-						"Under `keep-both` no side's change is discarded, whichever way the "+
-						"order fell. Bindings: %s", round, prefix, renderBindings(b, names))
+				inRecord := false
+				if fc, ok := openConflictAt(t, bob, folder.ID, rel); ok {
+					for _, h := range frontierContentHashes(t, bob, fc) {
+						if h == readerEditHash {
+							inRecord = true
+						}
+					}
 				}
-				if len(kept) > 1 {
-					t.Logf("⛔ round %d: %d kept copies of ONE file. The person made two "+
-						"changes in total. This is the accumulation Amendment 1 predicts for "+
-						"the unfavourable order, measured", round, len(kept))
+				if !bound && !inRecord {
+					t.Errorf("⛔ round %d: the reader's own edit is in NEITHER the bindings "+
+						"under %s NOR the frontier of the record at .conflicts/%s. Those are "+
+						"the only two places 4.2 puts it, so this is the reader's change "+
+						"actually lost. Bindings: %s",
+						round, prefix, rel, renderBindings(b, names))
+				} else {
+					t.Logf("round %d: the reader's edit is reachable (bound=%v in-record=%v)",
+						round, bound, inRecord)
+				}
+				// ⭐ The churn Amendment 1 predicted does not happen on
+				// this road, and the reason is structural rather than
+				// lucky: no copies are bound at all, so there is nothing
+				// to accumulate. Asserted, because a copy appearing here
+				// would mean a per-call value bound one (W-21c-2).
+				if len(kept) != 0 {
+					t.Errorf("⛔ round %d: %d kept cop(ies) of one file, and this road binds "+
+						"none — 4.2 §5.1 binds copies only from a `.merge-rule` record in the "+
+						"state, and this folder's rule rides the call", round, len(kept))
 				}
 			}
 		})
@@ -704,29 +817,77 @@ func oneWayRound(t *testing.T, seed int) (out pathOutcome) {
 		t.Fatalf("bob's pull ran under %+v (agreed=%v), not the folder's rule",
 			res.Applied, res.Agreed)
 	}
-	if res.Merge.Status != "merged" {
-		t.Fatalf("bob's pull reported %q, so this fixture did not collide and measures nothing "+
-			"about the order", res.Merge.Status)
+	// A full-field collision under 4.2 is an OPEN CONFLICT, not a decided
+	// merge: §5.1's `three-way` row leaves `content` open, and the per-call
+	// `keep-both` this folder's rule puts on the call decides nothing there
+	// (arch `-21-g` §1, go `-21-e` §3.2). A `merged` here would mean the
+	// collision did not happen and the fixture measures nothing.
+	if res.Merge.Status != "merged_with_conflicts" {
+		t.Fatalf("bob's pull reported %q, want merged_with_conflicts — two edits of %s from a "+
+			"common base collide on `content`, which the field merge cannot resolve, so the "+
+			"fixture has not built the collision it measures", res.Merge.Status, rel)
 	}
+	out.status = res.Merge.Status
 
 	b := folderBindings(t, bob, folder.ID)
 	atPath, ok := b[rel]
 	if !ok {
-		t.Fatalf("bob holds nothing at %s after the merge: %v", rel, b)
+		t.Fatalf("bob holds nothing at %s after the merge: %v — §2.2 keeps an entity bound at "+
+			"`p` whatever it leaves open", rel, b)
 	}
+	ownerHash, readerHash := contentHashOf(t, bob, ownerV2), contentHashOf(t, bob, readerEdit)
 	switch atPath {
-	case contentHashOf(t, bob, ownerV2):
-		out.winner = "owner"
-	case contentHashOf(t, bob, readerEdit):
-		out.winner = "reader"
+	case ownerHash:
+		out.shown = "owner"
+	case readerHash:
+		out.shown = "reader"
 	default:
 		t.Fatalf("the path holds %s, which is neither side's change", atPath)
 	}
 	out.keptCopies = len(keptCopies(b, rel))
 
-	t.Logf("heads: owner=%s reader=%s → first-ordered = %s; path = %s's bytes; kept copies = %d",
+	// §2.2's display rule, which is the thing this fixture exists to pin:
+	// *"otherwise the smallest content hash, in the floor format, compared
+	// as unsigned bytes. It reads entities, never a version hash, so every
+	// peer shows one entity."*
+	//
+	// ⛔ **"Content hash" here is the ENTITY's, not the `content` field's.**
+	// A file record's `content` names its blob; the display compares the
+	// records themselves. Reading it the other way makes a test that
+	// disagrees with the kernel on 6 of 8 fixtures and blames the kernel —
+	// which is what the first draft of this assertion did. Both are hashes
+	// of a thing called content and only one of them is §2.2's.
+	//
+	// So the comparison is made over the record's own frontier, where the
+	// entity hashes are what the members carry, and `shown` is checked
+	// against the smallest of them by raw bytes.
+	fc, found := openConflictAt(t, bob, folder.ID, rel)
+	if found {
+		out.conflictOpen = true
+		seen := map[string]bool{}
+		for _, h := range frontierContentHashes(t, bob, fc) {
+			seen[h] = true
+		}
+		out.frontierNamesBoth = seen[ownerHash] && seen[readerHash]
+
+		var smallest hash.Hash
+		for _, m := range fc.Frontier {
+			if m.Entity.IsZero() {
+				continue
+			}
+			if smallest.IsZero() || bytes.Compare(m.Entity.Bytes(), smallest.Bytes()) < 0 {
+				smallest = m.Entity
+			}
+		}
+		out.smallestEntityIsShown = !smallest.IsZero() && smallest == fc.Shown
+		out.shownMatchesPath = sideOfEntity(t, bob, fc.Shown, ownerHash, readerHash) == out.shown
+		out.smallestContent = sideOfEntity(t, bob, smallest, ownerHash, readerHash)
+	}
+
+	t.Logf("heads: owner=%s reader=%s → first-ordered = %s · shown at the path = %s · "+
+		"smallest content hash = %s · kept copies = %d · record open = %v naming both = %v",
 		shortHash(ownerHead), shortHash(readerHead), ownerOrReader(out.ownerHeadFirst),
-		out.winner, out.keptCopies)
+		out.shown, out.smallestContent, out.keptCopies, out.conflictOpen, out.frontierNamesBoth)
 	return out
 }
 

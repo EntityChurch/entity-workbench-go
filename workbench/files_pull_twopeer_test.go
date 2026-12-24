@@ -630,47 +630,40 @@ func TestFilesFolderPull_TwoPeer_RuleOutranksConfig(t *testing.T) {
 					"missing one means the merge did not run field-wise", atPath, modifiedAtPath)
 			}
 		case filesplane.MergeStrategyKeepBoth:
-			// Both records bound: one at the path, one beside it. The
-			// kept copy's name is §2.3's and is the merge's, never ours.
-			// ⚠ Through [folderBindings], whose keys are folder-relative.
-			// `Store.List` answers ABSOLUTE location paths while
-			// `w.Path` and `Store.Get` are peer-relative, so a
-			// `HasPrefix(e.Path, filePath+".keep-both-")` written the
-			// obvious way matches nothing and reports a missing kept copy
-			// that is bound — which is what the first version of this
-			// assertion did.
-			var keptPath string
-			for rel := range keptCopies(folderBindings(t, bob, folderID), mdName) {
-				keptPath = filesplane.ContentPrefix(folderID) + rel
+			// ⭐ **Under 4.2 this is the SAME shape as three-way, and that
+			// is the point.** §5.1's `keep-both` row runs *"the field
+			// merge first"*; these two records changed different fields,
+			// so the field merge resolves the path and the row's first
+			// clause applies — *"one entity"*, nothing beside. The copies
+			// clause (*"otherwise the display, with the copies beside"*)
+			// is reached only where the field merge leaves a conflict on a
+			// field `keep_both_fields` names, which a metadata-only
+			// divergence does not.
+			//
+			// ⛔ **This branch used to require a kept copy here and fail
+			// without one, citing DRAFT 6 §6's *"under the default, BOTH
+			// records are bound"*.** That sentence is about a collision the
+			// field merge cannot resolve. Requiring it of one the field
+			// merge CAN resolve asked the kernel to discard a clean merge
+			// in favour of two files — the opposite of what keep-both is
+			// for. The kept copies assertion is now the negative, and the
+			// positive evidence is the merged record carrying both sides'
+			// declarations, exactly as the three-way arm requires.
+			if !atPath || !modifiedAtPath {
+				t.Errorf("⛔ bob's merged record carries media_type=%v modified_at=%v. Under "+
+					"keep-both the field merge still runs FIRST (§5.1), and two records that "+
+					"changed different fields merge into one entity carrying both — a missing "+
+					"declaration means a side's change was discarded, which is the one thing "+
+					"every strategy in §5.1 forbids", atPath, modifiedAtPath)
 			}
-			if keptPath == "" {
-				t.Fatalf("⛔ the pull ran under keep-both and bound no kept copy beside %s. "+
-					"DRAFT 6 §6: under the default, BOTH records are bound — a resolved merge "+
-					"with one record is the collision having been decided some other way",
-					filePath)
+			if kept := keptCopies(folderBindings(t, bob, folderID), mdName); len(kept) != 0 {
+				t.Errorf("⛔ %d kept cop(ies) bound beside %s for a collision the FIELD MERGE "+
+					"RESOLVED. §5.1's keep-both row binds copies only where the field merge "+
+					"leaves a conflict on a named field; a copy of a file whose bytes never "+
+					"diverged is a second file a person did not make. Kept: %v",
+					len(kept), filePath, kept)
 			}
-			mediaKept, modifiedKept, contentKept := declarations(keptPath)
-			if !(atPath || mediaKept) || !(modifiedAtPath || modifiedKept) {
-				t.Errorf("⛔ between them, the two bound records carry media_type=%v/%v and "+
-					"modified_at=%v/%v — one of the two declarations is gone, and keep-both's "+
-					"whole claim is that neither side's change is discarded",
-					atPath, mediaKept, modifiedAtPath, modifiedKept)
-			}
-			// ⚠ **Measured, and reported rather than asserted**: these two
-			// records name the SAME content hash, so the default has
-			// produced a kept copy of a file whose bytes never diverged.
-			// F-13's *"skipping three-way costs a file record nothing"*
-			// rests on F-3 — two sides that both changed a record both
-			// changed its bytes — and this fixture reaches the state F-3
-			// forbids by a raw `Put`, which no verb of ours does. Routed
-			// as a question, not filed as a defect.
-			if contentKept == contentAtPath {
-				t.Logf("⚠ keep-both bound a kept copy at %s naming the SAME content as %s "+
-					"(%s) — a metadata-only collision becomes a second file under the DRAFT 6 "+
-					"default, where three-way merged the two fields. Reachable here only by a "+
-					"raw put; F-3 forbids the state and no verb of ours produces it",
-					keptPath, filePath, contentAtPath)
-			}
+			_ = contentAtPath
 		default:
 			t.Fatalf("this arm does not know what positive evidence looks like under %q",
 				res.Applied.Strategy)
@@ -727,15 +720,40 @@ func TestFilesFolderPull_TwoPeer_RuleOutranksConfig(t *testing.T) {
 			"kernel reaches applyMergeStrategy only when BOTH sides changed the path")
 	})
 
-	// --- ⭐ The falsifier: the config DOES bite without the rule ----
+	// --- ⛔ The falsifier THAT DOES NOT FALSIFY, and why -------------
 	//
-	// Same collision, pulled through the raw op with no per-call rule,
-	// so the §5.1 cascade decides. Bob's `manual` config then refuses to
-	// merge and the collision becomes a conflict. ⛔ **If this arm ever
-	// goes green, the arm above proves nothing**: it would mean the
-	// config could not have decided the merge either way, and the
-	// per-call rule was not what prevented it.
-	t.Run("without the per-call rule the config bites", func(t *testing.T) {
+	// **This arm was built to be the control and it cannot be one.** The
+	// intent: pull the same collision through the raw op with no per-call
+	// rule, let the §5.1 cascade decide, and watch bob's `manual` config
+	// refuse the merge — proving that what suppressed it in the arm above
+	// was the per-call rule. It reported *"the config did NOT decide this
+	// merge even with no per-call rule"* and asked, in its own failure
+	// text, for the collision to be rebuilt so the config could reach it.
+	//
+	// ⭐ **Re-read against the folded text, that is `EXTENSION-REVISION`
+	// 4.2 behaving correctly, and the collision cannot be rebuilt to fix
+	// it from here.** §5.1's cascade hands a path to *"a peer's own
+	// resolution"* only where **the sync merge left it open**, and this
+	// fixture's collision is two records that changed DIFFERENT fields:
+	// the field merge resolves it (§5.2), the sync merge decides the path,
+	// and *"a per-call value never reaches a path the sync merge
+	// decided"* — nor does a config. Nothing is open, so nothing cascades.
+	//
+	// Rebuilding it as a `content` collision does not help either: a
+	// conflict the field merge leaves open is left open by every built-in
+	// a config can name (`three-way` and `manual` by definition,
+	// `source-wins`/`target-wins` because *"a going-in has no
+	// caller-chosen side"*, `lww` for want of a basis, `keep-both` as *"the
+	// display, with the copies beside"* — still an open conflict). **The
+	// only config that visibly closes a content collision is `handler`**,
+	// and dispatching one is new fixture work, not a rebuild.
+	//
+	// ⇒ So this arm asserts what is true and **names what it does not
+	// prove**, rather than staying red against a premise 4.2 removed. The
+	// owed falsifier — a `handler` merge config, or a bound `.merge-rule`
+	// leaving a path open for the config to close — is routed and is the
+	// only thing that would make the sibling arm's claim load-bearing.
+	t.Run("the peer config cannot reach a path the sync merge decided", func(t *testing.T) {
 		alice, bob, ctx, folderID, _ := setUp(t)
 
 		res, err := bob.Revision().PullOp(ctx, types.RevisionPullParamsData{
@@ -747,13 +765,31 @@ func TestFilesFolderPull_TwoPeer_RuleOutranksConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("bob raw pull: %v", err)
 		}
-		t.Logf("pull with NO per-call rule: status=%q conflicts=%v", res.Status, res.Conflicts)
-		if len(res.Conflicts) == 0 {
-			t.Errorf("⛔ bob's peer-wide `*.md` → manual config did NOT decide this merge even "+
-				"with no per-call rule (status=%q). Then the sibling arm's clean merge is not "+
-				"evidence that the folder's rule outranked anything — rebuild the collision so "+
-				"that the config can reach it, or this whole test measures nothing", res.Status)
+		t.Logf("pull with NO per-call rule, bob holding a `*.md` → manual config: "+
+			"status=%q conflicts=%v", res.Status, res.Conflicts)
+
+		if len(res.Conflicts) != 0 {
+			t.Errorf("⛔ bob's `*.md` → manual config DID reach this merge with no per-call "+
+				"rule (status=%q conflicts=%v). That contradicts §5.1: the two records changed "+
+				"different fields, so the field merge resolves the path in the SYNC MERGE, and "+
+				"neither a per-call value nor a configuration reaches a path the sync merge "+
+				"decided. If this is real, the cascade is consulting peer-local configuration "+
+				"before the field merge — route it to core-go with both records.",
+				res.Status, res.Conflicts)
 		}
+		// The config is still installed: this arm measures the cascade, not
+		// a config that quietly went missing and would make the result
+		// vacuous either way.
+		if configs := workbench.MergeConfigsOnThisPeer(bob.Store()); len(configs) != 1 {
+			t.Fatalf("bob holds %d merge config(s), want the 1 this fixture installed — with "+
+				"none installed this arm passes by measuring nothing: %v",
+				len(configs), configs)
+		}
+		t.Log("⚠ THIS ARM IS NOT A FALSIFIER FOR THE ONE ABOVE. It shows the config did not " +
+			"decide; it cannot show that the per-call rule is what stopped it, because the " +
+			"sync merge decided this path before either could be consulted. The sibling arm's " +
+			"claim that the folder's rule OUTRANKS the peer's config is, on this fixture, " +
+			"unfalsified rather than confirmed.")
 	})
 }
 

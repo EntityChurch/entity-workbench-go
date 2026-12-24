@@ -8,14 +8,15 @@ import (
 	"testing"
 
 	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/revision"
 
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
 	"entity-workbench-go/workbench/filesplane"
 )
 
-// `FILES-KEEP-BOTH` — `PROPOSAL-APP-CONVENTION-FILES` DRAFT 6 §6, and the
-// falsifier for F-13's new default.
+// `FILES-KEEP-BOTH` — `PROPOSAL-APP-CONVENTION-FILES` DRAFT 6 §6, **measured,
+// and §6's sentence does not hold on the road this product takes.**
 //
 // §6 states the check in one sentence: *"on the default rule, two devices
 // each change one file while out of touch; after both pull, each has the
@@ -24,6 +25,40 @@ import (
 // the ruling it falsifies — absent `merge` now means `keep-both` with
 // `preserve-on-conflict`, closing Q6 — and arch asked this seat for the
 // run (*"workbench-go, if you run it too, we have it from two hosts"*).
+//
+// ⛔ **THE RUN SAYS NO, AND THE KERNEL IS RIGHT.** Measured here: the path is
+// bound to one side, there is **no kept copy**, and each device holds **one
+// open conflict**. Three of §6's four claims fail. `EXTENSION-REVISION` 4.2
+// §5.1 requires exactly that, and both the kernel seat and arch read it the
+// same way independently — core-go `ROUTING-2026-12-21-e` §3.2 (measured) and
+// arch `ROUTING-2026-12-21-g` §1 (traced), answering our `W-21c-2`:
+//
+//   - A sync merge reads **the rule record in the state (§2.3a), else the
+//     default** — never the call. The default is `three-way`, whose row leaves
+//     a `content` collision as *"an open conflict"*, with no copies.
+//   - A per-call value then *"decides only where the rule with that value in
+//     it decides **without a record**. Elsewhere the conflict stays open."*
+//     `keep-both` at a collision on a field `keep_both_fields` names is *"the
+//     display, with the copies beside"* — an open conflict **with** a record.
+//     So a per-call `keep-both` decides nothing here.
+//
+// ⭐ **The daylight is the ROAD, not the rule, and it is this repo's to own.**
+// §2.2's copies are bound by a sync merge reading a `keep-both` **`.merge-rule`
+// record in the versioned tree**. We bind none: a folder's rule is a field of
+// our own folder record (F-13) that `PullFilesFolder` carries as per-call
+// `strategy`/`deletion_resolution` on every call, which 4.2 §5 permits and
+// `TestNothingHereWritesAMergeRule` deliberately guards. **So no folder in this
+// product can ever receive a kept copy**, whatever rule a person sets on it.
+// Whether FILES means a host honouring `merge` to materialize a `.merge-rule`
+// is arch's to answer and is routed; until it is, the row a person feels is
+// that the folder view meets `.conflicts/{p}` and shows one side with no road
+// to the other.
+//
+// ⚠ **What §6 was really claiming still holds, and claim 2 is where it moved
+// to.** Neither side's change is discarded — the record's `frontier` names
+// every write by hash (§2.2), on both devices. "Kept" became *reachable*
+// rather than *bound*, and conflating the two is what made the first reading
+// of this fixture report data loss that had not happened.
 //
 // ⭐ **It is also the measurement `A-D6-2` asks for, and that is why it
 // was written before the default moved.** Arch's §2 answered our §5
@@ -152,6 +187,101 @@ func renderBindings(b map[string]string, names map[string]string) string {
 		parts = append(parts, fmt.Sprintf("%s → %s", k, h))
 	}
 	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+// openConflictAt reads the per-file conflict record the kernel binds at
+// `.conflicts/{p}` inside the prefix (EXTENSION-REVISION 4.2 §2.2), and
+// reports whether one is there.
+//
+// ⭐ **This is the only road to the side the path does not show.** Under 4.2
+// the record carries every write in the frontier by hash, so an edit that is
+// not bound at `p` is not lost — it is named here. Nothing in this repo's
+// production code reads it, which is `docs/STATUS.md`'s open row on the folder
+// view, and the reason this helper lives in a test and not in `workbench/`.
+func openConflictAt(t *testing.T, ap *entitysdk.AppPeer, folderID, rel string) (revision.FrontierConflict, bool) {
+	t.Helper()
+	path := filesplane.ContentPrefix(folderID) + ".conflicts/" + rel
+	for _, e := range ap.Store().List(filesplane.ContentPrefix(folderID)) {
+		if !strings.HasSuffix(e.Path, ".conflicts/"+rel) {
+			continue
+		}
+		ent, ok := ap.Store().Get(e.Path)
+		if !ok {
+			t.Fatalf("the index lists %s and the store does not hold it", e.Path)
+		}
+		fc, ok := revision.FrontierConflictFromEntity(ent)
+		if !ok {
+			t.Fatalf("the record at %s is not a per-file conflict record (type %q) — 4.2 §2.2 "+
+				"binds a system/revision/conflict with a frontier there, and a different shape "+
+				"means the kernel's conflict road has moved under this test", e.Path, ent.Type)
+		}
+		return fc, true
+	}
+	_ = path
+	return revision.FrontierConflict{}, false
+}
+
+// frontierContentHashes resolves a conflict record's frontier to the CONTENT
+// hashes its writes name, so it can be compared against what a person typed.
+//
+// ⚠ **A frontier member names an ENTITY hash and `folderBindings` reports a
+// CONTENT hash, and comparing the two directly matches nothing while looking
+// exactly like a measurement.** Each member is resolved through its file
+// record here, which is the step that makes the comparison mean what it says.
+// A member whose entity the peer does not hold is reported as such rather than
+// skipped: silently dropping it would turn "the other side is reachable" into
+// a claim about the members we could read.
+func frontierContentHashes(t *testing.T, ap *entitysdk.AppPeer, fc revision.FrontierConflict) []string {
+	t.Helper()
+	out := make([]string, 0, len(fc.Frontier))
+	for _, m := range fc.Frontier {
+		if m.Entity.IsZero() {
+			out = append(out, "<delete>")
+			continue
+		}
+		ent, ok := ap.Store().GetByHash(m.Entity)
+		if !ok {
+			out = append(out, "<entity not held: "+m.Entity.String()[:18]+"…>")
+			continue
+		}
+		fd, err := filesplane.FileDataFromEntity(ent)
+		if err != nil {
+			out = append(out, "<not a file record: "+err.Error()+">")
+			continue
+		}
+		out = append(out, fd.Content.String())
+	}
+	sort.Strings(out)
+	return out
+}
+
+// renderFrontier names each frontier write by the write that produced it.
+func renderFrontier(t *testing.T, ap *entitysdk.AppPeer, fc revision.FrontierConflict, names map[string]string) string {
+	t.Helper()
+	parts := make([]string, 0, len(fc.Frontier))
+	for _, h := range frontierContentHashes(t, ap, fc) {
+		if n, ok := names[h]; ok {
+			h = n
+		} else if len(h) > 18 {
+			h = h[:18] + "…"
+		}
+		parts = append(parts, h)
+	}
+	shown := "<none>"
+	if !fc.Shown.IsZero() {
+		shown = fc.Shown.String()
+		if ent, ok := ap.Store().GetByHash(fc.Shown); ok {
+			if fd, err := filesplane.FileDataFromEntity(ent); err == nil {
+				shown = fd.Content.String()
+			}
+		}
+		if n, ok := names[shown]; ok {
+			shown = n
+		} else if len(shown) > 18 {
+			shown = shown[:18] + "…"
+		}
+	}
+	return "frontier{" + strings.Join(parts, ", ") + "} shown=" + shown
 }
 
 // keptCopies are the bindings whose path carries §2.3's kept-copy marker.
@@ -298,76 +428,121 @@ func testKeepBothMutual(t *testing.T) {
 		aliceSt.Head, aliceSt.Conflicts, aliceSt.KeepBothPaths,
 		bobSt.Head, bobSt.Conflicts, bobSt.KeepBothPaths)
 
-	// --- §6 claim 1: each has the file and its kept copy ------------
+	// --- claim 1: the path is bound, and NOTHING is beside it -------
+	//
+	// 4.2 §5.1 decides this, and it is the opposite of what DRAFT 6 §6
+	// predicted. See the arm's header: on the per-call road a `keep-both`
+	// decides nothing at a full-field collision, so the state is the sync
+	// merge's — the default `three-way`, which leaves an open conflict and
+	// binds no copies.
 	for _, side := range []struct {
 		who string
 		b   map[string]string
 	}{{"alice", aliceB}, {"bob", bobB}} {
 		if _, ok := side.b[rel]; !ok {
-			t.Errorf("⛔ %s no longer holds %s at all. §6: each device has the file and its "+
-				"kept copy. Bindings: %s", side.who, rel, renderBindings(side.b, names))
-		}
-		kept := keptCopies(side.b, rel)
-		switch len(kept) {
-		case 1:
-		case 0:
-			t.Errorf("⛔ %s has no kept copy of %s. §2.3's `keep-both` binds the other side "+
-				"beside the first, and F-13 makes that the default's whole point. Bindings: %s",
+			t.Errorf("⛔ %s no longer holds %s at all. The sync merge shows one side at the "+
+				"path (§2.2's `shown`) whatever it leaves open, so an unbound path is a "+
+				"defect under every reading of §5.1. Bindings: %s",
 				side.who, rel, renderBindings(side.b, names))
-		default:
-			t.Errorf("⛔ %s holds %d kept copies of %s after ONE round, not one: %s. A device "+
-				"accumulating kept copies per round is the shape that never settles",
+		}
+		if kept := keptCopies(side.b, rel); len(kept) != 0 {
+			t.Errorf("⛔ %s holds %d kept cop(ies) of %s, and on this road 4.2 §5.1 binds "+
+				"NONE: *\"a per-call value … decides only where the rule with that value in "+
+				"it decides without a record\"*, and `keep-both` at a collision on a field "+
+				"`keep_both_fields` names is *\"the display, with the copies beside\"* — an "+
+				"open conflict WITH a record, so the call decides nothing and the sync "+
+				"merge's `three-way` stands. Copies here would mean the kernel binds them "+
+				"from a per-call value after all, which is arch's W-21c-2 reopened and is "+
+				"routed before this test is changed. Kept: %s",
 				side.who, len(kept), rel, renderBindings(kept, names))
 		}
 	}
 
-	// --- §6 claim 2: the same two content hashes on both ------------
-	hashSet := func(b map[string]string) []string {
-		seen := map[string]bool{}
-		for _, h := range b {
-			seen[h] = true
+	// --- claim 2: NO side's change is lost, via the record ----------
+	//
+	// ⭐ This is the claim DRAFT 6 §6 was really making, and it still
+	// holds — through the conflict record rather than through a second
+	// binding. §2.2's record names every write in the frontier by hash, so
+	// both edits are reachable on both devices even though one is shown.
+	// **Asserting it here is what distinguishes "the kernel kept both" from
+	// "the kernel discarded one", and nothing in the bindings can tell
+	// those apart.**
+	for _, side := range []struct {
+		who string
+		ap  *entitysdk.AppPeer
+		b   map[string]string
+	}{{"alice", alice, aliceB}, {"bob", bob, bobB}} {
+		fc, ok := openConflictAt(t, side.ap, folder.ID, rel)
+		if !ok {
+			t.Errorf("⛔ %s holds no conflict record at .conflicts/%s. The two edits collide "+
+				"on `content`, the field merge cannot resolve that, and §5.1's `three-way` "+
+				"row says the state is *\"an open conflict\"* — with no record, the side the "+
+				"path does not show is reachable from nothing and IS lost. Bindings: %s",
+				side.who, rel, renderBindings(side.b, names))
+			continue
 		}
-		out := make([]string, 0, len(seen))
-		for h := range seen {
-			out = append(out, h)
+		got := frontierContentHashes(t, side.ap, fc)
+		want := []string{contentHashOf(t, alice, aliceBody), contentHashOf(t, alice, bobBody)}
+		sort.Strings(want)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("⛔ %s's conflict record does not name both edits.\n  record: %s\n"+
+				"  want the frontier to name: alice's-edit and bob's-edit\n"+
+				"§2.2's frontier is the ONLY road to the side the path does not show, so a "+
+				"frontier missing one is that person's change lost.",
+				side.who, renderFrontier(t, side.ap, fc, names))
 		}
-		sort.Strings(out)
-		return out
-	}
-	aliceHashes, bobHashes := hashSet(aliceB), hashSet(bobB)
-	if strings.Join(aliceHashes, ",") != strings.Join(bobHashes, ",") {
-		t.Errorf("⛔ the two devices do not hold the same content hashes after one round.\n"+
-			"  alice: %v\n  bob:   %v\n§6: each has the file and its kept copy, with the same "+
-			"two content hashes", aliceHashes, bobHashes)
-	} else if len(aliceHashes) != 2 {
-		t.Errorf("⛔ both devices hold the same %d content hashes, and §6 says two — one per "+
-			"change the person made. Got %v", len(aliceHashes), aliceHashes)
+		t.Logf("⭐ %s — %s · bindings %s", side.who,
+			renderFrontier(t, side.ap, fc, names), renderBindings(side.b, names))
 	}
 
-	// --- §6 claim 3: no conflict entity on either -------------------
+	// --- claim 3: there IS an open conflict, one per device ---------
 	//
-	// DRAFT 6 §1's consequence, and the reason `keep-both` was chosen:
-	// *"a folder on the default rule never holds an open conflict."*
+	// ⛔ **DRAFT 6 §1's consequence is FALSE on this road** — *"a folder on
+	// the default rule never holds an open conflict"* was the reason
+	// `keep-both` was chosen as the default, and a folder whose rule rides
+	// the call rather than a `.merge-rule` record gets the conflict
+	// anyway. That is the product row, not a kernel defect: see the header.
 	for _, side := range []struct {
 		who string
 		st  types.RevisionStatusData
 	}{{"alice", aliceSt}, {"bob", bobSt}} {
-		if side.st.Conflicts != 0 {
-			t.Errorf("⛔ %s holds %d conflict entit(ies) at %s. DRAFT 6 §1: a folder on the "+
-				"default rule never holds an open conflict — that is the property that makes "+
-				"a settled version travel as what it is", side.who, side.st.Conflicts, prefix)
+		if side.st.Conflicts != 1 {
+			t.Errorf("⛔ %s holds %d conflict entit(ies) at %s, want exactly 1. One collision "+
+				"on one path leaves one open conflict under §5.1's `three-way` row; a "+
+				"different count means either the collision did not happen (the fixture "+
+				"measures nothing) or the merge opened conflicts the frontier does not "+
+				"justify", side.who, side.st.Conflicts, prefix)
+		}
+		if len(side.st.KeepBothPaths) != 0 {
+			t.Errorf("⛔ %s's kernel status reports keep_both_paths=%v, and on the per-call "+
+				"road it must be empty — the kernel surfacing kept-copy paths here would "+
+				"contradict the bindings measured in claim 1",
+				side.who, side.st.KeepBothPaths)
 		}
 	}
 
-	// --- §6 claim 4: one head hash after one round ------------------
+	// --- claim 4: one head hash after one round ---------------------
+	//
+	// ⭐ **The one claim of §6's four that survives the per-file merge, and
+	// it survives for a better reason than §6 gave.** §6's own rationale
+	// was about the kept copy's NAME: §2.3 named it from the remote side's
+	// content hash and bound the local side at the path, so two devices
+	// that each merged the other's change would hold mirror-image bindings
+	// — same bytes, different paths, different trie root — and convergence
+	// depended on that naming. **On this road there are no copies to name.**
+	// The sync merge is a function of the frontier alone (§5.1: *"every
+	// peer holding the same writes, alike. Nothing is a write"*), so two
+	// peers holding the same two writes compute the same state, and one
+	// round is enough. A split here is a divergence in the sync merge
+	// itself, which is a kernel finding and not a naming artifact.
 	if aliceSt.Head != bobSt.Head {
 		t.Errorf("⛔ ONE ROUND AND TWO HEADS. alice %s, bob %s.\n"+
 			"  alice bindings: %s\n  bob bindings:   %s\n"+
-			"§6's `FILES-KEEP-BOTH` requires one head hash after one round, and this is the "+
-			"half of the check that the kept copy's NAME decides: §2.3 names it from the "+
-			"REMOTE side's content hash and binds the LOCAL side at the path, so two devices "+
-			"that each merged the other's change hold mirror-image bindings — same bytes, "+
-			"different paths, different trie root. Measured, not derived",
+			"A sync merge reads only the frontier and the rule record, so two peers holding "+
+			"the same writes MUST compute the same state (§5.1). Two heads means the merge "+
+			"is reading something peer-local — route it to core-go with both frontiers, and "+
+			"do not read it as the kept-copy naming that §6 blamed: there are no copies on "+
+			"this road to name. Measured, not derived",
 			aliceSt.Head, bobSt.Head, renderBindings(aliceB, names), renderBindings(bobB, names))
 
 		// A second round, reported rather than asserted: whether the
@@ -501,10 +676,21 @@ func testKeepBothOneWay(t *testing.T) {
 			bobSt.Conflicts, bobSt.KeepBothPaths)
 
 		// The one thing this arm asserts, and it is §5's actual worry
-		// rather than arch's sentence: no change a person made is gone
-		// from the reader. The reader's own edit and the owner's current
-		// version must both be SOMEWHERE in the reader's bindings.
-		holds := func(want []byte) bool {
+		// rather than arch's sentence: no change a person made is GONE
+		// from the reader.
+		//
+		// ⚠ **"Gone" means unreachable, not unbound, and the two were
+		// conflated here until 2026-12-22.** On the per-call road the
+		// reader's edit is not bound at any path — 4.2 §5.1 leaves the
+		// conflict open and the sync merge shows one side — so a bindings-
+		// only search reports it lost on every round. It is not lost: it
+		// is named in the frontier of the record at `.conflicts/{p}`
+		// (§2.2), which is the only road to it. **Both places are checked,
+		// and which one holds it is reported**, because a reader who has
+		// to open a conflict record to find their own paragraph is a
+		// product row (`docs/STATUS.md`) and a reader whose paragraph is
+		// in neither place is data loss.
+		holdsInBindings := func(want []byte) bool {
 			for _, h := range bobB {
 				if h == contentHashOf(t, bob, want) {
 					return true
@@ -512,10 +698,29 @@ func testKeepBothOneWay(t *testing.T) {
 			}
 			return false
 		}
-		if !holds(readerEdit) {
-			t.Errorf("⛔ round %d: the reader's OWN edit is no longer bound anywhere under %s. "+
-				"Under `keep-both` neither side's change is discarded — that is the property "+
-				"the default is chosen for. Bindings: %s", round, prefix, renderBindings(bobB, names))
+		readerEditHash := contentHashOf(t, bob, readerEdit)
+		bound := holdsInBindings(readerEdit)
+		inRecord := false
+		if fc, ok := openConflictAt(t, bob, folder.ID, rel); ok {
+			for _, h := range frontierContentHashes(t, bob, fc) {
+				if h == readerEditHash {
+					inRecord = true
+				}
+			}
+		}
+		switch {
+		case bound:
+			t.Logf("round %d: the reader's own edit is BOUND at a path (in-record=%v)",
+				round, inRecord)
+		case inRecord:
+			t.Logf("round %d: the reader's own edit is not bound at any path and IS named in "+
+				"the conflict record's frontier — reachable, not lost, and reachable only by "+
+				"a reader that opens the record", round)
+		default:
+			t.Errorf("⛔ round %d: the reader's OWN edit is in NEITHER the bindings under %s "+
+				"NOR the frontier of the record at .conflicts/%s. Those are the only two "+
+				"places 4.2 puts it, so this is the reader's change actually lost. "+
+				"Bindings: %s", round, prefix, rel, renderBindings(bobB, names))
 		}
 	}
 

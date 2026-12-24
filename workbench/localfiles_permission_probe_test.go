@@ -35,8 +35,18 @@ package workbench
 //	write into an unwritable DIR       403 filesystem_refused   500 io_error
 //	reverse write into unwritable DIR  never silent             SILENT ⛔
 //	  "                                never retried in a loop  not retried ✅
-//	watch an unreadable root           (unspecified)            200, record says
-//	                                                            "active" ⛔
+//	watch an unreadable root           (unspecified, then       500 watcher_error,
+//	                                   WGO-2 §9 adopted)        record says
+//	                                                            "error" ✅ FIXED
+//
+// ⭐ **The watcher row FLIPPED, and it is the one row that has.** Re-measured
+// 2026-12-22: `watch` on an unreadable root is now REFUSED (`500
+// watcher_error`, *"start watcher: permission denied"*) and the record persists
+// `status: "error"` with the reason in `error_message`. That is arch's rule
+// reaching the watcher, and it is the behaviour the first draft of this probe
+// predicted and the second measured the opposite of. **The test that reported
+// the defect now asserts the fix and keeps the old finding as its falsifier**,
+// so a regression to `200`/`active` fails with the original text.
 //
 // So the refusal-code half is **uniformly `500 io_error`**: we satisfy *never
 // `404`* and we do not produce `403 filesystem_refused` anywhere — the string
@@ -44,14 +54,17 @@ package workbench
 // fault at any callsite.** Three of the four codes above come from one
 // `if err != nil` arm that is reached by every OS error alike.
 //
-// ⚠ **TWO ROWS OF THAT TABLE CONTRADICT WHAT READING THE SOURCE PREDICTED, and
-// that is the argument for the file existing.** The first draft of this probe
-// predicted `watch` would REFUSE an unreadable root (because
+// ⚠ **TWO ROWS OF THAT TABLE CONTRADICTED WHAT READING THE SOURCE PREDICTED,
+// and that is the argument for the file existing.** The first draft of this
+// probe predicted `watch` would REFUSE an unreadable root (because
 // `inotify_add_watch` wants read permission) and persist `status: "error"` —
 // which would have made the watcher record the one place the cohort already
-// had the disk-state record arch is asking for. It does the opposite: 200, and
-// `active`. Had this been written as a paragraph instead of a test, we would
-// have routed that prediction to arch as a measurement.
+// had the disk-state record arch is asking for. At the time it did the
+// opposite: 200, and `active`. Had this been written as a paragraph instead of
+// a test, we would have routed that prediction to arch as a measurement.
+// ⭐ **The prediction is now the behaviour** (see the flipped row above) — but
+// it became true by core-go adopting arch's rule, not by the first reading
+// having been right, and the test is what told us which.
 //
 // ⛔ And the sharpest finding, which is the one that is OURS rather than
 // core-go's: **the reverse-write refusal is silent in every shipped binary.**
@@ -74,15 +87,17 @@ package workbench
 // says nothing about a write. That is the honest answer to "say what it holds":
 // it holds one of three watcher states and nothing else.
 //
-// ⛔ **And the `error` state is weaker than it looks, which is the part arch
-// needs before the spec shape follows ours.** `error` is reachable only when
-// `fsnotify.NewWatcher()` itself fails (inotify-instance or fd exhaustion). A
-// watched directory the daemon cannot READ does not produce it — the walk in
-// `newWatcher` and the one in `initialScan` both open
-// `if err != nil { return nil }` and discard the refusal. So the one state
-// that would carry a filesystem refusal is the one state a filesystem refusal
-// does not produce, and a three-state readout whose red is unreachable from
-// the commonest cause is effectively two states.
+// ✅ **The `error` state used to be weaker than it looks, and that is the part
+// arch has now had answered.** `error` was reachable only when
+// `fsnotify.NewWatcher()` itself failed (inotify-instance or fd exhaustion); a
+// watched directory the daemon could not READ did not produce it, because the
+// walk in `newWatcher` and the one in `initialScan` both opened
+// `if err != nil { return nil }` and discarded the refusal. So the one state
+// that would carry a filesystem refusal was the one state a filesystem refusal
+// did not produce, and a three-state readout whose red is unreachable from the
+// commonest cause is effectively two states. **As of the 2026-12-22
+// re-measurement the red is reachable from that cause**, which is what makes
+// the three-state readout worth the spec shape following it.
 //
 // ⚠ **THE ANTI-VACUITY ARM IS `requireRealRefusal` AND IT IS NOT OPTIONAL.**
 // Every test here depends on the OS actually refusing. Under `root`, inside a
@@ -121,6 +136,57 @@ import (
 )
 
 const permProbePrefix = "local/files/perm/"
+
+// bindOwnCodeGrant binds LOCAL-FILES' own-code grant where the handler reads
+// it, so a rig driving the bare handler can write what a rig driving a real
+// peer can.
+//
+// ⛔ **Why a rig needs this at all, and why it is not a widening.** Since core
+// -C Am. 8 §14 the watcher's ingest and the reverse writer's disk-to-tree
+// writes run as the handler's OWN CODE, judged against the grant at
+// `handler.GrantPath("local/files")` before anything binds
+// (`core/handler/own_code.go` `ownCodeJudge`). A real peer installs that grant
+// at boot from the handler's manifest (`core/peer` `createHandlerGrants`); a
+// rig that constructs `localfiles.NewHandler` directly installs nothing, so
+// **every watcher bind is `own_code_write_denied` and the watcher looks dead
+// while being perfectly alive.**
+//
+// ⚠ **The scope comes from the handler's OWN manifest and is never written
+// here.** A hand-copied scope in a test is a second copy of a security
+// decision that drifts from the first silently — and a rig that grants more
+// than the manifest declares would make every test above pass against a peer
+// that refuses the same write in production. `InternalScope` is read back from
+// the handler, so this grants exactly what a real boot grants and nothing
+// more.
+//
+// The token is unsigned on purpose: `loadOwnGrant` verifies the signature only
+// when the context carries a local identity (`!localIdentity.IsZero()`), and
+// these rigs wire none — the same skip dispatch takes in a test context. A rig
+// that later wires a real identity must mint this properly instead.
+func bindOwnCodeGrant(t *testing.T, h any, pattern string, cs store.ContentStore, li store.LocationIndex) {
+	t.Helper()
+	mp, ok := h.(handler.ManifestProvider)
+	if !ok {
+		t.Fatalf("handler for %q declares no manifest, so there is no scope to grant it from — "+
+			"a hand-written scope here would be a second copy of the decision", pattern)
+	}
+	scope := mp.Manifest().InternalScope
+	if len(scope) == 0 {
+		t.Fatalf("handler %q declares an EMPTY internal_scope. Per core B-2 a handler that "+
+			"declares no scope gets no grant at all, so binding one here would grant it "+
+			"authority a real peer withholds", pattern)
+	}
+	ent, err := types.CapabilityTokenData{Grants: scope}.ToEntity()
+	if err != nil {
+		t.Fatalf("build own-code grant for %q: %v", pattern, err)
+	}
+	if _, err := cs.Put(ent); err != nil {
+		t.Fatalf("store own-code grant for %q: %v", pattern, err)
+	}
+	if err := li.Set(handler.GrantPath(pattern), ent.ContentHash); err != nil {
+		t.Fatalf("bind own-code grant for %q at %s: %v", pattern, handler.GrantPath(pattern), err)
+	}
+}
 
 // permRig is a live `local/files` root driven through the real handler, with
 // the handler's logger captured so "silent" is a measurement rather than a
@@ -189,6 +255,7 @@ func newPermRig(t *testing.T) *permRig {
 	}, cs, li); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}
+	bindOwnCodeGrant(t, h, "local/files", cs, li)
 	t.Cleanup(func() { _ = h.Close() })
 
 	return &permRig{
@@ -488,40 +555,50 @@ func writeParams(t *testing.T, body []byte, createDirs bool) entity.Entity {
 // Half 1b — the watcher, which arch asked about in the same sentence.
 // -----------------------------------------------------------------------
 
-// TestLocalFilesPermissions_WatchAnUnreadableRootReportsActiveAndIngestsNothing
-// — ⛔ THE SHARPEST FINDING IN THIS FILE, and it is the opposite of what
-// reading the source predicted.
+// TestLocalFilesPermissions_WatchAnUnreadableRootIsRefusedDurably
+// — ⭐ **THE FINDING THIS FILE REPORTED IS FIXED, and this case now asserts the
+// fix rather than the defect.** Retired 2026-12-22, deliberately, on the
+// measurement below and not because it "went stale".
 //
-// The prediction was that `inotify_add_watch` needs read permission, so
-// `newWatcher` would fail and `handleWatch`'s error arm would persist
-// `WatcherConfigData{status: "error", …}` — a durable, addressable refusal,
-// which would have been the one place the cohort already had the disk-state
-// record arch is asking for.
+// ⚠ **Renamed.** It was
+// `…_WatchAnUnreadableRootReportsActiveAndIngestsNothing`, which is the name
+// handoffs and `docs/status/` cite; that name now states the opposite of what
+// the case measures, so it went with the behaviour.
 //
-// ⭐ **What actually happens: `watch` returns 200 and the record says
-// `active`.** The watcher is then completely blind. Two independent error
-// swallows put it there, and neither is reachable by reading one function:
+// **What it measures today:** `watch` on a root the daemon cannot read is
+// REFUSED — `500 watcher_error`, *"start watcher: permission denied"* — and the
+// persisted record says `status: "error"` with the refusal in
+// `error_message`. That is exactly the behaviour this seat told arch was
+// missing (WGO-2 §9): **the three-state readout now distinguishes a filesystem
+// refusal**, so a refusal has a durable, addressable row.
 //
-//   - `newWatcher`'s `filepath.Walk` callback opens with `if err != nil {
-//     return nil }`, so the `readdir` refusal on the root is discarded and the
-//     walk "succeeds" having added one watch descriptor and found no
+// **What it used to measure, kept because the shape is the lesson.** `watch`
+// returned `200` and the record said `active`, leaving the watcher completely
+// blind. Two independent error swallows put it there, and neither was reachable
+// by reading one function:
+//
+//   - `newWatcher`'s `filepath.Walk` callback opened with `if err != nil {
+//     return nil }`, so the `readdir` refusal on the root was discarded and the
+//     walk "succeeded" having added one watch descriptor and found no
 //     subdirectories.
-//   - `initialScan`'s walk has the identical swallow, so the pre-existing
-//     files in the root are never queued and never ingested.
+//   - `initialScan`'s walk had the identical swallow, so the pre-existing files
+//     in the root were never queued and never ingested.
 //
-// The consequence is the one AP45 exists to name, landing on the single record
-// that is supposed to carry watcher truth: **the Local Files panel renders a
-// green `active` row, with `fileCount` 0, for a folder the daemon cannot read
-// at all.** The operator is told their folder is mounted and empty. It is
+// The consequence was the one AP45 exists to name, landing on the single record
+// that is supposed to carry watcher truth: the Local Files panel rendered a
+// green `active` row, with `fileCount` 0, for a folder the daemon could not
+// read at all. The operator was told their folder was mounted and empty. It was
 // neither.
 //
-// ⚠ This also revises what we can tell arch about the disk-state record. The
-// three-state readout (`active`/`stopped`/`error`) is real and is persisted —
-// but `error` is reachable only when `fsnotify.NewWatcher()` itself fails
-// (an fd/inotify-instance exhaustion), NOT when the watched directory is
-// unreadable. So the state that would carry a filesystem refusal is the one
-// state a filesystem refusal does not produce.
-func TestLocalFilesPermissions_WatchAnUnreadableRootReportsActiveAndIngestsNothing(t *testing.T) {
+// ⚠ **`error` used to be unreachable for this cause** — it was reachable only
+// when `fsnotify.NewWatcher()` itself failed (an fd/inotify-instance
+// exhaustion), NOT when the watched directory was unreadable, so the one state
+// that would carry a filesystem refusal was the one state a filesystem refusal
+// did not produce. That is what changed.
+//
+// ⛔ **The falsifier is kept both ways.** A regression to `200`/`active` fails
+// here with the old finding's text, so the defect cannot come back silently.
+func TestLocalFilesPermissions_WatchAnUnreadableRootIsRefusedDurably(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real inotify plus the watcher's debounce window")
 	}
@@ -561,36 +638,45 @@ func TestLocalFilesPermissions_WatchAnUnreadableRootReportsActiveAndIngestsNothi
 	}
 	t.Logf("MEASURED watcher record: status=%q error_message=%q", wc.Status, wc.ErrorMessage)
 
-	if status == 500 && code == "watcher_error" && wc.Status == "error" {
-		t.Fatalf("✅ RETIRE THIS ASSERTION — `watch` now REFUSES an unreadable root (500 %q) and the "+
-			"record says `error`. That is the behaviour we told arch was missing: the three-state "+
-			"readout now distinguishes a filesystem refusal. Update the package-comment table, "+
-			"flip this case to assert the refusal, and tell arch their rule reached the watcher.", code)
-	}
-
-	// The measured state: success, and `active`.
-	if status != 200 {
-		t.Logf("NOTE: the watch status has moved from 200 to %d/%q — re-measure before citing the "+
-			"WGO-2 answer.", status, code)
-	}
-	if wc.Status != "active" {
-		t.Logf("NOTE: the persisted status has moved from %q to %q — re-measure.", "active", wc.Status)
-	}
-
-	// --- the half that makes `active` a lie -------------------------------
+	// --- what the fix requires, asserted ----------------------------------
 	//
-	// Give `initialScan` and the debounce flush room, then ask the tree.
-	if awaitBinding(rig.li, permProbePrefix+"pre-existing.txt", 6*time.Second) {
-		t.Fatalf("✅ RETIRE THIS ASSERTION — the watcher DID ingest a pre-existing file out of a " +
-			"directory the OS refuses to let it read, so `active` is not a lie after all. That " +
-			"contradicts what we measured for arch; re-measure and correct the WGO-2 answer.")
+	// A root the daemon cannot read is refused, and the refusal is durable.
+	// Both halves matter: a 500 with an `active` record would still render a
+	// healthy row, which was the whole finding.
+	if status == 200 && wc.Status == "active" {
+		t.Fatalf("⛔ REGRESSION to the original finding: `watch` returned 200 and the record says "+
+			"%q for a root the OS refuses to let the daemon read. The watcher is then blind and "+
+			"every surface reads it as healthy — the Local Files panel renders a green `active` "+
+			"row, fileCount 0, for a folder that is neither mounted nor empty (AP45). The two "+
+			"swallows to look at first are ext/localfiles/watcher.go newWatcher's Walk callback "+
+			"and initialScan's, which both open `if err != nil { return nil }` and discard the "+
+			"readdir refusal on the root itself.", wc.Status)
 	}
+	if status != 500 || code != "watcher_error" {
+		t.Errorf("watch on an unreadable root answered status=%d code=%q, want 500 watcher_error — "+
+			"the refusal is WGO-2 §9's rule as it reached the watcher, and a different code is a "+
+			"move we must re-measure before citing it anywhere", status, code)
+	}
+	if wc.Status != "error" {
+		t.Errorf("the persisted watcher record says %q, want \"error\" — a refusal that is not "+
+			"durable leaves the three-state readout with no row to render, which is the half of "+
+			"the finding that made `active` a lie", wc.Status)
+	}
+	if wc.ErrorMessage == "" {
+		t.Errorf("the watcher record carries an empty error_message for a refused start — the " +
+			"state says something is wrong and nothing says what, which is the readout arch " +
+			"asked for minus the only part a person can act on")
+	}
+	t.Logf("⭐ MEASURED: watch is REFUSED (%d %q, %q) and the record is durable (status=%q, "+
+		"error_message=%q). The three-state readout distinguishes a filesystem refusal.",
+		status, code, msg, wc.Status, wc.ErrorMessage)
 
-	t.Logf("⛔ MEASURED: `watch` returned %d, the durable record says %q, and the file sitting in "+
-		"the folder was NOT ingested. The watcher is dead and every surface reads it as healthy. "+
-		"The two swallows are ext/localfiles/watcher.go newWatcher's Walk callback and "+
-		"initialScan's — both open `if err != nil { return nil }`, which discards the readdir "+
-		"refusal on the root itself.", status, wc.Status)
+	// A refused start must not have half-started a watcher: nothing ingests.
+	if awaitBinding(rig.li, permProbePrefix+"pre-existing.txt", 6*time.Second) {
+		t.Errorf("⛔ `watch` was refused and a file was ingested out of the root anyway — a " +
+			"refusal that leaves a live watcher behind is worse than either outcome alone, " +
+			"because the record says `error` while the tree keeps changing")
+	}
 
 	// --- ANTI-VACUITY ARM --------------------------------------------------
 	//
@@ -602,11 +688,54 @@ func TestLocalFilesPermissions_WatchAnUnreadableRootReportsActiveAndIngestsNothi
 	if err := os.Chmod(rig.dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _ = rig.call("watch", permProbePrefix, params); !awaitBinding(
-		rig.li, permProbePrefix+"pre-existing.txt", 15*time.Second) {
-		t.Fatalf("ANTI-VACUITY ARM FAILED: with the directory READABLE the watcher still did not " +
-			"ingest pre-existing.txt. The negative result above is therefore about this rig and " +
-			"not about the permission — do not route it.")
+	rStatus, rCode, rMsg := rig.call("watch", permProbePrefix, params)
+	rwc := readWatcherConfig(t, rig.li, rig.cs, "perm")
+	retryState, retryErr := "<no record>", ""
+	if rwc != nil {
+		retryState, retryErr = rwc.Status, rwc.ErrorMessage
+	}
+	t.Logf("MEASURED retry-after-the-cause-is-fixed: status=%d code=%q message=%q · record "+
+		"status=%q error_message=%q", rStatus, rCode, rMsg, retryState, retryErr)
+	preExistingIngested := awaitBinding(rig.li, permProbePrefix+"pre-existing.txt", 15*time.Second)
+
+	// ⛔ **Which kind of blind, discriminated.** "The pre-existing file did
+	// not arrive" has two very different causes and they are routed to
+	// different places: either the retried watcher is LIVE and only its
+	// `initialScan` was skipped (a re-scan defect — the folder's existing
+	// contents never arrive, new edits do), or the retried watcher is DEAD
+	// (`active` over nothing at all, which is the original finding of this
+	// file coming back through the refusal door). A file written AFTER the
+	// retry tells them apart, and nothing else here does.
+	afterRetry := []byte("written after the retry, with the mode bits already fixed\n")
+	if err := os.WriteFile(filepath.Join(rig.dir, "after-retry.txt"), afterRetry, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveAfterRetry := awaitBinding(rig.li, permProbePrefix+"after-retry.txt", 15*time.Second)
+	t.Logf("MEASURED retry liveness: pre-existing ingested=%v · written-after-retry ingested=%v",
+		preExistingIngested, liveAfterRetry)
+	t.Logf("HANDLER LOG over the whole case:\n%s", rig.logs.String())
+
+	if !preExistingIngested {
+		switch {
+		case liveAfterRetry:
+			t.Fatalf("⛔ A REFUSED WATCH DOES NOT RE-SCAN WHEN IT IS RETRIED, and this is a "+
+				"finding rather than a rig fault. The second `watch` answered status=%d %q and "+
+				"the record says %q, a NEW file written afterwards IS ingested, and the file "+
+				"that was sitting in the folder the whole time is STILL not bound. So the "+
+				"watcher is live and its `initialScan` did not run on the retry: an operator "+
+				"who fixes the permissions is told `active`, sees new edits sync, and never "+
+				"learns that everything already in the folder is invisible. Route to core-go "+
+				"with this measurement; do NOT read it as this rig.", rStatus, rCode, retryState)
+		default:
+			t.Fatalf("⛔ A REFUSED WATCH CANNOT BE RETRIED AT ALL. The second `watch` answered "+
+				"status=%d %q, the record says %q — and NOTHING ingests, neither the "+
+				"pre-existing file nor one written after the retry. That is this file's "+
+				"original finding (a green `active` row over a blind watcher) reached through "+
+				"the refusal path, which is the path arch's rule added. Route to core-go.\n"+
+				"⚠ If instead the rig itself cannot watch, the first `watch` would not have "+
+				"reached a filesystem refusal (it did: %q), so rig noise is already ruled out.",
+				rStatus, rCode, retryState, msg)
+		}
 	}
 	t.Logf("anti-vacuity arm: the same watcher on the same folder ingests the same file as soon as " +
 		"the mode bits allow it, so the negative above is the permission and nothing else")

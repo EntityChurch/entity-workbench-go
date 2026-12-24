@@ -1,25 +1,23 @@
 # entity-workbench-go — status
 
-_Updated: 2026-12-21 · **this release: 0.12.0** (breaking; readiness recorded 2026-12-21) · previous release: 0.11.0 (2026-12-04) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-12-22 · **this release: 0.12.0** (breaking; readiness recorded 2026-12-21, cut-from refreshed 2026-12-22) · previous release: 0.11.0 (2026-12-04) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
 > **This file is bounded, and the bound is the point.** It answers four questions and nothing
 > else: *what is this · what does it measure at today · what is open · what is it waiting on.*
 > **Target ≤ 400 lines.** Over that, something comes out — it does not get appended to.
 >
-> On 2026-12-07 this file was **12,068 lines / 855 KB**, and its own first page had to tell a
-> reader where to start. Its 181 dated engineering entries are now in
-> `docs/archive/status-log/`, verbatim, with an index; its undated lower half had been false for
-> four months, and the preface of the snapshot beside them lists each false claim. **A session's
-> account of itself goes in `docs/status/HANDOFF-*`, a durable finding goes in
-> `docs/agents/memory/`, and what a counterpart owes us goes in `docs/status/TRACKER-*.md`.
-> Three of the four used to end up here as well. That is what made it unreadable.**
+> On 2026-12-07 this file was **12,068 lines / 855 KB** and its own first page had to tell a
+> reader where to start; its 181 dated entries are now in `docs/archive/status-log/`, verbatim
+> and indexed, and its undated lower half had been false for four months. **A session's account
+> of itself goes in `docs/status/HANDOFF-*`, a durable finding in `docs/agents/memory/`, what a
+> counterpart owes us in `docs/status/TRACKER-*.md`. Three of the four used to end up here too.
+> That is what made it unreadable.**
 
 ## What this is
 
 The Go **reference application** on the Entity Core Protocol — an opinionated worked example of
-an entity-native application, **not** a conformance implementation and not a mandate. It is a
-leaf in the stack: it depends on the `entity-core-go` kernel (`core` + `ext`) and nothing
-depends on it.
+an entity-native application, **not** a conformance implementation and not a mandate. A leaf in
+the stack: it depends on the `entity-core-go` kernel (`core` + `ext`) and nothing depends on it.
 
 It ships **`entity-shell`** (the primary CLI and the leading edge of feature work), an
 **Avalonia/.NET desktop frontend** driven through a Go c-shared bridge, a frozen **`console`**
@@ -49,8 +47,8 @@ boundary. Upgrade both machines together. What a caller must do is `CHANGELOG.md
 | number | **0.12.0** — a minor bump, because it breaks; it continues to track `entity-core-go`, as the README says. ⚠ 0.11.0 shipped on 2026-12-04 and is on `origin/master`; this file and the README both still called it *"this release"* until today | **drafted, not decided** |
 | withdrawn | **nothing.** No public file is gone on `dev` (`--diff-filter=D` is empty). `.release-removals` is unchanged and still current from 0.11.0 | decided |
 | tag | **yes, `v0.12.0`**, created by the maintainers at the cut | decided |
-| commit to cut from | the commit adding this block | decided |
-| in flight (RC-21-2) | **nothing. This seat asks the cut to wait for nothing.** | decided |
+| commit to cut from | **refreshed 2026-12-22 to the current `dev` tip** (meta `RS-21s-2`: keep it current). It was *"the commit adding this block"*; since then only tests and status prose have changed — no production Go — so the refresh moves no claim in `CHANGELOG.md` | decided |
+| in flight (RC-21-2) | **nothing. This seat asks the cut to wait for nothing.** The one open question we routed today (`A-22a-1`, FILES §6) is explicitly not a hold | decided |
 
 **What §1 found that is not fixed.** Two, both recorded rather than repaired:
 
@@ -73,63 +71,73 @@ carries their prepared 0.12.0 — as one tree state, not inferred from a previou
 kernel commit is deliberately not pinned here: this file publishes, and an internal SHA resolves
 to nothing for a reader of public `master`.)
 
+⭐ **Re-measured 2026-12-22 by one complete `make test-each` to completion, every suite — not a
+targeted re-run and not carried over.** 13 failures → **8**.
+
 | | |
 |---|---|
 | `make build` / `make lint` | **all five binaries build**; `go vet` clean across eleven packages |
 | `sdk` `shell` `shellpanel` `programs` `publish` `fetch` `bridge` `inspect` `shellboot` | **green** (9 of 11 suites) |
-| `shellcmd` | **7 failures** — six are one stale string, one is the size question (below) |
-| `workbench` | **6 failures** — five are a superseded merge design, one is ours (below) |
+| `shellcmd` | **7 failures** — six are the record-type string, one is the size question |
+| `workbench` | **1 failure** (was 7) — the same record-type question, in our own reader. Three merge rows rebuilt against the settled reading, three were our own rigs (boxes below) |
 | `make crossimpl-go` | **green** — our Go consumer walked core-go's signed root across a real TCP hop into a separate namespace; 3 of 3 keys verified, an absent key reported absent |
 | `make consume-live` | **green** — 5 names enumerated by walking the live registry's signed root, all 5 resolved, one followed through hop 2 to verified page bytes (12 CHAMP nodes, 89 keys) |
 | `make twopeer-sync` | **28 checks, 0 failed, 1 late** at `PHASE=restart`, twice (2026-12-20) |
 
-⛔ **The previous version of this table mis-stated the failures, and the correction is the
-finding.** It said eight were FILES Am. 14's missing size. **Exactly one is**
-(`md.Size = 0, want 20971520`). **Six are a renamed type string in test assertions** —
-`expected app/files/file, got app/file-bundle/file` — where the product emits the new name and the
-same logs record the feature working end to end. **A count repeated from a previous session is how
-eight hours of imagined work gets onto a list.**
+⛔ **A count repeated from a previous session is how eight hours of imagined work gets onto a
+list.** This table once said eight failures were the missing size; exactly one is.
 
-> ⛔ **The five `workbench` merge failures are OUR TESTS encoding a design the specification
-> replaced — the kernel is right.** They assert `keep-both` is a folder's default and that a
-> collision binds both sides beside each other (*"F-13 makes that the default's whole point"*,
-> *"DRAFT 6 §6"*). `EXTENSION-REVISION` **4.2** says otherwise three times: a sync merge with no
-> matching rule entry takes **the default `three-way` with `preserve-on-conflict`** (§3.6);
-> `keep-both` **MUST be rejected at config-write time** and is a per-call value only (§2.3); and
-> **"under any other strategy: nothing beside"** (§2.2). What we measure — a conflict record at
-> `.conflicts/{p}`, one entity at the path, nothing beside, `keep_both_paths=[]` — is exactly
-> what the spec mandates. **Rebuild them against three-way; do not file a defect.**
+> ✅ **SETTLED 2026-12-22. The five merge fixtures are rebuilt and green.** This box carried three
+> verdicts in three days; this one has the folded text behind it and two independent
+> confirmations, and the earlier two are withdrawn.
 >
-> **But there is a real product gap inside it and it is ours.** §2.2's conflict record carries a
-> `FrontierWrite` per side, each with its `entity` hash, so **no edit is lost**. Our folder reader
-> binds that record and reports it as *"not a file record"* — so a user sees one side and cannot
-> reach the other. Data safe, surface missing. That is a conflict-surfacing feature we never
-> built, not a repair, and it is now a `CHANGELOG` known limitation.
+> **The kernel is right: a per-call `keep-both` owes no copy.** 4.2 §5.1 — a sync merge reads the
+> rule record in the state, else the default, and **never the call**; a per-call value *"decides
+> only where the rule with that value in it decides without a record"*, and `keep-both` at a
+> collision on a named field is *"the display, with the copies beside"*, an open conflict **with**
+> a record. So the call decides nothing and the default `three-way` stands; §2.2's copies come
+> from a sync merge reading a **`.merge-rule` record**. `W-21c-1` closes the text question too —
+> the §16/§18/§19/§23 the kernel cites are the **proposal's** sections, and a proposal is
+> rationale, never authority.
 >
-> **One candidate kernel defect, narrow and worth routing.** A pull by a peer strictly *behind*
-> the remote's merge version answers `merged`; `EXTENSION-REVISION` §4.4.4's pseudocode says
-> `fast_forward` when `relationship == "behind" and target == remote`. The kernel's condition is a
-> different formulation (`len(m.cover) == 1 && !asked`, `ext/revision/perfile_merge.go:179`) and
-> its comment cites **§16.1, which does not exist in 4.2**. Heads converged correctly, so this is
-> a status word and not data loss — but the word is cross-peer-observable and core-rust
-> implements the same vocabulary (our fixture already names it K-70 there).
-> ⚠ Inferred from the status plus the spec text; `m.cover` was not instrumented.
+> ⛔ **The daylight was never the rule; it is the ROAD, and it is ours.** Our folder rule rides the
+> **call** on every pull and we bind no `.merge-rule`, so **no folder in this product can ever
+> receive a kept copy** and FILES §6 is unsatisfiable here. Asked as `A-22a-1`; **asks the cut to
+> wait for nothing.** What §6 really claimed still holds — the record's `frontier` names every
+> write, so the unshown side is *reachable*, not *bound*. **Our original report conflated the two
+> and so reported data loss that had not happened.**
+>
+> ✅ **The `fast_forward` finding was real** — a genuine kernel defect, fixed by core-go,
+> re-measured green here. It surfaced here because every pull we make carries a `strategy`.
+>
+> **Still ours:** the folder reader meets `.conflicts/{p}` and cannot decode it, so a user sees one
+> side and no road to the other. Surface missing, not data. A published known limitation.
 
-> ⛔ **This tree had not compiled against the kernel for eight days when the day started**
-> (2026-12-11 → 12-18), on one changed signature. The fix was one argument; the cost was
-> everything that had landed behind it unobserved — L-10, FILES Amendment 14, and a `mount` verb
-> that was dead at the binary. **A build break is not one item on a list; it is a window.** The
-> full account and the ordering lesson it earned are in
+> ⛔ **A build break is not one item on a list; it is a window.** This tree went eight days
+> (2026-12-11 → 12-18) not compiling against the kernel, on one changed signature, and everything
+> that landed behind it landed unobserved. Account and ordering lesson:
 > `docs/agents/memory/BUILD-AND-ENVIRONMENT.md`.
 
-**The 13 remaining failures are five things, and none of them is a specification defect.**
+⭐ **The remaining 8 failures are TWO things, both ours, and both inside open item 0.** The five
+merge rows are closed (box above) and three more that read as kernel regressions were **our own
+instruments** (below). An earlier version of this section called the merge rows *"undecidable from
+4.2"*; they were decidable, and the answer arrived from two seats at once.
 
 | what | n | kind |
 |---|---|---|
-| `app/files/file` → `app/file-bundle/file` in test assertions | 6 | **our lag.** A string. The product emits the new name |
-| our own bridge binds the new type and our own folder reader demands the old one (`files_folder_mount_test.go:153`) | 1 | **our bug.** Half-adopted Am. 14 inside one repo |
-| `keep-both`-as-default, superseded by 4.2's `three-way` | 5 | **our lag**, plus one real missing surface (box above) |
-| `md.Size = 0, want 20971520` | 1 | **a spec decision not absorbed** — the record carries no size by design; the blob is the only honest source (item 0) |
+| `app/files/file` → `app/file-bundle/file` | **7** | **FILES Am. 14, half-adopted.** Six are test assertions wanting the old name where the product emits the new one; **the seventh is production** — our own bridge binds the new type and our own folder reader demands the old (`files_folder_mount_test.go:153`). ⛔ **Do not fix the six strings alone**: with a production reader still on the old name, updating the assertions would hide the inconsistency rather than close it |
+| `md.Size = 0, want 20971520` | 1 | **a spec decision not absorbed** — the record carries no size by design; the blob is the only honest source |
+
+⇒ **So the whole red surface of this tree is one decision away from zero**, and it is item 0's:
+*where does a size come from, and which record type do our readers accept.* Not six fixes.
+
+> ⛔ **A rig that discards the kernel's own explanation manufactures kernel defects.** Three reds
+> read as kernel regressions and were our rigs — a missing own-code grant (two) and a delete
+> emitted with a zero `PreviousHash` (one, which the kernel then rightly declined as a content
+> conflict). **In all three the draft conclusion was *"route to core-go"***; every such refusal is
+> reported by the handler's `logf` and nothing else, and both rigs passed a **nil logger**. Giving
+> the reverse rig one turned two "regressions" into a log line each.
+> Full account: `docs/agents/memory/MOUNTS-AND-LOCAL-FILES.md`.
 
 **Scope of the catch-up, so it can be decided rather than guessed:** the string is about an hour,
 the bridge/reader disagreement about an hour, the size decision plus its six call sites about half
@@ -153,16 +161,15 @@ one being a feature, not a repair.
 ## Known limitations we ship with
 
 - **A folder kept in two-way sync grows its store far faster than its files.** Measured: two
-  peers, one folder of about a thousand small files, both sides editing — each store reached
-  1.45 GB for 169 kB of file content after 257 rounds, each round slower than the last. The
-  growth is in the tree index written when one side's changes are merged into the other's, not
-  in the files or their version history. Nothing in 0.11.0 reclaims it. **Do not leave a busy
-  two-way folder running unattended on a small disk.**
-- **`-storage sqlite` without `-identity`** writes each run under a fresh identity, so nothing
-  appears to persist. Use both together.
+  peers, one folder of ~1,000 small files, both sides editing — each store reached 1.45 GB for
+  169 kB of file content after 257 rounds, each round slower than the last. The growth is in the
+  tree index written when one side's changes are merged into the other's, not in the files or
+  their version history, and nothing reclaims it. **Do not leave a busy two-way folder running
+  unattended on a small disk.**
+- **`-storage sqlite` without `-identity`** writes each run under a fresh identity, so nothing appears to persist — use both together.
 - **The first change to a shared folder after the RECEIVING peer restarts** arrives on the next
-  catch-up pass rather than immediately — **measured at 53 s, twice, on 2026-12-20**. No upper
-  bound is promised and the pass interval grows with idle time. **Pull now** forces it.
+  catch-up pass, not immediately — **measured at 53 s, twice (2026-12-20)**. No upper bound is
+  promised, the interval grows with idle time, and **Pull now** forces it.
   Narrower than this row used to claim: **only that one permutation is affected.** When the
   *sending* peer restarts, or when both restart together, the first change arrives live. It is a
   delay, not a loss — `resync` is not required, and two sessions reported otherwise because the
@@ -200,12 +207,9 @@ one being a feature, not a repair.
    the question under all of them is *where does a size come from now*. Measured symptom:
    `md.Size = 0, want 20971520` (`cmd_local_files_e2e_largefile_test.go:107`). The blob is the
    only honest source; deriving media type from the path's extension is the companion decision.
-   ⛔ **It is ONE of the 13 failures, not eight** — the eight this row used to claim were six stale
-   assertion strings and one of our own two halves disagreeing. It is still one decision rather
-   than six fixes, and it is a smaller row than it looked.
-   Owed to core-go as G-12a-1; answered in part by `ROUTING-2026-12-18-a` §5.
-   ⭐ **Also now a published known limitation** (`CHANGELOG.md` `[0.12.0]`): a mounted file reports
-   a size of zero, the bytes are correct, and the fix is to read the size from stored content.
+   **One decision, not six fixes.** Owed to core-go as G-12a-1; answered in part by
+   `ROUTING-2026-12-18-a` §5. ⭐ A published known limitation (`CHANGELOG.md` `[0.12.0]`): a
+   mounted file reports size zero, the bytes are correct, the fix is to read size from content.
 
 1. ⛔ **The folder follower's timer run dials, and the file says twice that it does not.**
    Found by architecture on 2026-12-10 and traced here before answering: in
@@ -226,11 +230,10 @@ one being a feature, not a repair.
    specified as a reason rather than a flag. Answered to arch in
    `ROUTING-2026-12-10-g`; it is first because the next build item (below) would otherwise
    register a folder's status in one place while the pass underneath it still dials.
-   ⭐ **The fixture this and item 10 waited on exists and was read correctly on 2026-12-20**
-   (`PHASE=restart bash scripts/twopeer-sync.sh`, 28 checks, 0 failed, 1 late, twice). What is
-   left is narrow: **only the receiver-restarts permutation fails to re-arm live delivery.**
-   Full account, and the two harness defects that produced the earlier wrong diagnosis, in
-   `docs/agents/memory/FOLDER-SHARING-AND-SYNC.md`.
+   ⭐ **The fixture this and item 10 waited on exists** (`PHASE=restart scripts/twopeer-sync.sh`,
+   28 checks, 0 failed, 1 late, twice, 2026-12-20). What is left is narrow: **only the
+   receiver-restarts permutation fails to re-arm live delivery.** Account and the two harness
+   defects behind the earlier wrong diagnosis: `docs/agents/memory/FOLDER-SHARING-AND-SYNC.md`.
 2. ⛔ **`revision follow` rides a chain that carries no delete — now a named migration,
    `WG-15d-1`: move it onto `pull`.** `shellcmd/cmd_revision_follow.go` and `entitysdk.Reconcile`
    both ride `revision:fetch-diff → tree:merge`, which is additive, so a path the publisher
@@ -282,12 +285,12 @@ one being a feature, not a repair.
    doubled in cost while it sat** — the range was `D12–D24`, we kept minting against the wrong
    base, and it is now `D12–D30 → D13–D31` across a 2,135-line charter and its anti-pattern
    citations. **The two checks that govern this are warnings in a tool no `make` target here
-   runs**, so they have been clean-by-absence the whole time. That is the reusable part: a check
-   nobody runs is indistinguishable from a check that passes.
-6. **A review we owe upstream of the repository-versioning convention, now at its fifth draft.**
-   The oldest outstanding obligation this seat has. **It was draft 1 when we queued it, then 2,
-   now 5, and we have reviewed none of them** — the document is being revised faster than we
-   read it, which is the failure, not the drafting. Two of its open questions are ours to answer
+   runs**, so they have been clean-by-absence throughout — and that is the reusable part: **a
+   check nobody runs is indistinguishable from a check that passes.**
+6. **A review we owe upstream of the repository-versioning convention, now at its fifth draft** —
+   the oldest outstanding obligation this seat has. **It was draft 1 when we queued it, then 2,
+   now 5, and we have reviewed none** — the document is revised faster than we read it, which is
+   the failure, not the drafting. Two of its open questions are ours to answer
    if `vcs/` already answers them: whether a commit record keyed by a storage-format-relative
    version hash can be found by a fork on another format, and how a bundle of a subset of a
    version's paths is named. **As of 2026-12-08 this is no longer a reading task.** The same
@@ -303,12 +306,12 @@ one being a feature, not a repair.
    §4. **What is left:** read between two versions (`TrieDiff` exists; nothing has measured it),
    and P1-4's multi-prefix publish — a repository needs two disjoint subtrees and `publish.Opts`
    takes one prefix, so every byte figure above is an upper bound until that is fixed.
-7. **The soak's disk floor has never been witnessed.** The only instrument here we know to be
+7. **The soak's disk floor has never been witnessed** — the only instrument here we know to be
    unproven. Needs an idle host, and now has the disk for one.
-8. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, not yet applied:
-   it needs one `make test-each` run to confirm the cap does not fail a *healthy* run of eleven
-   suites that run their packages in parallel. A cap that converts a runaway into a failed run
-   is worth nothing if it converts a good run into one too.
+8. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, **not applied — it
+   appears nowhere in the `Makefile`**, so a green `test-each` says nothing about it. Applying it
+   needs one full run *with the cap on*: a cap that converts a runaway into a failed run is worth
+   nothing if it converts a good run into one too.
 9. **The folder share is not yet written as a share record.** Cheap here, and deliberately
    partial: write the record, do **not** design the discovery half, which depends on a
    convention that is not settled upstream.
@@ -327,23 +330,22 @@ one being a feature, not a repair.
 12. **One name for a directory of files — ✅ the agreement is DONE (2026-12-10); four further
    cases are left.** All **37** claims (13 rules, 24 identity values) are agreed by two
    implementations sharing no source — ours, and a second team's written in another language from
-   the specifications alone. First run, no correction to either side; four of the 24 confirmed a
-   third way against the kernel cohort's published values. **What is left is the four further
-   cases that team proposed**, each found because a deliberate corruption of their own code went
-   undetected by ours — which is the evidence the set does not yet hold enough cases. Accepted,
+   the specifications alone. First run, no correction to either side. **What is left is the four
+   further cases that team proposed**, each found because a deliberate corruption of their own
+   code went undetected by ours — the evidence the set does not yet hold enough cases. Accepted,
    not yet built. *Full account in `docs/agents/memory/SDK-AND-STORE.md`; do not restate it here.*
 13. **This project's files do not yet carry an executable bit or a symbolic link.** Under the same
    convention a file records whether it may run, and a link records its target without following
    it — so a developer's folder of code keeps its programs runnable across devices. Neither is
-   carried today, and one of the two blockers is below this project: the sync write into a mounted
-   folder replaces the file and then sets a fixed mode, which would clear the bit on a write that
-   changed nothing. Raised where it belongs. The second is a genuine conflict rather than a bug —
-   the mounted-folder road refuses symbolic links deliberately, as containment — and which way
-   that goes is not this project's decision.
-14. **A `doctor` warning for a fat `.soak-runs/`.** A 12 GB soak directory sat inside the
-   Avalonia build context and every image build was unpacking it, which is most of why a GUI
-   build took thirty minutes. **`.soak-runs/` is correctly gitignored and `git status` was clean
-   the entire time** — a clean working tree says nothing about what the build context contains.
+   carried today. One of the two blockers is below this project — the sync write into a mounted
+   folder replaces the file then sets a fixed mode, clearing the bit on a write that changed
+   nothing; raised where it belongs. The second is a genuine conflict rather than a bug: the
+   mounted-folder road refuses symbolic links deliberately, as containment, and which way that
+   goes is not this project's decision.
+14. **A `doctor` warning for a fat `.soak-runs/`.** A 12 GB soak directory inside the Avalonia
+   build context was unpacked by every image build — most of why a GUI build took thirty minutes.
+   It is correctly gitignored and `git status` was clean throughout: **a clean working tree says
+   nothing about what the build context contains.**
 
 ### The compute / programs track
 
@@ -360,18 +362,15 @@ interface) waits on a third input device that is not ours to specify. None of it
 > decided-but-unfolded surface here is how a self-inflicted stop gets laundered into a
 > dependency.
 >
-> **This list is not where delivery is tracked.** Who has read what, in either direction, is
-> recorded per counterpart in `docs/status/TRACKER-*.md`, which does not publish. This file
-> carries only the part a reader of *this* project needs: what is undecided elsewhere, and what
-> it costs here meanwhile.
+> **This list is not where delivery is tracked** — who has read what is per counterpart in
+> `docs/status/TRACKER-*.md`, which does not publish. Here: only what is undecided elsewhere and
+> what it costs here meanwhile.
 
-- **Nothing in this list blocks the release, and nothing in it blocks a user.** Every row has an
-  answer that works in this product today; what is open is whether that answer is the one the
-  specification will settle on.
-- **The content-store reachability and reclamation contract.** Undecided upstream, and the
-  two-way-sync growth under *Known limitations* is the symptom a user actually meets. Unreferenced
-  index nodes have been confirmed collectable, so the contract is the remaining question, not the
-  mechanism.
+- **Nothing in this list blocks the release or a user.** Every row has an answer that works in
+  this product today; what is open is whether it is the one the specification settles on.
+- **The content-store reachability and reclamation contract.** Undecided upstream; the
+  two-way-sync growth under *Known limitations* is the symptom a user meets. Unreferenced index
+  nodes are confirmed collectable, so the contract is the question, not the mechanism.
 - **One recommended publishing prefix in the registry specification is unimplementable as
   written** — a binding's signature lives outside every prefix the recommendation names, so a
   registry that follows it enumerates correctly and resolves nothing. One added sentence fixes

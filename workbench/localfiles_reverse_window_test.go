@@ -54,6 +54,7 @@ package workbench
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,6 +88,14 @@ type reverseRig struct {
 	events chan store.TreeChangeEvent
 	seq    int
 
+	// logs is the handler's own log, captured. ⛔ **It used to be nil
+	// here, and every refusal this rig can provoke is reported by
+	// `h.logf` and nothing else** — a reverse delete that is declined
+	// (`diskHoldsDeleted` false, or `moveToTrash` failing) returns
+	// silently, so the rig measured "the file is still there" with the
+	// reason discarded. A failure below prints this.
+	logs *syncBuffer
+
 	// lastContext is the mutation context core built for the most recent
 	// `bind`, which `emit` must carry — see both methods.
 	lastContext *store.MutationContext
@@ -97,7 +106,8 @@ func newReverseRig(t *testing.T) *reverseRig {
 	dir := t.TempDir()
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
-	h := localfiles.NewHandler(nil)
+	logs := &syncBuffer{}
+	h := localfiles.NewHandler(log.New(logs, "", 0))
 	// L-10: no root is configured until own state is declared. This
 	// rig's peer keeps none on disk (memory store, temp-dir root).
 	if err := h.SetOwnState(); err != nil {
@@ -109,6 +119,9 @@ func newReverseRig(t *testing.T) *reverseRig {
 	}, cs, li); err != nil {
 		t.Fatalf("AddRoot: %v", err)
 	}
+	// The watcher's ingest and the reverse writer both run as the handler's
+	// own code now, so the rig installs the grant a real peer's boot installs.
+	bindOwnCodeGrant(t, h, "local/files", cs, li)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	t.Cleanup(func() { _ = h.Close() })
@@ -116,7 +129,7 @@ func newReverseRig(t *testing.T) *reverseRig {
 	events := make(chan store.TreeChangeEvent, 64)
 	h.StartReverseWrite(ctx, events, cs, li, reverseWindowPeerID)
 
-	return &reverseRig{t: t, dir: dir, cs: cs, li: li, h: h, events: events}
+	return &reverseRig{t: t, dir: dir, cs: cs, li: li, h: h, events: events, logs: logs}
 }
 
 // capturingIndex records the mutation context of the last contextual write,
@@ -247,6 +260,35 @@ func (r *reverseRig) emit(name string, fh hash.Hash, ct store.ChangeType) {
 		Hash:       fh,
 		ChangeType: ct,
 		Context:    r.lastContext,
+	}
+}
+
+// emitDelete emits a deletion carrying `PreviousHash`, which is **what the
+// delete is about** and what a real event carries.
+//
+// ⛔ **Emitting a delete with a zero `PreviousHash` does not test a delete.**
+// `reverseDelete` hands `previous` to `diskHoldsDeleted`, which refuses to
+// remove a file whose bytes are not the ones that were deleted (Am. 7 §18.3):
+// a zero hash matches nothing on disk, so the kernel logs *"the disk no
+// longer holds what was deleted there; kept, and bound again"* and keeps the
+// file — **correctly**. From `os.Stat` alone that is indistinguishable from
+// the row-2 defect of a delete being discarded, and this rig reported it as
+// that regression for as long as `emit` left the field unset. The event
+// struct's own comment says `PreviousHash` is *"zero for creates"*, which is
+// exactly the hint that it is not zero for a delete.
+func (r *reverseRig) emitDelete(name string, previous hash.Hash) {
+	r.t.Helper()
+	if previous.IsZero() {
+		r.t.Fatal("emitDelete with a zero previous hash: the kernel would decline the removal " +
+			"as a content conflict and the test would be measuring that, not the delete")
+	}
+	r.events <- store.TreeChangeEvent{
+		Path:         "/" + reverseWindowPeerID + "/" + reverseWindowPrefix + name,
+		PeerID:       reverseWindowPeerID,
+		Hash:         hash.Hash{},
+		PreviousHash: previous,
+		ChangeType:   store.ChangeDeleted,
+		Context:      r.lastContext,
 	}
 }
 
@@ -394,7 +436,8 @@ func TestReverseWrite_DeleteWithinBurstLands(t *testing.T) {
 	rig := newReverseRig(t)
 
 	a := []byte("this file is about to be deleted upstream\n")
-	rig.emit("doomed.md", rig.bind("doomed.md", a), store.ChangeCreated)
+	doomed := rig.bind("doomed.md", a)
+	rig.emit("doomed.md", doomed, store.ChangeCreated)
 	if !rig.waitForDisk("doomed.md", a, 10*time.Second) {
 		t.Fatalf("setup: the file never reached disk")
 	}
@@ -405,14 +448,22 @@ func TestReverseWrite_DeleteWithinBurstLands(t *testing.T) {
 	} else if !ok {
 		t.Fatalf("setup: nothing bound at %sdoomed.md to remove", reverseWindowPrefix)
 	}
-	rig.emit("doomed.md", hash.Hash{}, store.ChangeDeleted)
+	// Carrying the record that WAS bound: see emitDelete. A zero previous
+	// hash makes the kernel decline the removal as a content conflict, which
+	// is not what this test is about.
+	rig.emitDelete("doomed.md", doomed)
 	rig.barrier()
 
 	if _, err := os.Stat(filepath.Join(rig.dir, "doomed.md")); err == nil {
 		t.Fatalf("REGRESSION (core-go tracker row 2): the tree no longer binds %sdoomed.md and the file is "+
 			"STILL ON DISK. reverseDelete has no content check, so a suppression in front of it is "+
-			"unrecoverable — the next watcher scan will ingest the file back and the deletion undoes itself.",
-			reverseWindowPrefix)
+			"unrecoverable — the next watcher scan will ingest the file back and the deletion undoes itself.\n"+
+			"⚠ READ THE HANDLER LOG BEFORE ROUTING THIS. Every way `reverseDelete` declines is "+
+			"reported by `h.logf` and by nothing else: `diskHoldsDeleted` false (*\"the disk no "+
+			"longer holds what was deleted there; kept, and bound again\"*) is a CONFLICT the "+
+			"kernel is right to refuse, and a `moveToTrash` failure is an environment fault. "+
+			"Neither is the row-2 regression, and both look identical from `os.Stat` alone.\n"+
+			"HANDLER LOG:\n%s", reverseWindowPrefix, rig.logs.String())
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("stat after delete: %v (expected the file to be gone)", err)
 	}

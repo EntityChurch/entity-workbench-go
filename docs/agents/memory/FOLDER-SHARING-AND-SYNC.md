@@ -500,8 +500,14 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
   `merge-config` is **global** and its `pattern` matches paths **relative to the prefix being
   merged**, so no pattern can name a folder (`EXTENSION-REVISION` v3.16 §4.4.18 says this in its
   own pseudocode). The surface that makes a per-folder rule expressible is **3.17 H-7**:
-  `revision:pull` takes `strategy` + `deletion_resolution`, forwards both to the merge, lets them
-  **outrank the whole §5.1 cascade for that one merge**, and stores neither. `PullOp` takes
+  `revision:pull` takes `strategy` + `deletion_resolution`, forwards both to the merge, and stores
+  neither.
+  ⛔ **This entry used to say they *"outrank the whole §5.1 cascade for that one merge"*. That is
+  FALSE under `EXTENSION-REVISION` 4.2 and it is the sentence that cost this seat three days** —
+  see the per-call-road entry below. A per-call value outranks the rule record's **only at the
+  paths the sync merge left open**, and *"decides only where the rule with that value in it
+  decides without a record. Elsewhere the conflict stays open … A per-call value never reaches a
+  path the sync merge decided"* (§5.1). It outranks a *config*, not the sync merge. `PullOp` takes
   `types.RevisionPullParamsData`; `workbench.PullFilesFolder` passes both halves on **every** pull,
   the default included — sending nothing is not *the default*, it is *whatever this peer is
   configured for*. ⛔ **Do not restore the old road**: we used to write a match-all config, pull,
@@ -1464,3 +1470,113 @@ typo costs a second instead of two minutes.
 > and none of them could fail loudly.** A short window, a helper that errors into a timeout, and a
 > selector that silently ignores you are the same failure — *an instrument that answers a question
 > other than the one you asked, in the grammar of an answer.*
+
+---
+
+## 2026-12-21 — the merge verdict that reversed twice, and the check that would have stopped it
+
+**Before concluding "the spec says X, so the kernel (or our test) is wrong" on the revision
+surface: verify that the section the code cites EXISTS in the folded text.** If it does not, the
+honest verdict is *undecidable*, and the gap is the finding.
+
+This cost a published false statement. `docs/STATUS.md` carried *"the kernel is right; rebuild them
+against three-way; do not file a defect"* for about four hours, and a packet told `entity-core-go`
+their kernel *"does exactly what the spec mandates."* Both were withdrawn the same day
+(`ROUTING-2026-12-21-d`).
+
+**Why both readings looked right.** The five red `workbench` merge fixtures assert that a
+`keep-both` collision binds the other side beside the path.
+
+- *Reading 1 (wrong):* `EXTENSION-REVISION` 4.2 §3.6 makes the sync-merge default `three-way` with
+  `preserve-on-conflict`, and §2.3 rejects `keep-both` at config-write time. ⇒ the fixtures test a
+  replaced design.
+- *Why it is wrong:* **this product never relies on the default.** `workbench/files_pull.go:288`
+  passes `strategy` and `deletion_resolution` as **per-call** values on every pull — which 4.2 §5
+  explicitly permits — and `filesplane.DefaultMergeRule()` is **`keep-both`**. The fixture
+  `Fatalf`s unless the applied rule *is* `keep-both`; it passes that guard. So `keep-both` was
+  asked for, and 4.2 §2.2 (*"every other edit in the frontier is bound beside `p`"*) owes a copy
+  that `keep_both_paths=[]` says was not bound.
+- *Why reading 2 cannot be closed either:* `ext/revision/perfile_*.go` cites **DRAFT 1–DRAFT 11**
+  and **§16.1, §18.1–§18.3, §19.1/§19.4/§19.5**; core-go's packets cite *"per-file Am. 14 §23.2,
+  §23.5"*. **4.2 has twelve top-level sections and contains none of §16, §18, §19, §23**, and
+  arch's `proposals/` is empty.
+
+**The lead, if it comes back as the kernel's:** core-go's own keep-both coverage
+(`perfile_d4_rows_test.go`) drives the strategy through a **`.merge-rule` record**, not a per-call
+strategy — so *"record works, call does not"* would leave their suite green with our road
+uncovered.
+
+> **This SHOULD become a check and is not one yet:** extract every `§N.M` and `DRAFT N` citation
+> from a sibling's source, resolve each against the folded spec's heading list, and report the
+> ones that resolve to nothing. It would have answered in seconds what cost a reversal and two
+> retraction packets. Until it exists, do it by hand — `grep -oE "^#+ " the spec` for the section
+> list is the whole of it.
+
+**Two things that are NOT in doubt and must not be re-litigated:**
+
+- **No edit is lost.** The conflict record at `.conflicts/{p}` carries a `FrontierWrite` per side
+  with each one's `entity` hash. What is missing is a *kept copy at a sibling path*, and
+  separately our folder view's ability to *display* the record — the second is ours regardless.
+- **Our per-call rule road is correct and spans the cohort.** Per-call values arrived in REVISION
+  3.17 H-7 and rust's *default* 3.21 build parses `three-way-fallthrough`, so the road works
+  against a 3.21 peer and a 4.x peer alike. `TestNothingHereWritesAMergeRule` guards us off the
+  forbidden `merge-config` road. **Do not "simplify" the pull by writing a rule record.**
+
+- ⛔ **THE PER-CALL ROAD CANNOT PRODUCE A KEPT COPY, and this is the most expensive thing this
+  seat has misread** (settled 2026-12-22, after one verdict flipped twice in a day and a wrong
+  finding sat published for four hours). `EXTENSION-REVISION` 4.2 §5.1 decides an open frontier in
+  **three** places, each reading only what its party may decide from:
+  1. **the sync merge** — *"the rule record in the state (§2.3a), else the default"*, and **never
+     the call**. The default is `three-way` + `preserve-on-conflict`, whose row leaves a `content`
+     collision as *"an open conflict"*, with nothing beside it.
+  2. **a merge a person asks for** (per-call values) — *"Any other per-call value outranks the rule
+     record's at the paths left open, and decides only where the rule with that value in it decides
+     **without a record**. Elsewhere the conflict stays open."*
+  3. **a peer's own resolution** — only where the sync merge left a path open.
+  ⇒ `keep-both` at a collision on a field `keep_both_fields` names is *"the display, with the
+  copies beside"* — **an open conflict WITH a record** — so a per-call `keep-both` decides nothing
+  there and the sync merge's answer stands. §2.2's kept copies are bound by **a sync merge reading
+  a `keep-both` `.merge-rule` record in the versioned tree**.
+  ⭐ **We bind no `.merge-rule`, ever** (`TestNothingHereWritesAMergeRule`, and `PullFilesFolder`
+  carries the folder's rule as per-call values on every pull). **So no folder in this product can
+  receive a kept copy, whatever rule a person sets on it** — and FILES §6's `FILES-KEEP-BOTH`
+  (*"each has the file and its kept copy … no conflict entity on either"*) is **unsatisfiable on
+  this road**: three of its four claims are measurably false here. Asked of arch as `A-22a-1`
+  (`ROUTING-2026-12-22-a`): does FILES mean a host honouring `merge` to **materialize** it as a
+  `.merge-rule`? Until that is answered, do not "fix" it by writing one — it is a wire-visible
+  change to what our folders publish.
+  ⚠ **What §6 was really claiming still holds, and this is the distinction to keep:** neither
+  side's change is discarded. The record at `.conflicts/{p}` names **every** write in the frontier
+  by hash, on every peer holding the version. **The unshown side is *reachable*, not *bound*.**
+  Our original report searched the bindings, found one side absent, and called it data loss — so
+  **"gone" must mean unreachable, never unbound**, and any fixture asserting no-loss has to check
+  both places. `revision.FrontierConflictFromEntity` + `.Names(ent)` are the exported road to it;
+  a frontier member carries an **entity** hash, so resolve it through the file record before
+  comparing against anything a `folderBindings`-style helper reports (a **content** hash).
+- **§2.2's display is decided by CONTENT, and head order decides nothing** — measured, 8 fixtures,
+  2026-12-22. The entity shown at `p` is *"the smallest content hash, in the floor format,
+  compared as unsigned bytes. It reads entities, never a version hash, so every peer shows one
+  entity."* Amendment 1 `A-D6-5`'s *"one coin flip"* on two version heads named
+  `normalizeMergeSides` in `ext/revision/merge.go`; **that function went with the whole 3.21 merge
+  path at core-go `bbb34b6d` when 4.0 landed**, and 4.x is go's only build. There is no winner to
+  flip: one side is shown, the other stays in the frontier.
+  ⚠ **"content hash" has two readings in this corpus and the wrong one is the plausible one.** An
+  entity has a `content_hash`; a file record has a field literally named `content` naming its
+  blob. §2.2 means the **entity's**. Reading it as the field made our assertion disagree with the
+  kernel on **6 of 8** fixtures and we nearly routed that as a kernel defect — assert it over the
+  record's own `frontier`, where the members carry entity hashes, and the ambiguity cannot arise.
+  ⭐ Keep measuring head order **beside** the assertion and reporting it: it agreed 4 of 8, which
+  is the falsification of `A-D6-5`'s mechanism. A later run that happens to agree 8/8 must not be
+  readable as the old rule returning.
+- **⛔ A `FILES-RULE-OUTRANKS-CONFIG` control arm cannot be built on this road, and the fixture
+  that claimed to be one was not.** The arm *"without the per-call rule the config bites"* needs
+  the peer's `*.md` → `manual` config to decide a merge. §5.1 cascades to a peer's own resolution
+  **only where the sync merge left the path open**, and that fixture's collision changes
+  *different fields*, so the field merge resolves it in the sync merge and neither a per-call
+  value nor a config reaches it. Rebuilding it as a `content` collision does not help: every
+  built-in a config can name leaves such a conflict open (`three-way`/`manual` by definition,
+  `source-wins`/`target-wins` because *"a going-in has no caller-chosen side"*, `lww` for want of
+  a basis, `keep-both` as the display-plus-copies). **The only config that visibly closes a
+  content collision is `handler`.** The arm now asserts what is true and says in its own log that
+  it does not prove the sibling claim — which is *unfalsified*, not confirmed. **This is the shape
+  to watch for generally: a control arm that cannot fail is indistinguishable from coverage.**

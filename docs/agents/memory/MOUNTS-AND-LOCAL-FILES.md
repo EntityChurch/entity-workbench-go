@@ -367,3 +367,42 @@ The two layers of a mount, what persists where, watcher liveness, history record
   written down** (two internal hops, which a shell gate cannot follow) rather than the predicate
   being loosened. Mutation-checked both ways against the `folder` verb: removing the verb makes it
   fire, restoring it makes it pass.
+- ⛔ **A rig that discards the kernel's own explanation MANUFACTURES kernel defects — three in one
+  session (2026-12-22), each one edit away from being routed to core-go as a regression.** All
+  three rigs here drive `ext/localfiles` directly rather than through a peer, and all three
+  reported a product-shaped failure whose real cause was the rig:
+  - `ReverseWindow_WatcherIngestIsNotSuppressed` — `StartWatching` refused with *"root not
+    mounted: LOCAL-FILES' grant does not cover its prefix"*. Since core -C Am. 8 §14 the watcher's
+    ingest is the handler's **own code**, judged against the grant at
+    `handler.GrantPath("local/files")`; a real peer installs it at boot from the manifest
+    (`core/peer` `createHandlerGrants`) and a bare `localfiles.NewHandler` installs nothing.
+  - The permission probe's **anti-vacuity arm** — after `chmod 0755` the retried `watch` answered
+    **200**, the record said **`active`**, and nothing ingested. That reads exactly like the
+    original finding (a green `active` row over a blind watcher) returning through the refusal
+    path. It was the same missing grant: the watcher was **fully live** — it saw the events, ran
+    `initialScan`, and attempted both binds — and every bind was `own_code_write_denied`.
+  - `ReverseWrite_DeleteWithinBurstLands` — *"the tree no longer binds it and the file is STILL ON
+    DISK"*, i.e. core-go tracker row 2 regressing. The rig emitted the delete with a **zero
+    `PreviousHash`**; `reverseDelete` hands `previous` to `diskHoldsDeleted`, which refuses to
+    remove a file whose bytes are not the ones that were deleted (Am. 7 §18.3). A zero hash
+    matches nothing, so the kernel declined it as a **conflict — correctly**.
+  ⇒ **The cause under all three is one line: both rigs passed `nil` as the handler's logger.**
+  Every way the handler declines is reported by `h.logf` and **by nothing else**, so the rigs
+  measured *"the file is not there"* with the reason discarded — and `os.Stat` cannot tell a
+  correct refusal from the defect the test was written to catch. Giving the reverse rig a logger
+  turned two "regressions" into one log line each.
+  ⭐ **So: a rig that drives a handler directly owes two things, and they are cheap.** Install the
+  own-code grant **from the handler's own `Manifest().InternalScope`** — never a hand-copied
+  scope, which is a second copy of a security decision that drifts silently, and which would make
+  every test pass against a peer that refuses the same write in production (`bindOwnCodeGrant`,
+  `workbench/localfiles_permission_probe_test.go`). And **capture the logger and print it in the
+  failure message**, not just at the end of a green run.
+  ⚠ **The sharpest part is that this file already carried the finding, pointed the other way**:
+  that a refused reverse write is silent in every shipped binary because `Handler.logf` is a no-op
+  with a nil logger and **no shipped binary sets one**. We had the finding and still built three
+  instruments with the same hole. **A known silent channel is a hazard for whoever instruments it
+  next, including the seat that found it.**
+  ⚠ And note what the discriminator had to be: *"the pre-existing file did not arrive"* has two
+  very different causes — a live watcher whose `initialScan` was skipped, versus a dead one — so
+  the arm now **writes a new file after the retry** to tell them apart. A negative result with two
+  possible mechanisms is not a measurement until an arm separates them.
