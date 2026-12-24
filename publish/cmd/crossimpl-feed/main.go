@@ -125,6 +125,7 @@ import (
 	"time"
 
 	"go.entitychurch.org/entity-core-go/core/crypto"
+	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/entitysdk"
@@ -246,12 +247,55 @@ func run(out, origin string) error {
 
 		fmt.Printf("== %s ==\n", cut.dir)
 		fmt.Printf("  peer_id:    %s\n", ap.PeerID())
-		fmt.Printf("  prefix:     %q\n", cut.prefix)
+		// Both prefixes, because they are not the same string and the
+		// difference is the whole of `BR-08i-1`: the left is what the
+		// operator configured (peer-relative), the right is the §3.3a
+		// field a consumer actually joins its keys with. Printing only the
+		// configured one is how a producer declaring the wrong one of
+		// §3.3's three shapes stayed invisible here for three months.
+		fmt.Printf("  prefix:     %q configured → %q declared on the wire\n",
+			cut.prefix, res.SignedRoot.Data.Prefix)
 		fmt.Printf("  root:       %s\n", res.SignedRoot.Data.RootHash)
 		fmt.Printf("  seq:        %d\n", res.SignedRoot.Data.Seq)
 		fmt.Printf("  bindings:   %d\n", res.SignedRoot.Bindings)
 		fmt.Printf("  entities:   %d\n", res.Entities)
 		fmt.Printf("  %s\n", cut.note)
+
+		// ⭐ Is this cut's root REPRODUCIBLE — printed per cut, by the run
+		// that produced the bytes, for the same reason the signature count
+		// below is.
+		//
+		// ⛔ **The scanned `peer-root` cut is NOT, and a counterpart that
+		// pins its root hash is pinning a value our next cut will not
+		// reproduce.** Measured 2026-12-08 on four consecutive runs of
+		// identical code: four different roots. The cause is not here and
+		// is not a defect — a whole-peer SCAN commits to the peer's own
+		// bootstrap artifacts under `system/capability/issued/*` and their
+		// `system/signature/*`, and those are stamped `time.Now()` at mint
+		// (`entitysdk/capability_mint.go` `CreatedAt`,
+		// `entitysdk/identity_bootstrap.go`). `At` pins `published_at`; it
+		// does not pin the peer.
+		//
+		// `feed-only` and `peer-root-curated` ARE byte-stable, because a
+		// curated set and a narrow prefix both exclude those keys — which
+		// is why `peer-root-curated` is the cut to pin a value against.
+		//
+		// This exists because the question came up the only way it ever
+		// does: a producer fix (`BR-08i-1`) changed the declared prefix,
+		// the `peer-root` root moved, and it took a measurement to show the
+		// move was NOT the fix — the fix cannot touch a trie root, and that
+		// cut had never been stable. **Without this line the next person
+		// re-runs that whole investigation.**
+		second, reproErr := mintAgain(cut.prefix, cut.allowWholePeer, cut.curated, cut.seedPrivate)
+		switch {
+		case reproErr != nil:
+			fmt.Printf("  reproducible: UNKNOWN — the control mint failed: %v\n", reproErr)
+		case second == res.SignedRoot.Data.RootHash:
+			fmt.Printf("  reproducible: yes — a second identical cut gives the same root\n")
+		default:
+			fmt.Printf("  reproducible: NO — a second identical cut gives %s. "+
+				"Do not pin this cut's root; see the comment in main.go\n", second)
+		}
 
 		// Say whether the signatures actually landed, per cut, rather than
 		// asserting it in the README. A README claim about emitted bytes is
@@ -292,6 +336,47 @@ func run(out, origin string) error {
 		fmt.Printf("  [%2d] %s\n", i, p.Hash)
 	}
 	return nil
+}
+
+// mintAgain re-does one cut's publishing act on a SECOND peer built from
+// the same seed with the same inputs, and returns its trie root. It is the
+// control for the `reproducible:` line above.
+//
+// It mints rather than publishes: [publish.MintRoot] runs the identical
+// prefix scan, refusals and [publish.ContentSet] selection and stops before
+// the emission, so it answers the question — is the committed binding set a
+// function of our inputs alone — without writing a second directory.
+func mintAgain(prefix string, allowWholePeer, curated, seedPrivate bool) (hash.Hash, error) {
+	kp := crypto.FromSeed(FeedFixtureSeed)
+	ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{Keypair: &kp})
+	if err != nil {
+		return hash.Hash{}, fmt.Errorf("CreatePeer: %w", err)
+	}
+	defer ap.Close()
+
+	if _, err := seedFeed(ap); err != nil {
+		return hash.Hash{}, err
+	}
+	if seedPrivate {
+		if err := seedPrivateState(ap); err != nil {
+			return hash.Hash{}, err
+		}
+	}
+	var content *publish.ContentSet
+	if curated {
+		content = publish.FeedContent()
+	}
+	signed, err := publish.MintRoot(context.Background(), publish.MintOpts{
+		Peer:           ap,
+		Prefix:         prefix,
+		At:             FeedFixtureInstant,
+		AllowWholePeer: allowWholePeer,
+		Content:        content,
+	})
+	if err != nil {
+		return hash.Hash{}, err
+	}
+	return signed.Data.RootHash, nil
 }
 
 // seedFeed authors the pinned 34 entries on ap.

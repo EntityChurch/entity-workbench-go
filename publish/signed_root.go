@@ -166,8 +166,11 @@ func mintSignedRoot(ap *entitysdk.AppPeer, prefix string, entries []store.Locati
 		RootHash: trieRoot,
 		// §3.3a: REQUIRED and MUST end with "/" — a consumer rebuilds
 		// absolute paths as `prefix + relative_key`, and "" would
-		// concatenate into a wrong path rather than fail.
-		Prefix:      publishedPrefix(prefix),
+		// concatenate into a wrong path rather than fail. The peerID is
+		// passed because the empty prefix renders as `/{peer}/`: the
+		// declared shape has to be the shape `trieBindings` keyed under,
+		// four lines above. See [publishedPrefix].
+		Prefix:      publishedPrefix(prefix, peerID),
 		Seq:         prev.Seq + 1,
 		PublishedAt: uint64(at.UnixMilli()),
 		Predecessor: prevHash,
@@ -363,12 +366,47 @@ func priorPublishedRoot(cs store.ContentStore, li store.LocationIndex) (types.Pu
 	return prev, &prevHash
 }
 
-// publishedPrefix normalizes to the §3.3a form: "/" is the universal
-// tree, everything else ends in "/". Mirrors core-go's unexported
-// publishedroot.publishedPrefix.
-func publishedPrefix(prefix string) string {
+// publishedPrefix renders [MintOpts.Prefix] in the §3.3a form: REQUIRED,
+// and MUST end with "/".
+//
+// ⛔ **It MUST render the same one of EXTENSION-TREE §3.3's three
+// admissible shapes that [trieBindings] keyed the trie under.** §3.3's
+// table `[MUST; ruled 2026-08-08]` pairs each spelling with a key space,
+// and the pairing is the whole content of the rule:
+//
+//	"system/"   peer-relative   → keys relative to /{peer}/system/
+//	"/{peer}/"  peer-qualified  → keys relative to /{peer}/
+//	"/"         universal tree  → the trim is a NO-OP, keys FULLY QUALIFIED
+//
+// **The empty prefix is `/{peer}/`, not `/`** — and getting that wrong is
+// `BR-08i-1`, reported by `entity-browser-rust` (`ROUTING-2026-12-08-i`)
+// three months after we shipped it. `Prefix` is peer-relative by contract
+// and `""` means this peer's whole namespace, so `trieBindings` trims
+// `QualifyPath(peerID, "")` = `/{peer}/` and the keys are peer-qualified —
+// shape 2. Declaring `"/"` claimed shape 3, whose keys are fully
+// qualified. A consumer joining `absolute_prefix + relative_key` then got
+// `app/feed/index`, naming no peer, which arrives as a 404 and reads as a
+// withholding origin rather than as our defect.
+//
+// ⚠ **Nothing local could see it.** `NamespacedIndex` resolves a bare path
+// against the local namespace, so the under-qualified path works in the
+// publisher's own store; only a consumer, who has no namespace to supply,
+// is broken by it. Browser-rust's reader had the MIRROR defect — it read
+// `"/"` as *no prefix* and passed a peer-relative key through — so the two
+// bugs cancelled and six corridor gates passed across two
+// implementations. Gate: `TestBR08i_…` in `br08i_published_prefix_test.go`.
+//
+// This NO LONGER mirrors core-go's unexported `publishedroot.publishedPrefix`,
+// which still maps `""` → `"/"`. That is not a defect there and was not
+// routed as one: its publisher only ever publishes a prefix its RootTracker
+// tracks, and `tree.ValidTrackingPrefix` requires a trailing "/", so `""` is
+// never tracked and the branch is unreachable (measured 2026-12-08 —
+// `core/tree/root_tracker.go` `reloadConfigsLocked`, every publish gated on
+// `p.tracker.Root(p.prefix)`). Our `Prefix` is a caller's argument with no
+// tracker in front of it, which is why only this copy could reach it.
+func publishedPrefix(prefix, peerID string) string {
 	if prefix == "" {
-		return "/"
+		return store.QualifyPath(peerID, "")
 	}
 	if strings.HasSuffix(prefix, "/") {
 		return prefix

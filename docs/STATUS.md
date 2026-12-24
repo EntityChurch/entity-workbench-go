@@ -157,6 +157,13 @@ desktop frontend built from that clone passes 231 of 231.
    code: a file's chunking is inside its name and nothing checks that two writers chose the same
    chunking, and the check that was meant to prove the naming works across storage formats cannot
    be run by any implementation in a single process.
+   **One constraint on the fixture set is now measured rather than assumed:** no case in it may be
+   produced by scanning a whole peer. A publication that commits to everything a peer holds also
+   commits to the peer's own start-up records, and those are stamped with the clock — so the same
+   inputs give a different answer on every run. Pinning the content, the keys and the publication
+   time is not enough, because none of them pins the peer. A name for a set of files is a plain
+   function of those files and needs no peer at all, so the fixture set itself is unaffected; what
+   this rules out is cutting any of its values the convenient way.
 9. **This project's files do not yet carry an executable bit or a symbolic link.** Under the same
    convention a file records whether it may run, and a link records its target without following
    it — so a developer's folder of code keeps its programs runnable across devices. Neither is

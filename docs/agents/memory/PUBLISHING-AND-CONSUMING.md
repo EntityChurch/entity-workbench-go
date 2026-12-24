@@ -474,3 +474,66 @@ asks *may this hash be served* (= *have we published it*), this leg asks *do we 
 The two diverged the moment the namespace consult landed, and the symptom was a reader falling
 through its own cache to the publisher's store — caught only because
 `TestRefOutcomes_TheFourLiveRowsAndTheFifthState` asserts the **provenance string**.
+
+## ⛔ A producer-side oracle with a local namespace forgives a qualification defect (2026-12-08)
+
+The finding itself is now a check — `TestBR08i_TheDeclaredPrefixAndTheKeySpaceAreTheSameShape` —
+so what is kept here is the part a gate cannot say.
+
+**The defect, in one line:** `publishedPrefix("")` declared `"/"` (EXTENSION-TREE §3.3's shape 3,
+universal tree, keys **fully qualified**) while `trieBindings` keyed relative to `/{peer}/` (shape
+2). §3.3's table pairs each spelling with a key space and **the pairing is the whole content of
+the rule**; declaring one and keying another is not cosmetic. Reported by browser-rust
+(`BR-08i-1`) three months after we shipped it. Fixed `94fd701`.
+
+**Why no local test could have caught it, which is the durable part.** `NamespacedIndex` resolves
+a **bare** path against the local namespace — core-go's own
+`core/store/namespaced_test.go:476` asserts it in as many words (*"Set via qualified path, get via
+bare path"*). So the under-qualified path `app/feed/index` resolves perfectly in the publisher's
+own store. **The first version of the gate used `ap.RawLocationIndex().Get` as its oracle and
+reported the broken arm CLEAN.** Only a consumer — which has no namespace to supply the missing
+half — is broken by it.
+
+> **The rule to carry:** when the subject under test is *whether a path is properly qualified*,
+> no oracle that can supply the missing qualification is an instrument. Judge the string.
+> Generalizes past paths: an oracle that holds the context the code under test failed to carry
+> will always pass it.
+
+Two more things worth not rediscovering:
+
+- **Our consumer was already correct** (`fetch.AbsolutePrefix`, `fetch/consume.go:813`, since
+  2026-08-20), so the publish was unreadable by **our own reader**. Browser-rust's reader had the
+  mirror defect (`"/"` read as *no prefix*), so **two bugs cancelled and six corridor gates passed
+  across two implementations**. Neither seat could see it from its own fixtures.
+- **The kernel has the same `"" → "/"` branch and it is NOT a defect** (so do not route it):
+  `ext/publishedroot`'s every publish is gated on `p.tracker.Root(p.prefix)`, and
+  `tree.ValidTrackingPrefix` is `HasSuffix(prefix, "/")`, false for `""`. Unreachable. Ours is a
+  caller's argument with no tracker in front of it.
+
+## ⭐ A whole-peer SCANNED publish is not reproducible — never cut a fixture value from one (2026-12-08)
+
+Also now a check: `publish/cmd/crossimpl-feed` prints `reproducible: yes|NO` per cut, computed by
+minting the same cut twice. What is kept here is the **constraint on future fixture work**.
+
+**Four consecutive runs of identical code gave four different trie roots** for the `peer-root`
+cut. A whole-peer scan commits to the peer's own bootstrap artifacts under
+`system/capability/issued/*` and their `system/signature/*`, and those are stamped `time.Now()` at
+mint — `entitysdk/capability_mint.go` `CreatedAt` (ms resolution),
+`entitysdk/identity_bootstrap.go`. **Pinning the seed, the entry set and `At` does not pin the
+peer**: `At` pins `published_at` only.
+
+`feed-only` (narrow prefix) and `peer-root-curated` (curated set) are byte-stable, because both
+exclude those keys. **`peer-root-curated` is the cut to pin a value against** if you need
+peer-root shape with signatures in the committed set.
+
+> ⛔ **No cross-impl corpus case may be cut from a scanned peer tree.** A corpus whose whole point
+> is that two stacks compute the same value independently cannot have a wall clock in its
+> preimage. A file bundle's name is a pure function over entries and needs no peer, so the
+> bundle-name corpus is unaffected — but say so in its manifest rather than leaving it to be
+> found.
+
+**And the reasoning trap this came with.** The `peer-root` root moved right after a producer fix,
+which reads as *the fix moved it*. It cannot: the mint is single-pass and `entries` is snapshotted
+before it, so `Data.Prefix` never reaches `BuildTrie`. **The two stable cuts are what proved the
+fix innocent** — a changed value next to a change is not evidence until something unchanged is
+measured beside it.

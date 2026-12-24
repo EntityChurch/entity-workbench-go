@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/store"
 	"go.entitychurch.org/entity-core-go/core/types"
 
 	"entity-workbench-go/entitysdk"
+	"entity-workbench-go/fetch"
 	"entity-workbench-go/publish"
 	"entity-workbench-go/workbench"
 )
@@ -140,33 +142,47 @@ func publishedOverPeerRoot(t *testing.T, posts int) (pair liveFeedPair, committe
 	}
 	committed = map[string]bool{}
 	for _, k := range walk.Keys() {
-		committed[rejoin(root.Data.Prefix, k)] = true
+		committed[peerRelativeKey(root.Data.Prefix, pair.publisher.PeerID(), k)] = true
 	}
 	return pair, committed, private
 }
 
-// rejoin performs §3.3a's `prefix + relative_key` reconstruction.
+// peerRelativeKey turns one committed trie key into the publishing peer's
+// own peer-relative path — `system/signature/…`, `app/feed/index` — which
+// is the key space every probe in this file and in `a38_…` is written
+// over: the seeded private keys, the `system/signature/` test, and the
+// by-segment histogram all read that way.
 //
-// ⚠ **The universal tree is the one prefix where the concatenation as
-// written is wrong**, and this cost a debugging round. §3.3a spells the
-// universal tree `"/"` and every other prefix without a leading slash,
-// so literal concatenation yields `"/app/feed/index"` for a peer-root
-// publish and `"app/feed/index"` for every other — the same key in two
-// shapes, differing only for the case an implementation is least likely
-// to have a fixture for.
+// **It goes through §3.3's reconstruction and back down, rather than
+// guessing**: resolve the declared prefix to absolute form with the one
+// join we have ([fetch.AbsolutePath]), then drop the peer namespace. That
+// is correct for all three of §3.3's admissible shapes, including a
+// FOREIGN publisher's — shape 3's keys are already fully qualified, so
+// the namespace comes off the key itself.
 //
-// A reader that gets this wrong sees a root that commits to NOTHING it
-// recognises, which presents as an empty publish under a valid
-// signature. That is the identical failure this repo already routed to
-// arch as a reader's-mistakes entry (`ROUTING-2026-09-15-a` §5.3, taken
-// into `GUIDE-APPLICATION-DEVELOPMENT`) — **this is its second instance
-// and a different trigger**: that one was forgetting to add the prefix,
-// this one is adding it exactly as specified.
-func rejoin(prefix, relative string) string {
-	if prefix == "/" || prefix == "" {
-		return relative
-	}
-	return prefix + relative
+// ⚠ **It used to be `rejoin`, a second hand-rolled copy of the join whose
+// special case had been fitted to a bug.** It read:
+//
+//	if prefix == "/" || prefix == "" { return relative }
+//
+// — right, as §3.3 states the universal tree, and also right by accident
+// for our own peer-root publish, which declared `"/"` while keying
+// peer-qualified. When `BR-08i-1` fixed the producer to declare
+// `/{peer}/`, these four probes went red: the only two readers of a
+// published prefix in this repo had been `fetch.AbsolutePrefix` and this,
+// and they did not agree. **One join, one place** — that is the whole
+// lesson, and the reason this helper no longer implements one.
+//
+// The failure it was written against is still live and is why it keeps a
+// comment this long: a reader that mis-joins sees a root committing to
+// NOTHING it recognises, which presents as an empty publish under a valid
+// signature. Routed to arch as a reader's-mistakes entry
+// (`ROUTING-2026-09-15-a` §5.3, taken into
+// `GUIDE-APPLICATION-DEVELOPMENT`); `BR-08i-1` is its third instance, and
+// a producer's rather than a reader's.
+func peerRelativeKey(prefix, peerID, key string) string {
+	_, bare := store.SplitNamespace(fetch.AbsolutePath(prefix, peerID, key))
+	return bare
 }
 
 // TestA36_PeerRootPublishDoesFixAttribution is the arm that says the
@@ -207,9 +223,10 @@ func TestA36_PeerRootPublishDoesFixAttribution(t *testing.T) {
 		t.Fatalf("Walk: %v", err)
 	}
 	for _, k := range walk.Keys() {
-		if strings.HasPrefix(rejoin(root.Data.Prefix, k), "system/signature/") {
+		rel := peerRelativeKey(root.Data.Prefix, narrow.publisher.PeerID(), k)
+		if strings.HasPrefix(rel, "system/signature/") {
 			t.Fatalf("the `app/feed/` publish committed to %q — then the positive arm above proves "+
-				"nothing about the prefix", rejoin(root.Data.Prefix, k))
+				"nothing about the prefix", rel)
 		}
 	}
 }

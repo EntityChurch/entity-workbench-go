@@ -84,7 +84,7 @@ func curatedFeedPublish(t *testing.T, posts int) (pair liveFeedPair, committed m
 	}
 	committed = map[string]bool{}
 	for _, k := range walk.Keys() {
-		committed[rejoin(root.Data.Prefix, k)] = true
+		committed[peerRelativeKey(root.Data.Prefix, pair.publisher.PeerID(), k)] = true
 	}
 	return pair, committed, private
 }
