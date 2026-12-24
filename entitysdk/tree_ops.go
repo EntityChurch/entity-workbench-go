@@ -1,6 +1,7 @@
 package entitysdk
 
 import (
+	"context"
 	"sort"
 	"strings"
 
@@ -70,13 +71,44 @@ func (a *AppPeer) resolveDispatchTarget(path string) (handlerURI, resourcePath s
 // Returns (zero, false) if no binding exists. Path may be local or
 // peer-qualified (see resolveDispatchTarget).
 func (a *AppPeer) Get(path string) (entity.Entity, bool, error) {
+	return a.GetContext(context.Background(), path)
+}
+
+// GetContext is [AppPeer.Get] carrying the caller's context into the
+// dispatch, so that a context-borne dispatch mark reaches the kernel.
+//
+// Additive; `Get` is unchanged — it passes `context.Background()`,
+// which is exactly what every dispatch started from before.
+//
+// # What it is for, and it is not a timeout
+//
+// A bound is one use, but the case it was added for is core `-I`'s
+// `open_connection_only` mark (`handler.ContextOpenConnectionOnly`): a
+// dispatch that may be carried only by a session already open to its
+// target, and otherwise fails `503 no_open_connection` **without
+// dialing**. The mark lives on the context and nowhere else — it is
+// never on the wire — so a read that cannot carry a context cannot be
+// restricted, whatever its caller intended. That is exactly how a
+// documented *"this pass does not dial"* was false here for months: the
+// pass had no way to say so to the layer that dials.
+//
+// Use it for any read made inside a pass whose dialing posture is the
+// caller's to set. `FILES` Amendment 13's timer-started catch-up pass is
+// the first such caller.
+//
+// ⚠ Inherited by sub-dispatches, per core `-I`: a marked read that
+// reaches a local handler which itself reads remotely restricts that
+// read too. That is the property the mark exists for — checking before
+// a pass cannot cover a link that drops during one — and it means a
+// marked context must not be reused for work that is allowed to dial.
+func (a *AppPeer) GetContext(ctx context.Context, path string) (entity.Entity, bool, error) {
 	handlerURI, resourcePath := a.resolveDispatchTarget(path)
 	getReq, resource, err := tree.CreateGetRequest(resourcePath, "entity")
 	if err != nil {
 		return entity.Entity{}, false, WrapError(400, "invalid_request", "build get request", err)
 	}
 
-	resp, err := a.executor.ExecuteOnResource(handlerURI, "get", getReq, resource)
+	resp, err := a.executor.ExecuteOnResourceContext(ctx, handlerURI, "get", getReq, resource)
 	if err != nil {
 		if IsNotFound(err) {
 			return entity.Entity{}, false, nil
@@ -333,6 +365,14 @@ type Entry struct {
 // slash get (core routes that to handleListing). Rows are sorted by
 // name. SDK-OPERATIONS §3.3.
 func (a *AppPeer) List(prefix string) ([]Entry, error) {
+	return a.ListContext(context.Background(), prefix)
+}
+
+// ListContext is [AppPeer.List] carrying the caller's context into the
+// dispatch. See [AppPeer.GetContext] for what that is for — a walk is
+// the other half of a pass, and a pass restricted at its reads and not
+// at its listing is not restricted.
+func (a *AppPeer) ListContext(ctx context.Context, prefix string) ([]Entry, error) {
 	handlerURI, resourcePath := a.resolveDispatchTarget(prefix)
 	listingPath := resourcePath
 	if listingPath != "" && !strings.HasSuffix(listingPath, "/") {
@@ -343,7 +383,7 @@ func (a *AppPeer) List(prefix string) ([]Entry, error) {
 	if err != nil {
 		return nil, WrapError(400, "invalid_request", "build list request", err)
 	}
-	resp, err := a.executor.ExecuteOnResource(handlerURI, "get", getReq, resource)
+	resp, err := a.executor.ExecuteOnResourceContext(ctx, handlerURI, "get", getReq, resource)
 	if err != nil {
 		return nil, err
 	}

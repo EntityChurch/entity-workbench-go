@@ -48,6 +48,7 @@ package shellcmd
 // Every failure after step 4 unwinds what preceded it.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -324,6 +325,17 @@ func (ws *ShellWorkspace) Sync(req SyncRequest) (SyncOutcome, error) {
 // Idempotent by construction: every file goes through the handler's F9
 // content-hash short-circuit, so a second pass transfers no bytes.
 func (ws *ShellWorkspace) Resync(remote, root string) (BackfillResult, error) {
+	return ws.ResyncContext(context.Background(), remote, root)
+}
+
+// ResyncContext is [ShellWorkspace.Resync] carrying the caller's context
+// into every remote read the pass makes.
+//
+// It exists so that a caller can set the pass's **dialing posture** —
+// core -I's `open_connection_only` mark — which is a property of why the
+// pass is running and therefore the caller's to state, not this
+// function's to guess. `CatchUpTriggered` is the caller that does so.
+func (ws *ShellWorkspace) ResyncContext(ctx context.Context, remote, root string) (BackfillResult, error) {
 	if ws == nil || ws.Local == nil || ws.Local.Peer == nil {
 		return BackfillResult{}, fmt.Errorf("workspace has no local peer")
 	}
@@ -358,7 +370,7 @@ func (ws *ShellWorkspace) Resync(remote, root string) (BackfillResult, error) {
 		ws.BlobResolve.RegisterMount(remotePeerID, binding.SourcePrefix, binding.TargetPrefix)
 	}
 
-	return ws.backfill(remotePeerID, binding.SourcePrefix, binding.TargetPrefix,
+	return ws.backfillContext(ctx, remotePeerID, binding.SourcePrefix, binding.TargetPrefix,
 		binding.SubscriptionID), nil
 }
 

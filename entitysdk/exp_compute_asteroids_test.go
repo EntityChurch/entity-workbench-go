@@ -59,6 +59,7 @@ package entitysdk_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -68,6 +69,7 @@ import (
 	"go.entitychurch.org/entity-core-go/core/entity"
 	"go.entitychurch.org/entity-core-go/core/hash"
 	"go.entitychurch.org/entity-core-go/core/types"
+	"go.entitychurch.org/entity-core-go/ext/compute"
 
 	"entity-workbench-go/entitysdk"
 
@@ -2488,18 +2490,50 @@ func astEvalOps(t *testing.T, ap *entitysdk.AppPeer, path string) (int, bool) {
 	}
 	ctx := ap.TestEvalContext()
 	if _, err := computeEvaluate(ent, compute_DefaultMaxOps, ctx); err != nil {
+		astRequireBudgetError(t, path, err)
 		return 0, false // over the default cap — the cliff
 	}
 	lo, hi := 1, compute_DefaultMaxOps
 	for lo < hi {
 		mid := (lo + hi) / 2
 		if _, err := computeEvaluate(ent, mid, ctx); err != nil {
+			astRequireBudgetError(t, path, err)
 			lo = mid + 1
 		} else {
 			hi = mid
 		}
 	}
 	return lo, true
+}
+
+// astRequireBudgetError refuses to let any error but an exhausted op
+// budget be read as one.
+//
+// ⛔ **Earned 2026-12-08.** This helper used to return `(0, false)` for
+// EVERY error, and five `TestExpAsteroids*` tests printed *"over the op
+// cap"*. The actual error was
+// `permission_denied: no authority for tree read` — an authority change
+// in the sibling kernel. The tests were correctly red and **every one of
+// them named the wrong cause**, which is worse than a bare failure: a
+// reader starts tuning op budgets for a capability bug. The binary
+// search below is the same trap one layer down — it treats every error
+// as *"too few ops"*, so a non-budget error walks `lo` to the ceiling
+// and the helper returns a cost that is pure fiction while reporting
+// success.
+//
+// A helper that converts an unknown failure into its own subject is not
+// an instrument. If it is not the budget, stop.
+func astRequireBudgetError(t *testing.T, path string, err error) {
+	t.Helper()
+	// The code, not the text: a ComputeError carries `Code`, and
+	// `ErrBudgetExhausted` is that code's string constant rather than a
+	// sentinel error value, so `errors.Is` does not apply here.
+	var ce *compute.ComputeError
+	if errors.As(err, &ce) && ce.Code == compute.ErrBudgetExhausted {
+		return
+	}
+	t.Fatalf("astEvalOps %s: evaluation failed for a reason that is NOT the op budget, "+
+		"so nothing here is a cost measurement: %v", path, err)
 }
 
 // TestExpAsteroidsF5_OutputPortCost prices the three positions of the

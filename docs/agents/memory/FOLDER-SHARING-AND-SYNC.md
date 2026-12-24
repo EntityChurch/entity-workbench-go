@@ -8,6 +8,81 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
 
 ---
 
+- ⛔⭐ **A TRANSITION WE DID NOT WITNESS IS NOT AN EVENT — 2026-12-08.**
+  `entitysdk.OnPeerLivenessChange` delivers, *by documented design*, "once per already-recorded
+  peer at subscription time so a consumer starts from a complete picture rather than an empty one
+  that fills in." That is right for the renderer it was built for (`PeerLivenessModel`) and
+  **wrong for anything that treats a callback as an event**: the `system/peer/status` namespace is
+  durable, so on a peer with a sqlite store **every launch replays last week's `connected`**. Our
+  new connection-event catch-up trigger fired 250 ms after start-up for a holder nothing was
+  connected to, dialled it, and **made `FILES-RESUMES-WITHOUT-A-LINK` pass for the wrong reason** —
+  found only because the falsifier run (start-up trigger deliberately downgraded) *still passed*.
+  ⇒ **The fix is the subscription's own clock**: capture `uint64(time.Now().UnixMilli())` before
+  subscribing and ignore any record whose `ConnectedAt` *and* `LastSeen` predate it; a zero stamp
+  is history too, because a record with no time witnesses nothing
+  (`shellcmd/catchup.go`, `watchForReachableHolders`). ⭐ *The generalization, and it is not about
+  this one API: a seeded subscription is a read model, and a trigger built on one fires on
+  history. Check whether your watch replays before you treat its callback as a happening — and a
+  gate that passes in its falsifier run is telling you the mechanism you believe in is not the one
+  under test.*
+
+- ⛔⭐ **THE CATCH-UP TIMER DIALLED, FOR MONTHS, WHILE THREE DOCUMENTS SAID IT DID NOT —
+  2026-12-08.** `CatchUp`'s own doc comment said *"It does not dial. `Resync` uses the sync binding
+  and the pooled connection"*; `docs/STATUS.md` listed the FILES A13 requirements as *"the
+  behaviour is green and nothing enforces it"*; and **FILES Amendment 13 cites this tree by file
+  name as the host that built the composition.** All three were wrong in the same direction. The
+  separation was real — `Resync` was the pooled road, `Reconcile` the dialing one — but **nothing
+  enforced it**: a pass is many remote reads of peer-qualified paths (AP11), each goes through
+  `peer.RemoteExecute` → `establishRemote` → `getRemoteConnection`, which **dials on a pool miss**,
+  so a timer pass over a folder whose holder was offline dialled it every interval forever.
+  ⇒ Fixed by `CatchUpTrigger` + `hasOutboundConnection` (not `IsConnected`: a pass makes requests,
+  a dial authorizes the dialer, AP63), gated by
+  `shellboot/files_a13_no_timer_dial_e2e_test.go`. ⭐ *A behavioural claim in a doc comment is a
+  claim about what the kernel does under you, and "we never call the dialing function" is not one
+  of those: the dial is three frames below the function you did call.* ⚠ **It had also been
+  repeated upstream on our behalf** — when another seat writes a normative requirement citing your
+  files, the citation is evidence they believed your prose, not that they measured your code.
+
+- ⭐ **A13-1's mid-pass half is CLOSED, and the fix is a context mark — 2026-12-08, the same day
+  the gap was filed.** It was declared red here for one day. The kernel grew core `-I`
+  (`handler.ContextOpenConnectionOnly(ctx)` / `WithOpenConnectionOnly()` /
+  `OpenConnectionOnlyFrom(ctx)`; `peer.ErrNoOpenConnection`; `503 no_open_connection`), and a
+  marked dispatch — **plus every sub-dispatch it causes on this peer** — uses a session already
+  open or refuses without dialing. Our adoption: `CatchUpTriggered` marks the ctx when
+  `!trigger.MayDial()`, and the ctx reaches **all three** remote reads in a pass
+  (`ListContext` for the walk, `GetContext` per file, `ExecuteWithIncludedContext` for the byte
+  leg). Gate: `TestFilesA13_MidPassIsRefusedByTheMark`, three arms, falsified (mark off ⇒ red).
+  Previous reading, now superseded: *"`establishPoolOnly` means no §10.3 seam, not no dial"* is
+  still true of that mode, and still the thing that would end the investigation with the wrong
+  answer — `-I` is a separate path, not a reinterpretation of it.
+  - ⛔ **Mark ALL the reads or none.** A pass restricted at its file reads but not at its walk,
+    or not at the byte leg, still dials. The read this repo missed for months was the one *inside
+    an extension*, not the one in the loop — a byte leg is dispatched at a LOCAL handler that
+    reads remotely itself, so only a mark on that dispatch's context reaches it.
+  - ⚠ **A refusal is NOT a failure and NOT `Unreachable`.** `entitysdk.IsNoOpenConnection(err)`
+    classifies it; the pass reports `NotAttempted`. Measured with the mark off: the same state
+    yields `500 dispatch_failed … no transport profile`, which the old code called `Unreachable` —
+    a word an operator reads as *"their grant has not arrived, go and fix it"* when there is
+    nothing to fix. **The mark is checked earlier than address resolution**, which is how the two
+    stay distinguishable.
+  - ⛔ **A pass that stops part way must resume at what it FINISHED, not at where the WALK got
+    to.** `nextBackfillCursor` returns the walk's last path when truncated; using it after an
+    early stop skips every file in between, silently and permanently, because the cursor is the
+    only record. Hence `lastProcessed`. **This path is reasoned, not measured** — the gate loses
+    the link before the walk, so the per-file loop never runs; the fixture that would drive it
+    needs a folder past `backfillWalkLimit` with the link dropped between walk and read.
+
+- ⚠ **`entitysdk` cannot register a dial address without opening a connection, and
+  `Disconnect` forgets the address** (`entitysdk/connection.go`: `Disconnect` → `RemoveRemote`,
+  which drops the pooled connection *and* the transport-address entry). So the state A13 is
+  entirely about — **know how to reach a holder, hold no connection to it** — is not constructible
+  through our own exported API: a test can only reach it via the device record plus `Reconcile`.
+  It also means `FILES-NO-TIMER-DIAL`'s at-the-holder count **cannot be the primary instrument**:
+  with the fix disabled the dial dies at address resolution before any socket, so the holder sees
+  nothing and the load-bearing assertion is the follower-side *"the pass looked"*. ⇒ A
+  `RegisterRemoteAddress(peerID, addr)` on `AppPeer` would close both; it is an SDK surface
+  addition, so it is ours. Not built.
+
 - ⛔⭐ **`folder unshare` REVOKED NOTHING, AND EVERY SENTENCE IT PRINTED WAS TRUE — 2026-11-28
   (AP148).** It removed the files-plane share declaration and called **`ApplyDeclaredPolicy`**, the
   *share* path's helper, which deliberately does not remove a policy row. With the unshared folder

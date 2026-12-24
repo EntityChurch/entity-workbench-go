@@ -41,6 +41,7 @@ package shellcmd
 // together, which is the only kind of sharing worth having here.
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -134,11 +135,33 @@ type BackfillResult struct {
 
 	// ListError is why the enumeration failed, verbatim.
 	ListError string
+
+	// NoOpenConnection reports that this pass was restricted to a
+	// connection already open (core -I's `open_connection_only`) and the
+	// connection was not there — either before the first read or, and
+	// this is the case that only the mark can catch, part way through.
+	//
+	// ⛔ It is NOT a failure and MUST NOT be counted as one. Nothing was
+	// attempted over a link that was not up; the pass stopped. The
+	// distinction matters because the mid-pass case was previously
+	// *invisible*: the layer underneath simply re-dialled, so a pass
+	// documented as non-dialling dialled every offline holder on every
+	// interval for months. Turning that into a `Failed` would replace a
+	// silent wrong behaviour with a loud wrong number.
+	//
+	// A pass that recovered some files and then lost the link sets this
+	// AND keeps its counts: both are true, and the cursor advances over
+	// what was processed, so the next run resumes rather than restarts.
+	NoOpenConnection bool
 }
 
 // Complete reports whether the pass covered everything it found.
+//
+// A pass stopped by the absent connection is not complete — it did not
+// cover the folder — which is why NoOpenConnection reads here even
+// though it is not a failure.
 func (r BackfillResult) Complete() bool {
-	return r.Failed == 0 && !r.Truncated && !r.Unreachable
+	return r.Failed == 0 && !r.Truncated && !r.Unreachable && !r.NoOpenConnection
 }
 
 // Summary is a one-line rendering for a surface that has room for one
@@ -191,6 +214,22 @@ func (r BackfillResult) Summary() string {
 func (ws *ShellWorkspace) backfill(
 	remotePeerID, sourcePrefix, targetPrefix, subscriptionID string,
 ) BackfillResult {
+	return ws.backfillContext(context.Background(), remotePeerID, sourcePrefix, targetPrefix, subscriptionID)
+}
+
+// backfillContext is backfill carrying the caller's context into every
+// remote read it makes — the listing, each entity read, and the byte leg
+// dispatched at the local handler.
+//
+// ⚠ **All three, or none.** A pass marked `open_connection_only` at its
+// reads but not at its walk, or at its walk but not at the byte leg, is
+// a pass that still dials: the restriction is only as good as the
+// read it does not reach. That is not a hypothetical ordering worry — a
+// pass is many dispatches, and the one this repo missed for months was
+// the one inside the extension rather than the one in the loop.
+func (ws *ShellWorkspace) backfillContext(
+	ctx context.Context, remotePeerID, sourcePrefix, targetPrefix, subscriptionID string,
+) BackfillResult {
 	var res BackfillResult
 	if ws == nil || ws.Local == nil || ws.Local.Peer == nil {
 		res.Failed++
@@ -210,9 +249,17 @@ func (ws *ShellWorkspace) backfill(
 	res.ResumedAfter = ws.backfillCursor(remotePeerID, sourcePrefix)
 
 	paths, truncated, listErr := ws.walkRemoteFilesAfter(
-		local, remotePeerID, sourcePrefix, res.ResumedAfter)
+		ctx, local, remotePeerID, sourcePrefix, res.ResumedAfter)
 	res.Truncated = truncated
 	if listErr != nil {
+		// The connection this pass was restricted to is not there. Not
+		// Unreachable, which an operator reads as "their grant has not
+		// arrived, go and fix it": there is nothing to fix, the other
+		// machine is simply not connected right now.
+		if entitysdk.IsNoOpenConnection(listErr) {
+			res.NoOpenConnection = true
+			return res
+		}
 		// The BASE prefix failed, so we learned nothing about their
 		// folder. Reported as its own state rather than folded into
 		// Failed, because "one file did not transfer" and "we never saw
@@ -222,14 +269,31 @@ func (ws *ShellWorkspace) backfill(
 		return res
 	}
 
+	// lastProcessed is the cursor's real high-water mark: the last path
+	// this pass FINISHED with. It matters only when the pass stops part
+	// way — see the cursor's own note below — and for a pass that runs to
+	// the end it is the last path either way.
+	lastProcessed := ""
+
 	for _, remotePath := range paths {
 		res.Scanned++
 
-		ent, found, err := local.Get(remotePath)
+		ent, found, err := local.GetContext(ctx, remotePath)
 		if err != nil {
+			// ⭐ The mid-pass case, and the only place it can be seen.
+			// The walk succeeded over a link that then went away, so
+			// this is a pass that genuinely started and genuinely
+			// stopped. Stop the loop rather than count every remaining
+			// file as failed: the cursor below advances over what was
+			// processed, so the next run resumes here.
+			if entitysdk.IsNoOpenConnection(err) {
+				res.NoOpenConnection = true
+				break
+			}
 			res.Failed++
 			ws.noteBackfillError(&res, fmt.Sprintf("read %s from %s: %v",
 				remotePath, shortPeer(remotePeerID), err))
+			lastProcessed = remotePath
 			continue
 		}
 		if !found {
@@ -237,11 +301,17 @@ func (ws *ShellWorkspace) backfill(
 			// subscription is live by now and will carry the deletion
 			// if it matters.
 			res.Skipped++
+			lastProcessed = remotePath
 			continue
 		}
 
-		outcome, err := ws.materializeOne(remotePeerID, remotePath, sourcePrefix, ent, subscriptionID)
+		outcome, err := ws.materializeOne(ctx, remotePeerID, remotePath, sourcePrefix, ent, subscriptionID)
 		switch {
+		case err != nil && entitysdk.IsNoOpenConnection(err):
+			// The byte leg's own refusal. Same reading as the read
+			// above: the file was found, its bytes were not fetched
+			// because there was no link to fetch them over.
+			res.NoOpenConnection = true
 		case err != nil:
 			res.Failed++
 			ws.noteBackfillError(&res, fmt.Sprintf("%s: %v", trimPeerQualified(remotePath), err))
@@ -252,6 +322,13 @@ func (ws *ShellWorkspace) backfill(
 		default:
 			res.Materialized++
 		}
+		if res.NoOpenConnection {
+			// The byte leg refused. `break` inside the switch above
+			// would have left the switch, not the loop — so the stop
+			// is here, where it is a stop.
+			break
+		}
+		lastProcessed = remotePath
 	}
 
 	// Advance the cursor over everything this pass PROCESSED — failures
@@ -265,6 +342,14 @@ func (ws *ShellWorkspace) backfill(
 	// folder under the cap and the second reports everything already
 	// current, which is this flow's only positive confirmation.
 	res.NextAfter = nextBackfillCursor(paths, truncated)
+	if res.NoOpenConnection {
+		// ⛔ The pass stopped before the end of its own segment, so the
+		// walk's last path is NOT where to resume. Advancing to it would
+		// skip every file between where the link died and the end of the
+		// segment — silently, and permanently, because the cursor is the
+		// only record of where to pick up. Resume at what was finished.
+		res.NextAfter = lastProcessed
+	}
 	ws.setBackfillCursor(remotePeerID, sourcePrefix, res.NextAfter)
 
 	sort.Strings(res.Errors)
@@ -283,7 +368,7 @@ func (ws *ShellWorkspace) backfill(
 func (ws *ShellWorkspace) walkRemoteFiles(
 	local *entitysdk.AppPeer, remotePeerID, sourcePrefix string,
 ) ([]string, bool, error) {
-	return ws.walkRemoteFilesAfter(local, remotePeerID, sourcePrefix, "")
+	return ws.walkRemoteFilesAfter(context.Background(), local, remotePeerID, sourcePrefix, "")
 }
 
 type materializeOutcome int
@@ -302,6 +387,7 @@ const (
 // mount table is keyed on the relative part, so a URI built any other
 // way produces a 404 no_mount_for_uri that looks like a routing bug.
 func (ws *ShellWorkspace) materializeOne(
+	ctx context.Context,
 	remotePeerID, remotePath, sourcePrefix string, ent entity.Entity, subscriptionID string,
 ) (materializeOutcome, error) {
 	local := ws.Local.Peer
@@ -328,8 +414,11 @@ func (ws *ShellWorkspace) materializeOne(
 		return materializedSkipped, fmt.Errorf("build notification: %w", err)
 	}
 
-	resp, err := local.Executor().ExecuteWithIncluded(
-		workbench.BlobResolvePattern, "receive", notifEnt, nil,
+	// The context carries this pass's dialing posture into a LOCAL
+	// dispatch whose handler reads the holder's bytes itself — the one
+	// remote read in a pass that is not visible as one at this layer.
+	resp, err := local.Executor().ExecuteWithIncludedContext(
+		ctx, workbench.BlobResolvePattern, "receive", notifEnt, nil,
 		map[hash.Hash]entity.Entity{entHash: ent},
 	)
 	if err != nil {

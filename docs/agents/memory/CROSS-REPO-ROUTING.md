@@ -191,6 +191,20 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
   being followed** — what defeated it is that a tool reporting *"Nothing new"* reads as a completed
   check, and a completed check is the one thing that stops a session looking further. *A default
   view is a filter, and a filter that answers in the grammar of "all clear" is worse than no tool.*
+  ⛔⭐ **AND IT HAPPENED AGAIN THE NEXT DAY, IN THE SESSION THAT HAD JUST WRITTEN THIS ENTRY —
+  2026-12-08, fifth instance.** We ran `inbox` at session start as the entry above instructs, built
+  a feature, and drafted a packet asking core-go a question **arch had already answered an hour
+  earlier**: `ROUTING-2026-12-08-c-entity-browser-rust-YOU-ARE-RIGHT-19-4-IS-STEP-0-…-AND-K-82-HAS-A-HOME`,
+  `To:` browser-rust, `cc:` us, ruling `K-82`'s home and declaring it **a kernel obligation at all
+  three cores**. Caught only because an unrelated `--all` run — done to *write the complaint about
+  this* — put the stem on screen. ⇒ **The habit is not an invocation, it is an ordering: before
+  replying to any seat, list the RULING seat's outbox by date, not just the recipient's.** Three
+  times now the packet that changed our reply was addressed to somebody else. ⭐ *A rule you wrote
+  down yesterday and a default you are reading today are not the same mechanism, and when they
+  disagree the default wins.* Routed as `MS-08c-1`:
+  a routing packet of 2026-12-08
+  — the classification already exists (`--all` marks them `new … (cc)`); only the default view
+  declines to show it, so it is a presentation change, not new logic.
 - ⛔ **A COUNTERPART'S UNMERGED WORK TURNING OUR SUITE RED IS A FACT ABOUT SCHEDULING, NEVER BY
   ITSELF A VERDICT ON WHOSE DEFECT IT IS — 2026-11-25.** We routed *"22 of the 23 `shellboot` reds
   were somebody else's uncommitted work, and from inside the sweep there is nothing to distinguish

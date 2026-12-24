@@ -566,3 +566,71 @@ Data at `.soak-runs/overnight-harvest/` (git-ignored).
 - ⚠ **Measure a growth rate over a span where the rate is allowed to change.** Both errors above —
   the 100× estimate and browser-rust's attribution — come from extrapolating a superlinear shape
   from its flattest segment.
+
+## Naming a set of files — what is inside a name, and what we cannot test (2026-12-08)
+
+Context: `APP-CONVENTION-FILE-BUNDLE` (the file-bundle convention, DRAFT 9, arch `aebb5e3`) makes a
+person's folder, a repository version, a build's input/output and an app payload one model, and
+derives one **bundle name** for any set of them. Read it before touching naming, dedup or `vcs/`.
+
+- ⭐ **A file's chunk parameters are inside any name computed over it, and almost nothing says so.**
+  A bundle entry's `content` is a `system/content/blob` hash, and a blob's hash depends on
+  `chunk_size` and `chunking` — so two writers who chose different chunk sizes for identical bytes
+  produce **different names for the same directory**. The kernel already states the premise in a
+  place nobody looks: `ext/localfiles/statcache.go`, `Lookup`'s comment, keys the racy-clean cache on
+  `chunk_size` *"because different chunk_size would produce a different blob hash on the same
+  content"* (`EXTENSION-CONTENT` Am. 3 §5.5). **And reading the bound blob's own `chunk_size` is
+  right for comparison and fatal for naming:** `workbench/files_file.go` does so deliberately, because
+  a `chunk_size` is a value the *sender* chose, and a `chunk_size` of `0` from another impl is a
+  measured event here. **Whenever you meet a hash derived over files, ask what chunking it assumed.**
+  - ⭐ **RULED the same day (arch `-08-j`, answering our `A-08d-1`; browser-rust hit it too as `H6`).**
+    A new **`W6`**: a `file`'s `content` is the canonical blob. **Naming and holding REFUSE** a bundle
+    that fails it, naming the path; **raising and materializing report and proceed** — the bytes are
+    right, only the name is at stake. **The chunking `MUST` binds whoever WRITES a `file` entry, at
+    the write**, including a write into a kept folder, which is how *"a kept folder produces nothing"*
+    stops contradicting it. **The repair is a write** and is deterministic, so two devices repairing
+    one path converge (`T20`, `T21`). **`storeVerified` is endorsed by name:** keep what you receive
+    as received — holding a writer's records is not naming them.
+  - ⛔ **Derive-to-meet was weighed and REJECTED for the chunking** (it is still the rule for the hash
+    *format*). A name over a canonical chunking the holder does not hold commits to chunks nobody
+    holds: the held prefix would not be rooted at the name, the closure could not be fetched from
+    anyone, and two stored states would answer to one name.
+  - ⛔ **`chunking: 1` is FastCDC, not fixed-size** (`EXTENSION-CONTENT` §3.6; `0` is fixed). A
+    boundary set of `1 MiB` / `1 MiB + 1` is a **fixed-size** chunker's and says almost nothing — we
+    proposed exactly that and browser-rust corrected it. With a 1 MiB target, `min_size` is 256 KiB
+    and `max_size` 2 MiB. Where two chunkers actually part: `0`, `256 KiB`, `256 KiB + 1`; random at
+    `1 MiB ± 1` (the mask normalization boundary); **all-zero at `2 MiB`, `2 MiB + 1`, `5 MiB`**,
+    where no content cut exists so every cut is forced at `max_size`; and ~10 MiB random, where a
+    gear-table divergence shows and nowhere smaller.
+  - ⚠ **A cutover is coming that changes every blob hash once:** `EXTENSION-CONTENT` v3.9 adds `sizes`
+    to the blob, and one chunker (FastCDC 1 MiB) binds every producer of every blob. They travel
+    together. **Compute any name in that shape from the start** or pin every fixture twice. An empty
+    file is `chunks: []` / `sizes: []` — §1.3's *"a single chunk"* was the one sentence that disagreed
+    with §3.2, §3.6.3 and §3.3, and it is fixed.
+- ⛔ **The kernel's home hash format is a PROCESS GLOBAL, so no single Go process can hold two.**
+  *(Ruled on 2026-12-08: `T17` leaves the fold criterion for the first multi-format deployment, and
+  `T9` is driven across two IMPLEMENTATIONS — two processes of one code base would be, in arch's
+  words, "one oracle measuring itself.")*
+  `core/entity/entity.go:32–45` — `var defaultHashAlgorithm` with `SetDefaultHashAlgorithm` /
+  `DefaultHashAlgorithm`; `core/protocol/connect.go:208–214` advertises from the same global; and
+  `core/peer/builder.go`'s **36** `With…` options name no hash, format or algorithm (nor does
+  `entitysdk.PeerConfig`). **This bounds every multi-format test we will ever write**: a check needing
+  two home formats *alive together* (the bundle convention's `T17`) is not expressible here at all,
+  and one needing two home formats *agreeing* (`T9`) is drivable only across two processes or two
+  implementations. Do not plan a cross-format test as a table-driven unit test; it is a cross-process
+  harness or it does not exist.
+- ⭐ **Every cross-stack agreement check in the build chain is the same function.** The spike's P1
+  (*two implementations give one name for one directory*), P3 (*two runs name one output*), the
+  bundle convention's five starred rows, and `SYSTEM-RUNNER` §10 `RN-5` (*one bundle name from an app
+  runner and a host runner*) all compare a bundle name. It is implemented in neither Go nor Rust, arch
+  marks its rules *"authored; not yet exercised"*, **and it is the only part of that design that
+  cannot be corrected later** — a rebuilt reader costs a release, a changed name invalidates every
+  record that cited it. Hence the order: the name function alone, then a fixture corpus two stacks
+  compute independently, then the records. The corpus discipline matters as much as the corpus:
+  **values computed by one impl and confirmed by the other are cohort consistency, not convergence**
+  (`AGENTS-STANDARD.md`'s honesty section), so the manifest carries no hashes and a case is `agreed`
+  only when two independent computations match.
+- ⚠ **`vcs/` is the convention's own §0 counter-example, by name.** DRAFT 9 §0 lists *"one
+  version-control prototype — an implementation-specific type with the whole file inline, unchunked;
+  follows symlinks; no mode."* That is `vcs/add.go`: type `vcs/blob`, `{"bytes": …}` from
+  `os.ReadFile`. The citation is ours, it is accurate, and `WG-08g-1` is the ask to replace it.

@@ -7,6 +7,27 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Fixed
+
+- **A folder's background catch-up no longer opens a connection part way through a pass.** A pass
+  started by a clock was already refused a connection before it began; a pass is many reads, and
+  the layer underneath re-opened the link at the next one without being asked — so the machine
+  that was switched off got dialled anyway, by a pass that reported it had not looked. A folder in
+  that state is now reported as **not looked at**, which is neither a failure nor a problem, and
+  the next pass picks up where this one stopped rather than starting the folder again. *Asking
+  for a folder now* still reaches a sleeping machine at any time; nothing about that changed.
+
+### Added
+
+- **`entitysdk` gains four additions, all of them additive — no existing call changes behaviour.**
+  `AppPeer.GetContext` and `AppPeer.ListContext` are `Get` and `List` carrying the caller's
+  context, `Executor.ExecuteWithIncludedContext` does the same for a dispatch that hands entities
+  to its handler, and `IsNoOpenConnection` reports the one refusal they were added for: a read
+  restricted to a connection that is already open, which found none and so did nothing. *What to
+  do:* nothing, unless you run a background pass that must not open connections — then make every
+  read in it a context-carrying one, including any dispatch to a local handler that reads
+  remotely on your behalf. A pass restricted at some of its reads is not restricted.
+
 ## [0.11.0] — 2026-12-04
 
 The theme is **a person's own folders**: a folder that lives in the peer rather than on a disk,

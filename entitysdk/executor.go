@@ -190,6 +190,22 @@ func (ex *Executor) ExecuteWithIncluded(handlerPath, operation string, params en
 	return ex.executeDispatch(handlerPath, operation, params, resource, included, entity.Entity{})
 }
 
+// ExecuteWithIncludedContext is [Executor.ExecuteWithIncluded] carrying
+// the caller's context, additive and with the no-context form unchanged.
+//
+// It exists for the same reason as [Executor.ExecuteOnResourceContext]
+// and for one case that form cannot cover: a dispatch whose handler is
+// LOCAL but whose work is remote. A folder's byte leg is dispatched at a
+// local handler which then reads the holder's bytes itself, so a mark on
+// this dispatch's context is the only thing that reaches that read —
+// core `-I` has the mark inherited by every sub-dispatch on this peer.
+//
+// The caveats on `ExecuteOnResourceContext` apply unchanged, including
+// that a context cancelled mid-dispatch demotes the peer's liveness.
+func (ex *Executor) ExecuteWithIncludedContext(ctx context.Context, handlerPath, operation string, params entity.Entity, resource *types.ResourceTarget, included map[hash.Hash]entity.Entity) (*Response, error) {
+	return ex.executeDispatchCtx(ctx, handlerPath, operation, params, resource, included, entity.Entity{})
+}
+
 // executeAs dispatches under an explicit caller capability instead of
 // the executor's standing owner self-cap.
 //

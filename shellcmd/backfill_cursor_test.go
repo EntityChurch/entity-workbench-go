@@ -14,6 +14,7 @@ package shellcmd
 // exactly the fixture-omits-the-wrapper trap AP58 is about.
 
 import (
+	"context"
 	"testing"
 
 	"entity-workbench-go/entitysdk"
@@ -58,7 +59,7 @@ func TestWalkRemoteFilesAfter_EmissionIsAscendingPathOrder(t *testing.T) {
 	)
 	ws := NewShellWorkspace(ap, "self", "")
 
-	got, truncated, err := ws.walkRemoteFilesAfter(ap, ap.PeerID(), prefix, "")
+	got, truncated, err := ws.walkRemoteFilesAfter(context.Background(), ap, ap.PeerID(), prefix, "")
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -110,7 +111,7 @@ func TestWalkRemoteFilesAfter_ResumeCoversExactlyTheTail(t *testing.T) {
 	)
 	ws := NewShellWorkspace(ap, "self", "")
 
-	all, _, err := ws.walkRemoteFilesAfter(ap, ap.PeerID(), prefix, "")
+	all, _, err := ws.walkRemoteFilesAfter(context.Background(), ap, ap.PeerID(), prefix, "")
 	if err != nil {
 		t.Fatalf("full walk: %v", err)
 	}
@@ -119,7 +120,7 @@ func TestWalkRemoteFilesAfter_ResumeCoversExactlyTheTail(t *testing.T) {
 	}
 
 	for i, cursor := range all {
-		tail, _, err := ws.walkRemoteFilesAfter(ap, ap.PeerID(), prefix, cursor)
+		tail, _, err := ws.walkRemoteFilesAfter(context.Background(), ap, ap.PeerID(), prefix, cursor)
 		if err != nil {
 			t.Fatalf("resume after %q: %v", cursor, err)
 		}
@@ -163,7 +164,7 @@ func TestBackfillWalk_TwoPassesCoverAnOversizedFolder(t *testing.T) {
 			t.Fatalf("still not finished after %d passes with %d/%d paths seen — "+
 				"the cursor is not advancing", maxPasses, len(seenPaths), over)
 		}
-		paths, truncated, err := ws.walkRemoteFilesAfter(ap, ap.PeerID(), prefix, cursor)
+		paths, truncated, err := ws.walkRemoteFilesAfter(context.Background(), ap, ap.PeerID(), prefix, cursor)
 		if err != nil {
 			t.Fatalf("pass %d: %v", passes, err)
 		}

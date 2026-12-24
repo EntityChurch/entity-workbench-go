@@ -39,5 +39,17 @@ func (a *AppPeer) TestEvalContext() *compute.EvalContext {
 		LocationIndex:         a.store.locationIndex,
 		LocalPeerID:           a.PeerID(),
 		HasContentStoreAccess: true,
+		// ⭐ Required since core -C Am. 1 / core -L landed in the kernel:
+		// "an evaluation with no Capability that is not marked admits by
+		// supplied, created and sealed only." These contexts serve no
+		// principal — the test peer is evaluating its own expressions
+		// over its own tree — which is what PeerOwnAct names.
+		//
+		// Without it every tree read from an expression is
+		// `permission_denied: no capability bound and not the peer's own
+		// act`. Five TestExpAsteroids* tests went red on it, and the
+		// helper reported "over the op cap" for all five; see
+		// astRequireBudgetError.
+		PeerOwnAct: true,
 	}
 }

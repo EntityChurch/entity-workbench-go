@@ -3,7 +3,9 @@ package entitysdk
 import (
 	"errors"
 	"fmt"
+	"strings"
 
+	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -128,6 +130,43 @@ func IsNotFound(err error) bool { return IsStatus(err, 404) }
 // IsForbidden reports whether err is a 403. Per SDK-OPERATIONS §12.3,
 // authorization errors are distinct from other client errors.
 func IsForbidden(err error) bool { return IsStatus(err, 403) }
+
+// IsNoOpenConnection reports whether err is core -I's refusal: the
+// dispatch was marked `open_connection_only` (see [AppPeer.GetContext])
+// and no session was established with its target, so the kernel refused
+// **without dialing**.
+//
+// ⛔ **Do not count this as a failure.** Nothing was attempted. A
+// background pass that treats it as one reports a shut laptop as a
+// broken folder, and an operator who sees that will either act on
+// nothing or stop reading the report. It is *"we did not look"*, the
+// same state a pass reports when it finds no connection before it
+// starts — the difference being that this one can arrive part way
+// through, which is the case a check before the pass cannot cover.
+//
+// # Why it tests three things
+//
+// The refusal reaches a caller by more than one road: as the kernel's
+// own sentinel through a local dispatch, and as a `503` response with
+// code `no_open_connection` when it is produced for a remote target.
+// A classifier that knew only one road would be correct in testing and
+// wrong in a real pass, which is the shape of defect this whole
+// mechanism exists to stop being invisible.
+func IsNoOpenConnection(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, peer.ErrNoOpenConnection) {
+		return true
+	}
+	if CodeOf(err) == "no_open_connection" {
+		return true
+	}
+	// Last road: a response carried as a status with the code only in
+	// the message. Checked last and on the code string alone, which is
+	// the machine-readable half and is not localized.
+	return StatusOf(err) == 503 && strings.Contains(err.Error(), "no_open_connection")
+}
 
 // IsConflict reports whether err is a 409 (CAS failure, merge conflict).
 func IsConflict(err error) bool { return IsStatus(err, 409) }

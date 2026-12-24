@@ -1,6 +1,6 @@
 # entity-workbench-go — status
 
-_Updated: 2026-12-07 · **this release: 0.11.0** (breaking; prepared 2026-12-04) · previous release: 0.10.0 (2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-12-08 · **this release: 0.11.0** (breaking; prepared 2026-12-04) · previous release: 0.10.0 (2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
 > **This file is bounded, and the bound is the point.** It answers four questions and nothing
 > else: *what is this · what does it measure at today · what is open · what is it waiting on.*
@@ -49,12 +49,12 @@ records the decisions behind it.
 
 ## What the tree measures at
 
-**Measured 2026-12-03 against `entity-core-go` 0.11.0, as one tree state, not inferred from a
-previous run.**
+**Measured 2026-12-08 against the `entity-core-go` development tip (not the 0.11.0 release — the
+kernel moved three times that day), as one tree state, not inferred from a previous run.**
 
 | | |
 |---|---|
-| `make test-each` | **11 of 11 suites green**, exit 0 — `sdk 284s · shellboot 431s · shellcmd 374s · programs 207s · publish 157s · workbench 45s · inspect 4s · shell 9s · shellpanel 3s · fetch 3s · bridge 5s` |
+| `make test-each` | **11 of 11 suites green**, exit 0 — `shellboot 467s · shellcmd 380s · sdk 274s · programs 205s · publish 169s · workbench 46s · shell 10s · bridge 5s · shellpanel 5s · inspect 4s · fetch 2s` |
 | shipped binaries | **all five build** — `entity-shell`, `entity-console`, `entity-publish`, `entity-vcs`, `entity-fetch` |
 | desktop frontend | **231 of 231** headless tests (`make gui-test`), built with no layer cache |
 | the kernel's 0.11.0 API moves | **cost this tree no changes** — every move its changelog names had already been absorbed |
@@ -85,6 +85,12 @@ desktop frontend built from that clone passes 231 of 231.
   appears to persist. Use both together.
 - **The first change to a shared folder after a peer restarts** arrives on the next catch-up
   pass rather than immediately; no upper bound is promised. **Pull now** forces it.
+- **A folder whose other machine is switched off is not retried on a clock.** Catching up happens
+  when something real has happened — this app starting, the other machine coming back — and not
+  on a repeating cadence that would try to reach a sleeping laptop every minute. A folder in that
+  state is reported as **not looked at**, which is neither a failure nor a problem. The trade is
+  that if the moment the other machine returns is missed, the folder waits for the next launch.
+  **Pull now** forces it at any time, and never waits for a clock.
 - **A mechanism is unexplained, not closed.** One red run showed a peer's handler still being
   reached after `Close`. The drain that would prevent it was already in place and verifiably
   ordered correctly when that run went red, so the kernel's explanation does not cover it. One
@@ -111,7 +117,11 @@ desktop frontend built from that clone passes 231 of 231.
    read it, which is the failure, not the drafting. Two of its open questions are ours to answer
    if `vcs/` already answers them: whether a commit record keyed by a storage-format-relative
    version hash can be found by a fork on another format, and how a bundle of a subset of a
-   version's paths is named.
+   version's paths is named. **As of 2026-12-08 this is no longer a reading task.** The same
+   document is now what this project has been asked to build a first slice of — hold one
+   repository version, named the way the convention names it — and the two are one act: building
+   it answers both open questions from a measurement instead of from prose, which is the only
+   version of the review that will not be stale again before it is read.
 3. **The soak's disk floor has never been witnessed.** The only instrument here we know to be
    unproven. Needs an idle host, and now has the disk for one.
 4. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, not yet applied:
@@ -121,15 +131,41 @@ desktop frontend built from that clone passes 231 of 231.
 5. **The folder share is not yet written as a share record.** Cheap here, and deliberately
    partial: write the record, do **not** design the discovery half, which depends on a
    convention that is not settled upstream.
-6. **Two new FILES requirements land on us as gates we do not have.** `FILES-NO-TIMER-DIAL` and
-   `FILES-RESUMES-WITHOUT-A-LINK`, from Amendment 13 (2026-12-07), which writes down the
-   dial/observe split **this tree already built** and cites `shellcmd/catchup.go`,
-   `shellcmd/reconcile.go` and `workbench/folder_follow.go` by name. So the behaviour is green and
-   nothing enforces it: the next refactor that puts a dial behind the catch-up timer breaks a
-   normative requirement with every suite passing.
+6. **One path in the catch-up pass is reasoned and not measured.** The requirement it belongs to
+   is closed — a pass started by a clock now reads only over a connection already open, part way
+   through a pass as well as before one, and three tests hold it, one of them proven by running
+   it with the restriction switched off. What is not measured is **resuming a pass that stopped
+   half way through a folder larger than a single pass covers**: it must pick up at the last file
+   it finished, and taking the wrong resume point would skip files silently and permanently.
+   The code takes the right one; no test drives it, because the fixture needs a connection
+   dropped at a precise moment this harness cannot yet express. Named here rather than left to be
+   discovered.
 7. **Entity ids are truncated to 12–14 characters** on every surface except `info`, so a user
    cannot copy a full id out of the product. Rowed since 2026-10-02.
-8. **A `doctor` warning for a fat `.soak-runs/`.** A 12 GB soak directory sat inside the
+8. **One name for a directory of files, agreed by a second implementation before anything rests
+   on it.** A convention settled on 2026-12-08 gives one model for a file wherever it appears — a
+   person's folder, a repository's version, a build's input and output, an application's payload —
+   and derives one name for any set of them. **Four separate agreement checks in the build work
+   now reduce to that one name**: two implementations naming one directory, two builders naming
+   one output, two runners naming one result, a folder and the repository it holds being the same
+   files. It is implemented nowhere yet, and the convention itself records that its naming rules
+   are authored and not exercised. **It is also the one part that cannot be corrected later** — a
+   rebuilt reader costs a release, a changed name invalidates every record that cited it. So the
+   work here is sequenced deliberately: the naming function first, on its own, with a fixture set
+   published in a form another language's implementation can consume; then the records that rest
+   on it. Two findings have been raised against the convention first, both from this tree's own
+   code: a file's chunking is inside its name and nothing checks that two writers chose the same
+   chunking, and the check that was meant to prove the naming works across storage formats cannot
+   be run by any implementation in a single process.
+9. **This project's files do not yet carry an executable bit or a symbolic link.** Under the same
+   convention a file records whether it may run, and a link records its target without following
+   it — so a developer's folder of code keeps its programs runnable across devices. Neither is
+   carried today, and one of the two blockers is below this project: the sync write into a mounted
+   folder replaces the file and then sets a fixed mode, which would clear the bit on a write that
+   changed nothing. Raised where it belongs. The second is a genuine conflict rather than a bug —
+   the mounted-folder road refuses symbolic links deliberately, as containment — and which way
+   that goes is not this project's decision.
+10. **A `doctor` warning for a fat `.soak-runs/`.** A 12 GB soak directory sat inside the
    Avalonia build context and every image build was unpacking it, which is most of why a GUI
    build took thirty minutes. **`.soak-runs/` is correctly gitignored and `git status` was clean
    the entire time** — a clean working tree says nothing about what the build context contains.

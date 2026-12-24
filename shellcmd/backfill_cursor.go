@@ -67,6 +67,7 @@ package shellcmd
 // which is the same shape as the defect above with a different cause.
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"sync"
@@ -165,7 +166,7 @@ func nextBackfillCursor(paths []string, truncated bool) string {
 // remote peer, and a recursive walk over a remote-supplied tree is a
 // stack overflow with someone else's finger on the trigger.
 func (ws *ShellWorkspace) walkRemoteFilesAfter(
-	local *entitysdk.AppPeer, remotePeerID, sourcePrefix, after string,
+	ctx context.Context, local *entitysdk.AppPeer, remotePeerID, sourcePrefix, after string,
 ) ([]string, bool, error) {
 	base := "/" + remotePeerID + "/" + sourcePrefix
 
@@ -189,8 +190,16 @@ func (ws *ShellWorkspace) walkRemoteFilesAfter(
 			continue
 		}
 
-		entries, err := local.List(it.path)
+		entries, err := local.ListContext(ctx, it.path)
 		if err != nil {
+			// A refusal under core -I's mark is the pass's own posture,
+			// not a fact about their folder, and it is returned WHEREVER
+			// in the walk it happens — including from a subdirectory,
+			// which the next branch would otherwise swallow and report
+			// as a short folder.
+			if entitysdk.IsNoOpenConnection(err) {
+				return nil, false, err
+			}
 			// The BASE prefix is special: failing it means we never saw
 			// their folder, and a caller that reports that as "zero files"
 			// states a fact about their machine that it does not have. A

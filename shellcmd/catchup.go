@@ -7,6 +7,9 @@ import (
 	"sync"
 	"time"
 
+	"go.entitychurch.org/entity-core-go/core/handler"
+
+	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
 )
 
@@ -235,8 +238,78 @@ func nextCatchUpInterval(current, passDuration time.Duration, recovered, incompl
 	return catchUpBand.Next(current, passDuration, recovered > 0 || incomplete > 0)
 }
 
+// CatchUpTrigger names WHAT STARTED a pass, because under FILES
+// Amendment 13 (A13-1 [MUST]) the answer decides whether the pass may
+// establish a connection.
+//
+// # Why a pass has to carry this at all
+//
+// A13-1 composes two rules that were previously read separately: a later
+// run MAY be started by a timer **only over a connection already open**,
+// and a run that must dial is started by data exchange's triggers
+// (start-up, a change to what this peer keeps or whom with, a connection
+// event) — which a host's own limit on dialing MUST NOT refuse.
+//
+// One pass body served both here, so nothing could tell them apart, and
+// the half that was documented (`CatchUp` "does not dial") was never
+// enforced: every remote read in a pass goes through the kernel's
+// dispatch, which dials on a pool miss. The trigger is the distinction,
+// carried into the pass rather than inferred from it.
+//
+// # Why the zero value dials
+//
+// The unset trigger behaves as `CatchUpPerson` — it dials. Of the two
+// possible defaults that is the one whose failure mode A13-1's own last
+// sentence forbids being quiet about: a pass wrongly treated as a timer
+// would silently stop catching a folder up after a restart, which is the
+// defect that sentence exists to prevent and which reads as "sync is
+// broken" with nothing in any log. A pass wrongly allowed to dial is
+// caught by the gate (`FILES-NO-TIMER-DIAL`,
+// files_a13_no_timer_dial_e2e_test.go), which is the enforcement point
+// this split is worth nothing without.
+type CatchUpTrigger int
+
+const (
+	// CatchUpPerson is the operator asking: the `catchup` verb, the GUI's
+	// status refresh button. May dial.
+	CatchUpPerson CatchUpTrigger = iota
+	// CatchUpTimer is the supervisor's cadence. MUST NOT dial (A13-1).
+	CatchUpTimer
+	// CatchUpStartup is the supervisor's opening pass. May dial — it is
+	// A13-1's first named trigger and A10-1's restart rule.
+	CatchUpStartup
+	// CatchUpConnectionEvent is a peer becoming reachable. May dial, and
+	// must: it is what completes a run for a holder that dialled in, the
+	// last clause of `FILES-NO-TIMER-DIAL`.
+	CatchUpConnectionEvent
+)
+
+// MayDial reports whether a pass started by this trigger is allowed to
+// establish a connection to a holder it has none to.
+//
+// Only the timer is refused, and only the timer: A13-1's last sentence
+// makes refusing any of the others a violation in its own right.
+func (t CatchUpTrigger) MayDial() bool { return t != CatchUpTimer }
+
+func (t CatchUpTrigger) String() string {
+	switch t {
+	case CatchUpTimer:
+		return "timer"
+	case CatchUpStartup:
+		return "start-up"
+	case CatchUpConnectionEvent:
+		return "connection event"
+	default:
+		return "person"
+	}
+}
+
 // CatchUpResult is what one pass over every sync binding did.
 type CatchUpResult struct {
+	// Trigger is what started the pass. Reported because "nothing was
+	// recovered" means different things for a pass that looked and one
+	// that was not allowed to — see NotAttempted.
+	Trigger CatchUpTrigger
 	// Folders is the number of sync bindings the pass covered.
 	Folders int
 	// Recovered is the number of files this pass actually transferred —
@@ -261,6 +334,24 @@ type CatchUpResult struct {
 	// short, and backing off to the ceiling there is the old defect
 	// wearing the loop's clothes.
 	Incomplete int
+	// NotAttempted is the number of folders this pass deliberately did
+	// not look at because it was timer-started and holds no connection to
+	// the holder (A13-1).
+	//
+	// ⛔ It is NOT a Problem and MUST NOT be rendered as one. "We did not
+	// look" is the honest reading, and an operator who sees a problem row
+	// for a laptop that is simply shut will either act on nothing or stop
+	// reading the problems at all. It is also not a `Failed`: nothing was
+	// attempted, so nothing failed.
+	//
+	// It is the local half of what the cross-implementation design calls
+	// `not_attempted` with `looked: false` — the distinction between
+	// "did nothing, all current" and "did nothing, could not look".
+	NotAttempted int
+	// NotAttemptedPeers are the holders behind NotAttempted, shortened,
+	// so a surface can say WHICH folder is waiting on a connection
+	// rather than only how many.
+	NotAttemptedPeers []string
 	// Problems name folders the pass could not cover, and why.
 	Problems []string
 	// Duration is how long the pass took.
@@ -279,6 +370,12 @@ func (r CatchUpResult) Summary() string {
 	if r.Failed > 0 {
 		s += fmt.Sprintf(", %d failed", r.Failed)
 	}
+	if r.NotAttempted > 0 {
+		// Phrased as what it is — a folder nobody looked at — because the
+		// number is only useful if the reader can tell it from a folder
+		// that was checked and found current.
+		s += fmt.Sprintf(", %d not looked at (no connection to the holder)", r.NotAttempted)
+	}
 	if len(r.Problems) > 0 {
 		s += fmt.Sprintf(", %d problem(s)", len(r.Problems))
 	}
@@ -292,11 +389,41 @@ func (r CatchUpResult) Summary() string {
 // the SAME call and not a parallel implementation, so a fix to one is a
 // fix to both.
 func (ws *ShellWorkspace) CatchUp(ctx context.Context) (CatchUpResult, error) {
+	return ws.CatchUpTriggered(ctx, CatchUpPerson)
+}
+
+// CatchUpTriggered is CatchUp with A13-1's question answered: what
+// started this pass, and may it therefore dial.
+//
+// Every caller that is not the supervisor's timer wants `CatchUp`.
+func (ws *ShellWorkspace) CatchUpTriggered(ctx context.Context, trigger CatchUpTrigger) (CatchUpResult, error) {
 	if ws == nil || ws.Local == nil || ws.Local.Peer == nil {
 		return CatchUpResult{}, fmt.Errorf("workspace has no local peer")
 	}
 	start := time.Now()
-	res := CatchUpResult{}
+	res := CatchUpResult{Trigger: trigger}
+
+	// ⭐ A13-1 [MUST], enforced where it can actually be enforced: core
+	// -I's mark, carried on this pass's context into every dispatch it
+	// makes and every sub-dispatch those cause on this peer. A marked
+	// dispatch uses a session already open to its target or fails
+	// `503 no_open_connection` — without dialing, queueing, consulting
+	// either establishment seam, or writing a peer status.
+	//
+	// This is what the check below could not do. A pass is many
+	// dispatches, some of them made inside extensions, so a host cannot
+	// enforce "do not dial" by looking before it starts: the link can be
+	// up at the check and gone at the fourth read, and the layer
+	// underneath re-opens it without being asked. For months the only
+	// thing standing between a documented "this does not dial" and the
+	// truth was that nobody had measured it.
+	//
+	// ⚠ The mark is NOT on the wire and cannot arrive from one — it is a
+	// local dispatch-context fact. So it restricts what THIS peer does
+	// and makes no claim about the holder.
+	if !trigger.MayDial() {
+		ctx = handler.ContextOpenConnectionOnly(ctx)
+	}
 
 	bindings, problems := workbench.LoadSyncBindings(ws.Local.Peer.Store())
 	res.Problems = append(res.Problems, problems...)
@@ -316,7 +443,29 @@ func (ws *ShellWorkspace) CatchUp(ctx context.Context) (CatchUpResult, error) {
 			break
 		}
 		res.Folders++
-		out, err := ws.Resync(b.RemotePeerID, b.Root)
+
+		// A13-1 [MUST]: a timer-started run may read only over a
+		// connection already open. `hasOutboundConnection` and not
+		// `IsConnected`/`ConnectedPeers` on purpose — a pass makes
+		// REQUESTS, a dial-by-address authorizes the dialer only (AP63),
+		// so their inbound connection in our pool is not a road we can
+		// read over. That distinction is the 2026-09-03 defect; see
+		// hasOutboundConnection's own comment.
+		//
+		// ⚠ This is a check BEFORE the pass, and it is kept even though
+		// the mark above now covers the whole pass — for the REPORT, not
+		// for the restriction. It names the holder in
+		// `NotAttemptedPeers` without spending a dispatch to discover
+		// what we already know, so a surface can say which folder is
+		// waiting on a connection. The mark is the enforcement; this is
+		// the cheap, informative short-circuit in front of it.
+		if !trigger.MayDial() && !ws.hasOutboundConnection(b.RemotePeerID) {
+			res.NotAttempted++
+			res.NotAttemptedPeers = append(res.NotAttemptedPeers, shortPeer(b.RemotePeerID))
+			continue
+		}
+
+		out, err := ws.ResyncContext(ctx, b.RemotePeerID, b.Root)
 		if err != nil {
 			// A peer that is offline is the ordinary case, not a fault:
 			// the next pass covers it. Recorded, not escalated.
@@ -329,6 +478,16 @@ func (ws *ShellWorkspace) CatchUp(ctx context.Context) (CatchUpResult, error) {
 		res.Failed += out.Failed
 		if out.Truncated {
 			res.Incomplete++
+		}
+		if out.NoOpenConnection {
+			// The link went away part way through — the case the check
+			// above cannot see. Counted as a folder we did not look at,
+			// which is what it is: whatever this pass did recover is
+			// already in the counts above, and nothing failed.
+			//
+			// ⛔ Not a Problem and not a Failed. See NotAttempted.
+			res.NotAttempted++
+			res.NotAttemptedPeers = append(res.NotAttemptedPeers, shortPeer(b.RemotePeerID))
 		}
 	}
 
@@ -364,6 +523,12 @@ func (ws *ShellWorkspace) LastCatchUp() (CatchUpResult, bool) {
 // RunCatchUpOnce runs a pass and records it, unless one is already in
 // flight — in which case it reports that rather than stacking.
 func (ws *ShellWorkspace) RunCatchUpOnce(ctx context.Context) (CatchUpResult, bool) {
+	return ws.runCatchUpOnce(ctx, CatchUpPerson)
+}
+
+// runCatchUpOnce is RunCatchUpOnce carrying A13-1's trigger. Unexported:
+// the supervisor is the only caller that needs anything but `person`.
+func (ws *ShellWorkspace) runCatchUpOnce(ctx context.Context, trigger CatchUpTrigger) (CatchUpResult, bool) {
 	ws.catchUp.mu.Lock()
 	if ws.catchUp.running {
 		ws.catchUp.mu.Unlock()
@@ -372,7 +537,7 @@ func (ws *ShellWorkspace) RunCatchUpOnce(ctx context.Context) (CatchUpResult, bo
 	ws.catchUp.running = true
 	ws.catchUp.mu.Unlock()
 
-	res, err := ws.CatchUp(ctx)
+	res, err := ws.CatchUpTriggered(ctx, trigger)
 
 	ws.catchUp.mu.Lock()
 	ws.catchUp.running = false
@@ -392,6 +557,18 @@ func (ws *ShellWorkspace) RunCatchUpOnce(ctx context.Context) (CatchUpResult, bo
 // anything it missed, so without an opening pass those changes wait for
 // the next unrelated write to that path — which may be never.
 //
+// # The three triggers this supervisor owns (FILES A13-1)
+//
+// The opening pass is `CatchUpStartup` and MAY dial; every later pass is
+// `CatchUpTimer` and may not. Alone, those two would strand a folder
+// whose holder was unreachable at start-up and came back later — the
+// timer would skip it forever — so the supervisor also subscribes to
+// peer lifecycle transitions and runs a `CatchUpConnectionEvent` pass
+// when one becomes reachable. That third trigger is not a refinement:
+// it is the last clause of `FILES-NO-TIMER-DIAL` ("on the holder
+// dialing in, the run completes"), and without it the split is a
+// regression dressed as conformance.
+//
 // `base` (<= 0 means DefaultCatchUpInterval) is where the adaptive ramp
 // STARTS, not a rate it holds: the interval drops to MinCatchUpInterval
 // while passes are recovering files and backs off toward
@@ -410,21 +587,42 @@ func (ws *ShellWorkspace) StartCatchUp(ctx context.Context, base time.Duration) 
 	ws.catchUp.interval = base
 	ws.catchUp.mu.Unlock()
 
+	// A13-1's third trigger. Buffered and depth-1-coalescing: a burst of
+	// transitions (a laptop waking, a flapping link) must not queue a
+	// pass each — one pass covers every binding anyway.
+	reachable := make(chan struct{}, 1)
+	stopWatch := ws.watchForReachableHolders(reachable)
+
 	go func() {
 		defer close(done)
 		timer := time.NewTimer(0) // fire immediately
 		defer timer.Stop()
 		interval := base
+		trigger := CatchUpStartup
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
+			case <-reachable:
+				// A connection event. The pass may dial, and the timer's
+				// own schedule is left alone: this is an extra pass, not
+				// a replacement for the next one.
+				if !timer.Stop() {
+					// Drain only if it had already fired, so the select
+					// above does not see a stale tick.
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				trigger = CatchUpConnectionEvent
 			}
-			res, ran := ws.RunCatchUpOnce(ctx)
+			res, ran := ws.runCatchUpOnce(ctx, trigger)
 			if ran {
 				interval = nextCatchUpInterval(interval, res.Duration, res.Recovered, res.Incomplete)
 			}
+			trigger = CatchUpTimer
 			ws.catchUp.mu.Lock()
 			ws.catchUp.interval = interval
 			ws.catchUp.mu.Unlock()
@@ -433,9 +631,71 @@ func (ws *ShellWorkspace) StartCatchUp(ctx context.Context, base time.Duration) 
 	}()
 
 	return func() {
+		stopWatch()
 		cancel()
 		<-done
 	}
+}
+
+// watchForReachableHolders pokes `fire` when a peer becomes reachable,
+// and returns a cancel.
+//
+// It reads `system/peer/status` transitions — the lifecycle signal the
+// whole cohort shares — and not our own connection pool, for
+// PeerLivenessModel's reason: the pool is local plumbing that disagrees
+// with the tree whenever a connection is evicted without a demotion.
+//
+// It deliberately does NOT filter to peers we hold a binding with. A
+// pass covers every binding and costs ~0.24 ms per already-current file,
+// so the filter would buy nothing and would need the binding set read on
+// every transition — a correctness surface for a saving that does not
+// exist.
+func (ws *ShellWorkspace) watchForReachableHolders(fire chan<- struct{}) (cancel func()) {
+	if ws == nil || ws.Local == nil || ws.Local.Peer == nil {
+		return func() {}
+	}
+
+	// ⭐ A TRANSITION WE DID NOT WITNESS IS NOT AN EVENT, and this line is
+	// the whole correctness of the third trigger.
+	//
+	// `OnPeerLivenessChange` delivers, by documented design, "once per
+	// already-recorded peer at subscription time so a consumer starts
+	// from a complete picture" — right for the renderer it was built
+	// for, wrong for a trigger. The status namespace is durable, so on a
+	// peer with a persistent store every launch replays last week's
+	// `connected` as though it had just happened.
+	//
+	// Measured, because the first version of this function did not have
+	// this line: after a restart with no connection to the holder, a
+	// `connection event` pass fired 250 ms after the supervisor started
+	// and dialled — and it did so with the START-UP trigger disabled,
+	// which is how the seed was found. Two things were wrong with that.
+	// It made `FILES-RESUMES-WITHOUT-A-LINK` pass for the wrong reason,
+	// masking the trigger it exists to test. And a dial on every launch
+	// for every peer ever recorded is a cadence that dials, which is the
+	// setting A13-1 says this convention does not turn on.
+	//
+	// The predicate is the subscription's own clock: a record stamped
+	// before we started watching is history. A stamp of zero is history
+	// too — a record with no time is not a witness to anything.
+	since := uint64(time.Now().UnixMilli())
+
+	return ws.Local.Peer.OnPeerLivenessChange(func(l entitysdk.PeerLiveness) {
+		// `Connected()` is a question about the RECORD, not the network,
+		// and that is the right question here: the pass that follows
+		// makes its own attempt and reports what it finds. A transition
+		// to connected is a reason to LOOK, never a claim about reach.
+		if !l.Connected() {
+			return
+		}
+		if l.ConnectedAt < since && l.LastSeen < since {
+			return
+		}
+		select {
+		case fire <- struct{}{}:
+		default: // a pass is already pending; one covers everything
+		}
+	})
 }
 
 // CatchUpInterval is the supervisor's current wait, and whether one is
