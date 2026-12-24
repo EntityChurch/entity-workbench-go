@@ -110,3 +110,39 @@ are in tension and the choice is the operator's:
 ⇒ **Until that is ruled: when you add a citation to a declared doc, add the measurement date and the
 symbol/path beside the SHA**, so the sentence still means something to a reader who cannot resolve
 it. And **run `pins` before a release cut** — not because it gates, but because nobody else will.
+
+### ⭐ 140 of the 224 were resolved without rewriting a single citation, and the lever was not the pins (2026-12-07)
+
+**Measured: `224 of 228` → `84 of 85`.** `docs/STATUS.md`, which carried 140 of them on its own,
+now reports **no findings**. Nothing was scrubbed, re-cited or re-worded.
+
+**What actually happened is that the file stopped publishing the part that had the SHAs in it.**
+`docs/STATUS.md` had grown to 12,068 lines / 855 KB, of which 10,096 lines were 181 dated
+engineering entries — session records, each one measuring a finding against a `dev` tip of ours
+or of a sibling. Those entries were moved verbatim to `docs/archive/status-log/`, declared
+`[[area]] kind = "archive", publishes = false`, and the file that is left is 180 lines.
+
+**The lesson is the one thing worth carrying out of this, and it is not about SHAs.** Both
+dispositions above treat the citations as the defect — scrub them, or re-declare the tree they
+live in. Neither asks the prior question:
+
+> **Was that content ever addressed to the reader it was publishing to?**
+
+It was not. A reader outside this ecosystem has no use for 181 session logs, and the SHAs were
+only the *visible* symptom of that — the measurable one, because a tool existed to count them.
+**The unmeasurable half was worse:** the same file's undated lower half asserted
+`Maturity: v0.8.0 research preview` and pointed at an August handoff as *"the current tip"* on
+the day 0.11.0 was prepared, and no instrument anywhere reported that, because nothing counts a
+sentence that has quietly gone false. ⇒ **When a declared document trips a publication check in
+volume, ask whether the whole section belongs on the published surface before you edit any of
+its citations.** The 84 that remain are in `docs/architecture/` and `docs/agents/memory/`, which
+*are* addressed to a reader and where disposition 1 or 2 still applies and is still the
+operator's.
+
+**Rule (5) above is what should have caught this and did not**, which is worth being plain
+about: it is stated in this very topic, it was *written to be applied to `docs/STATUS.md`*, and
+the file went on accumulating coordination bookkeeping for four months anyway. A rule with no
+enforcement point does not count — and `pins` was the accidental enforcement point, firing on a
+proxy. **The enforcement point now is the size bound declared in `docs/STATUS.md`'s own header
+and in `AGENTS.md`:** at 180 lines against a 400-line budget, the next session that tries to
+append a session log to it has to notice.

@@ -118,7 +118,20 @@ reach it.
   `docs/architecture/GUIDE-AVALONIA-PANEL-PATTERNS.md` (P0–P7, new panels lift these) +
   `TESTING-STRATEGY.md` + `LOGGING-CONVENTIONS.md`.
 
-Session start: read the charter → the substrate model → the memory topic for your area →
+**Session start, FIRST — before the charter, before any file: run `../meta-tools/inbox`.** It
+lists the packets addressed to us that our `docs/status/TRACKER-<sender>.md` ledgers do not
+record yet. Read each, then record what you decided with
+`../meta-tools/inbox ack <packet> read|acting|answered|declined|filed` (`--by <your reply's
+stem>` for *answered*, `--note` for the rest). **Run it again before you close.** Send with
+`../meta-tools/outbox new <repo> <slug>`, and `../meta-tools/outbox` lists what we sent that the
+recipient has not recorded. `[meta ROUTING-2026-12-06-i]`
+> **Why this is first and not a footnote.** On its first run it found **15** unrecorded packets,
+> and one of them — `meta ROUTING-2026-08-27` — carried three asks on this seat that had gone
+> **102 days** unexecuted, one of which had roughly doubled in cost while it sat. Delivery was
+> never the failure; **enumeration** was. A packet nobody enumerates is a packet nobody received,
+> and this tree had no tracker for the meta seat at all until 2026-12-07.
+
+Then: read the charter → the substrate model → the memory topic for your area →
 anything newer than the point `docs/STATUS.md` records as last read, and update that marker. A
 specification change that moves a *table*, a *default*, or a **MUST** is read the same session it
 is found, **before feature work** — it has twice been the case here that a landed spec change sat
@@ -245,8 +258,43 @@ an omission is an act of deletion against anything already public. Read
 
 **Don't synthesize project state from `git log` or top-down code reading** — use the framework +
 `docs/STATUS.md` + the newest `docs/status/HANDOFF-*`. **There is no roadmap doc and there has
-never been one.** "What's next" lives in the newest handoff's recommended-order section and in
-`STATUS.md`'s "Waiting on"; one direction doc per topic covers the rest.
+never been one.** "What's next" lives in `STATUS.md`'s "What is open", in the newest handoff's
+recommended-order section, and in what `../meta-tools/inbox` lists; one direction doc per topic
+covers the rest.
+
+### ⛔ `docs/STATUS.md` is BOUNDED — ≤ 400 lines, and prose comes out before new prose goes in
+
+It answers four questions and no others: *what is this · what does the tree measure at today ·
+what is open · what is it waiting on.* **A session's account of itself is not one of them.**
+
+**On 2026-12-07 it was 12,068 lines / 855 KB and its own first page had to tell a reader where to
+start** (*"STARTING WORK? Read §96 first"*). 181 dated engineering entries moved verbatim to
+`docs/archive/status-log/`; what was left, rewritten, is 180 lines. Two things that growth had
+cost us, both of which a reader hits and no gate reported:
+
+- **Its undated lower half had been false for four months.** It asserted
+  `Maturity: v0.8.0 research preview` and named an August handoff as *"the current tip"* on the
+  day 0.11.0 was prepared. **An undated section that goes stale is worse than a dated one** — the
+  date is the only thing that would have warned anybody.
+- **It published 140 of this repo's 224 unresolvable commit citations**, more than every other
+  declared document combined. Moving it fixed them without rewriting one: `224 → 84`. The lesson
+  is in `docs/agents/memory/DOCS-AND-PUBLICATION.md` and it is *not* about SHAs — **when a
+  declared doc trips a publication check in volume, ask whether the section belongs on the
+  published surface at all before you edit a citation.**
+
+**So: four homes, and the filing is the discipline.** A session log → `docs/status/HANDOFF-*`.
+A durable finding → `docs/agents/memory/`. What a counterpart owes us, or we them →
+`docs/status/TRACKER-<seat>.md`, written by `../meta-tools/inbox ack`. Only the four questions
+above → `docs/STATUS.md`. **Three of the four used to also land in `STATUS.md`. That is what made
+it unreadable, and appending to it is the failure mode, not the habit.**
+
+> **And the handoff is not a session's deliverable.** We wrote 87 handoffs and packets in
+> November — 1,039 KiB of prose, against roughly 585 KB of production Go over the same span —
+> while the owed list did not move: a review we owe upstream went from draft 1 to draft 5 unread,
+> and three corrections accepted in August sat 102 days. **Writing the account is cheap and
+> legible; clearing an owed item is neither.** Write the handoff when a reader needs it, and
+> prefer ending a session having cleared something from `STATUS.md`'s "What is open" over ending
+> it having described what you did.
 
 ## Boundaries — do NOT modify
 

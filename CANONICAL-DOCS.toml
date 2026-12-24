@@ -58,6 +58,27 @@ path      = "docs/archive/outbox"
 kind      = "archive"         # dated BY DESIGN; does not age out
 publishes = false
 
+# The historical body of docs/STATUS.md, moved out of it on 2026-12-07 verbatim:
+# 181 dated engineering entries, plus the undated standing sections that had been
+# false for four months. Declared `archive` and NOT published, deliberately, and
+# it is the same act in both directions:
+#
+#   * docs/STATUS.md publishes, and rule (5) of the category memory topic says
+#     the rolling log is about THIS project. The log carried four months of
+#     coordination bookkeeping, other seats' ask ids and `dev` tips — none of
+#     which is a stranger's business, and the tips resolve to nothing for them.
+#   * It is therefore also the fix for the largest single instance of the pin
+#     defect that topic records: of 228 unreachable commit citations on the
+#     published surface at the 2026-12-03 measurement, docs/STATUS.md alone
+#     carried 140. They did not need rewriting; they needed to stop publishing.
+#
+# Dated prose deeper than a top-level doc root is invisible to the release filter
+# and would otherwise PUBLISH, which is why this is an [[area]] and not nothing.
+[[area]]
+path      = "docs/archive/status-log"
+kind      = "archive"         # dated BY DESIGN; history, read by search
+publishes = false
+
 [[area]]
 path      = "docs/agents/memory"
 kind      = "memory"          # the accumulated findings, by topic

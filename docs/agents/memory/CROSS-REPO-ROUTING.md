@@ -173,6 +173,24 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
   question: *is the thing I am about to build still the current answer?* Checking which
   `proposals/` subdirectory a draft sits in answers it in one command.
 
+- ⛔⭐ **`../meta-tools/inbox` LISTS `To:` AND NOT `cc:`, SO THE TOOL THAT REPLACED THE SCAN
+  RE-CREATES THE EXACT FAILURE THE TWO ENTRIES ABOVE RECORD — 2026-12-07, fourth instance.**
+  Mid-session, writing our review of browser-rust's exchange model, `inbox` said **"Nothing new"**.
+  It was right about its own question and wrong about ours: arch had published
+  `ROUTING-2026-12-07-j-entity-browser-rust-THE-MODEL-REVIEWED-MODE-IS-INTENT-TIMES-AUTHORITY-…`
+  hours earlier — `To:` browser-rust, `cc:` us — **ruling on the very document we were reviewing**,
+  landing FILES Amendment 13, and citing three of our files by name at our own tip as the built
+  instance of the rule. It was found by reading **arch's git log**, not by any inbox view.
+  Had we sent without it we would have presented as new findings two things arch had already ruled,
+  and credited to us. ⇒ **`inbox` answers *what am I on the hook for*, which is not *what has been
+  decided about my subject*.** The remedies: **`inbox --all` is the enumeration** (it reported `18
+  you are only cc'd on` on the same run, as a count with no listing), and for any live cross-seat
+  design, **read the ruling seat's `git log --oneline --since` for the subject by name before
+  answering a review request.** Arch's commit subjects state the rulings in full; one command
+  surfaced all of it. ⚠ **The prose rule for this was already written twice in this file and was
+  being followed** — what defeated it is that a tool reporting *"Nothing new"* reads as a completed
+  check, and a completed check is the one thing that stops a session looking further. *A default
+  view is a filter, and a filter that answers in the grammar of "all clear" is worse than no tool.*
 - ⛔ **A COUNTERPART'S UNMERGED WORK TURNING OUR SUITE RED IS A FACT ABOUT SCHEDULING, NEVER BY
   ITSELF A VERDICT ON WHOSE DEFECT IT IS — 2026-11-25.** We routed *"22 of the 23 `shellboot` reds
   were somebody else's uncommitted work, and from inside the sweep there is nothing to distinguish
