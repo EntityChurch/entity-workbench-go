@@ -469,6 +469,19 @@ func TestT14_TheTwoNamingCasesAreDifferentBundles(t *testing.T) {
 		t.Errorf("an empty bundle's name is %s, want the empty-root node %s", empty, want)
 	}
 
+	// ⛔ **And pinned absolutely, because the comparison above cannot see a
+	// format mistake.** Both sides route through the same trie build, so a
+	// build that authored the empty root in the wrong format would move both
+	// and still agree — the shape that let a publisher and its own reader
+	// cancel each other's bug for three months (2026-12-08). The literal is
+	// the floor's empty root: leading `00` is the `ECFv1-SHA-256` format
+	// byte, and a non-floor value fails here even when it is self-consistent.
+	const emptyRootFloor = "006a22fe736e2fc785166138fc5694b508f1df0c0db87746e9e89a62253ac94997"
+	if got := fmt.Sprintf("%x", want.Bytes()); got != emptyRootFloor {
+		t.Errorf("the empty-root name is %s, want the ECFv1-SHA-256 floor's %s — §2.2 pins the name to the floor, so this value does not move with the home format",
+			got, emptyRootFloor)
+	}
+
 	// A bundle that IS one directory entry is refused: §2.2's second case
 	// is one file or one link.
 	if rep := filebundle.Check(filebundle.NewEntry(mustDir(t))); rep.OKToMaterialize() {

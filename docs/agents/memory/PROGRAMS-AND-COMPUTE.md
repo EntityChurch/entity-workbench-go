@@ -93,3 +93,44 @@ The programs/ track, the input-port contract, determinism, and the Axis-1 admiss
   `cv9a-map-depth-exceeded-contains`, `worked/value-error/*`) — **it catches the AP43 bug in five
   vectors**, measured by re-running it against the pre-fix engine. Our home-grown 300-case fuzz
   found three cases and no cause; this corpus names them. **Reach for it first.**
+
+---
+
+## Authority follows the code's source — and it killed our recursion toolkit (2026-12-09)
+
+**`EXTENSION-COMPUTE` 3.41 §4.8 is a `MUST` and it is already enforced at the Go kernel.** An
+expression an evaluation reads through `compute/lookup/tree` is evaluated **with no authority and
+in an empty scope**; a closure runs with the applying frame's authority only if its content hash
+is in the evaluation's authorized set, which holds what *this* evaluation built from supplied
+code. The practical consequence for anything built here: **a lambda fetched from a path does not
+run.** It fails `not_found: Cannot resolve hash for closure body` — note the error names the
+*body*, not the lambda, which is why it reads like a storage fault and not an authority one.
+
+**What it cost us.** `entitysdk.LowerRecurse` tied its fixpoint through the tree, so the function
+and both mutual-recursion tests went red the day the kernel landed the rule, with a green
+`make test-each` from the day before. The replacement is **self-application**: the lambda takes
+itself as its first parameter, bound in a `Let` at the entry, so every reference is by scope or by
+content hash from the root. `entity-core-go`'s `worked/recurse/tail-sum` vector is the canonical
+shape, and its depth budget is deliberately small (16, against a 5-deep recursion) so **TCO is
+observable rather than assumed** — copy that trick, a budget big enough to hide the difference
+makes a recursion vector prove nothing.
+
+**Three things worth carrying that the fix itself does not encode:**
+
+- ⛔ **Arch's `STAGE-0-FLOOR-AND-GENOME-BOOTSTRAP` §4 gate-1 answer is superseded by arch's own
+  spec, and the inversion is counter-intuitive.** Gate 1 reasoned: a hash cannot contain itself,
+  so mutual reference *must* go through a path, therefore path-mediated mutual recursion is fine
+  and "path-mediated references float" free of build order. The premise is right and the
+  conclusion is now backwards — the alternative to a hash cycle is a **parameter**, not a path, and
+  **build-order independence goes with the tree read.** Two mutually recursive functions were
+  independently buildable in either order; they now have to be built in one expression. If you
+  find a doc or test resting on "path-mediated references float", it is pre-3.41.
+- **A sibling's commit can break our exported SDK surface with no packet involved.** The break
+  arrived as `../entity-core-go` moving its HEAD, since every `go.mod` here `replace`s onto the
+  working tree. A green sweep has a **shelf life measured against the sibling's HEAD**, so after
+  any gap, `git log` the sibling before trusting yesterday's table.
+- **Keep a falsifier for a rule you obey.** `TestMutualRecursion_TreeMediatedIsRefused` builds the
+  forbidden shape and asserts it does *not* answer. Without it the rewrite proves only that a new
+  shape works, and a peer that still ran the old one would pass silently — which is the state the
+  tree was in for however long the draft sat. It asserts on the **value, not the status**: the
+  refusal arrives as `200` carrying a compute error.

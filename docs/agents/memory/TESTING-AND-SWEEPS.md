@@ -896,3 +896,20 @@ fixtures usually survives a change that moves both.
 **And one honest-reporting shape:** the pending pins say *why*, and the test asserting they are
 pending is written to **fail when the shape lands** — the failure is the signal to compute. A
 pending entry with no stated reason reads as an oversight and gets filled in by somebody.
+
+---
+
+## `make test-each` reports the truth; a pipe can throw it away (2026-12-09)
+
+⛔ **Never pipe a sweep through `tail`/`grep` without `set -o pipefail`.** `make test-each 2>&1 |
+tail -40` reports the exit status of `tail`, which is **0**, and the agent harness recorded
+*"completed (exit code 0)"* for a run whose own last two lines were `make: *** Error 1` /
+`Error 2`. The sweep was honest — `sdk FAIL` was printed in its table, the Makefile propagated
+non-zero, and `.test-logs/sdk.log` held the three failures. The *measurement* was lossy.
+
+This matters more than a shell footnote because of what the surrounding habit is: this file's
+whole point is *"read before quoting any failure count,"* and the counts here are usually read
+from a pipeline. A pipeline that cannot go red is the same class of instrument as the oracle that
+reported a broken publish arm clean (`BR-08i-1`): it answers, it answers cheaply, and it cannot
+say no. **Either `set -o pipefail`, or read `.test-logs/` and the printed table rather than the
+exit code** — and prefer the table, since it names *which* suite.

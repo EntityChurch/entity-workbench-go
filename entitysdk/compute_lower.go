@@ -18,7 +18,6 @@ package entitysdk
 // keep call sites short and the layering honest.
 
 import (
-	"context"
 	"fmt"
 	"sort"
 )
@@ -305,82 +304,119 @@ func LowerCompare(cb *ComputeBuilder, intent NumericIntent, op string, left, rig
 	return cb.Compare(op, left, right)
 }
 
-// LowerRecurse builds a recursive lambda + its first invocation via
-// closure-mode apply (ApplyClosure). It is the **tree self-reference**
-// fixpoint of GUIDE-CORE-COMPUTATIONAL-ARCHITECTURE §8.2/§9: store the
-// lambda at a stable tree path; the body references that same path
-// via LookupTree to call itself; the evaluator's TCO trampolines
-// tail-position self-calls without consuming evaluator depth.
+// Recur builds a self-recursive call inside a LowerRecurse body. It
+// threads the `self` argument for you, and that is its whole purpose:
+// under EXTENSION-COMPUTE §4.8 the recursive call must carry the
+// function itself, and a body that forgets to pass `self` fails at the
+// FIRST recursive step — not at build time — with the next frame having
+// no function to apply. Making the threading unrepresentable-wrong is
+// cheaper than documenting it.
+type Recur func(args map[string]*Builder) *Builder
+
+// SelfParam is the scope name LowerRecurse binds the recursive function
+// to inside its own body. It is reserved: `params` may not contain it.
+const SelfParam = "self"
+
+// lowerRecurseFn is the let-binding name LowerRecurse uses for the
+// lambda at the entry site. Internal — a caller never writes it.
+const lowerRecurseFn = "__recurse_fn"
+
+// LowerRecurse builds a recursive function and its first invocation as
+// the **self-application fixpoint**: the lambda takes itself as its
+// first argument, so every reference in the program is by scope or by
+// content hash from the root, and the whole expression is *supplied
+// code* that runs with the caller's authority.
 //
-// ⛔ **This comment used to call it "the pure-hash fixpoint pattern",
-// and it is not one** — `self` is `LookupTree(lambdaPath, false)`, a
-// read through the tree, not a reference by hash. Corrected 2026-12-08
-// after `entity-system-architecture` cited the line while reviewing this
-// function against a COMPUTE draft (`WG-08p-1`). The distinction is not
-// pedantic and the wrong word hid the thing that matters:
+// The returned builder is, in IR terms:
 //
-// ⚠ **Whoever can write `lambdaPath` gets code run with the authority of
-// whoever evaluates the program.** The draft's rule is that code which
-// arrives as data runs with no authority — an expression bound at a path
-// an evaluation reads is evaluated in a frame without authority and in an
-// empty scope, so a tree-read lambda's body never runs at all. Under it,
-// **this function and path-mediated mutual recursion both stop working**,
-// and the replacement is self-application: the lambda takes itself as its
-// first argument, so every reference is by hash or scope and the whole
-// program is supplied code running with the caller's authority.
+//	let __recurse_fn = λ(self, params...) body
+//	in  __recurse_fn(self = __recurse_fn, initial...)
 //
-// Not changed yet, deliberately: the draft is a draft, nothing is owed by
-// a date, and `LowerRecurse` is EXPORTED SDK API — so redefining it is a
-// break against this repo's declared public surface and wants a release
-// boundary rather than a quiet edit. What is fixed here is the sentence
-// that described the current behaviour wrongly.
+// ⛔ **BREAKING, 2026-12-09 — this function used to tie the fixpoint
+// through the tree, and that shape no longer runs anywhere.** It stored
+// the lambda at a caller-chosen path and had the body call itself via
+// `LookupTree(lambdaPath)`. `EXTENSION-COMPUTE` 3.41 §4.8 (*Authority
+// follows the code's source*, `[MUST]`, Active as of 2026-12-09) makes
+// an expression that an evaluation reads through `compute/lookup/tree`
+// evaluate **with no authority and in an empty scope**, so a tree-read
+// lambda's body does not resolve at all. Measured, not inferred: against
+// `entity-core-go` at `38e654a1` the old shape returned
+// `not_found: Cannot resolve hash for closure body: …` at every depth,
+// the base case included.
 //
-// The toolkit handles the fixpoint-bootstrap knot ("need the hash to
-// build the body, need the body to build the hash") mechanically.
-// Resolves the gap left open in workbench's original H.2 toolkit per
-// PROPOSAL-COMPUTE-RECURSION-AND-SUM-TYPES §2.
+// **The old `ctx` and `lambdaPath` parameters are gone rather than
+// ignored, and a compile error is the honest form of that.** The path is
+// no longer part of the mechanism; a caller who kept passing one would
+// otherwise be handed silently different semantics. Nothing stores the
+// lambda separately now — the caller's own `Build` (typically inside
+// `RegisterComputeHandler`) writes the whole DAG, and the lambda is
+// reached from the root by content hash, which is what §4.8 clause 1
+// requires of supplied code.
+//
+// The security property behind the rule is reason to want this shape
+// independently of conformance: under the old one, **whoever could write
+// `lambdaPath` got code run with the authority of whoever evaluated the
+// program.** There is no such path now.
+//
+// Tail position still matters, and for the same reason as before. The
+// self-call is a closure-mode `compute/apply`, so the evaluator's TCO
+// trampoline iterates a tail-position recursive call without consuming
+// evaluator depth; a non-tail shape (`n * fact(n-1)`) exhausts the depth
+// budget instead.
 //
 // Parameters:
-//   - ctx        — context for the lambda's Build call
-//   - lambdaPath — tree path where the recursive lambda is materialized;
-//     `self` inside body resolves to LookupTree(lambdaPath, false).
-//     Caller chooses the path; it must be stable across builds for
-//     the recursion to be reachable.
-//   - params     — names of the lambda's parameters
-//   - body       — Go callback receiving (self, params...) builders;
-//     returns the body expression. `self` is a LookupTree pointer at
-//     lambdaPath; call it via cb.ApplyClosure(self, args).
+//   - ap      — the peer whose ComputeBuilder assembles the IR.
+//   - params  — the recursion's own parameter names, NOT including
+//     `self`, which LowerRecurse adds as the first parameter.
+//   - body    — receives `recur` (which threads `self`) and one *Builder
+//     per name in `params`, in order; returns the body expression.
+//   - initial — the first invocation's arguments. The keys MUST be
+//     exactly `params`: a param with no initial argument is unresolvable
+//     in scope at eval time, so it is refused here instead.
 //
-// Returns: a *Builder for an ApplyClosure invoking the recursive
-// lambda. Caller decides how to invoke (provide initial-args via the
-// returned builder's invocation context, or compose into a larger IR).
-// The lambda itself is materialized at lambdaPath as a side-effect
-// of LowerRecurse — the toolkit handles the "build the body, then
-// store the lambda" sequencing.
+// Example — tail-recursive factorial, as a handler's own expression:
 //
-// Example — factorial:
-//
-//	expr := entitysdk.LowerRecurse(ctx, ap, "app/recurse/factorial",
-//	    []string{"n"},
-//	    func(self, n *entitysdk.Builder) *entitysdk.Builder {
+//	expr, err := entitysdk.LowerRecurse(ap, []string{"n", "acc"},
+//	    func(recur entitysdk.Recur, args ...*entitysdk.Builder) *entitysdk.Builder {
+//	        n, acc := args[0], args[1]
 //	        return c.If(
 //	            c.Compare("eq", n, c.Literal(uint64(0))),
-//	            c.Literal(uint64(1)),
-//	            c.Arithmetic("mul", n,
-//	                c.ApplyClosure(self, map[string]*entitysdk.Builder{
-//	                    "n": c.Arithmetic("sub", n, c.Literal(uint64(1))),
-//	                })),
+//	            acc,
+//	            recur(map[string]*entitysdk.Builder{
+//	                "n":   c.Arithmetic("sub", n, c.Literal(uint64(1))),
+//	                "acc": c.Arithmetic("mul", n, acc),
+//	            }),
 //	        )
+//	    },
+//	    map[string]*entitysdk.Builder{
+//	        "n":   c.Field(c.LookupScope("params"), "n"),
+//	        "acc": c.Literal(uint64(1)),
 //	    })
 //
-// Invocation at the lambdaPath site (e.g. via compute aggregate or as
-// a registered handler's expression_path) supplies the initial param.
-func LowerRecurse(ctx context.Context, ap *AppPeer, lambdaPath string, params []string, body func(self *Builder, args ...*Builder) *Builder) (*Builder, error) {
+// The returned builder IS the handler's expression. There is no separate
+// entry wrapper to write, and so no second tree path for one to read
+// through — which is what the old call sites actually got wrong.
+//
+// Mutual recursion takes the same shape and is deliberately NOT a
+// variant of this function: bind both lambdas in one `Let` and pass both
+// to each as parameters (worked, with a falsifier, in
+// `compute_mutual_recursion_test.go`). ⚠ **Build order stops being free
+// when you do.** Under the old tree-mediated shape the two lambdas could
+// be built and registered independently, in either order, because each
+// resolved the other at eval time; self-application puts them in one
+// expression, so the freedom goes with the tree read.
+//
+// The toolkit still handles the fixpoint-bootstrap knot ("need the hash
+// to build the body, need the body to build the hash") mechanically, and
+// resolves the gap left open in workbench's original H.2 toolkit per
+// PROPOSAL-COMPUTE-RECURSION-AND-SUM-TYPES §2 — the knot is now untied
+// by `self` being a parameter rather than by an indirection through a
+// mutable namespace.
+func LowerRecurse(ap *AppPeer, params []string,
+	body func(recur Recur, args ...*Builder) *Builder,
+	initial map[string]*Builder) (*Builder, error) {
 	if ap == nil {
 		return nil, fmt.Errorf("LowerRecurse: nil AppPeer")
-	}
-	if lambdaPath == "" {
-		return nil, fmt.Errorf("LowerRecurse: empty lambdaPath")
 	}
 	if len(params) == 0 {
 		return nil, fmt.Errorf("LowerRecurse: at least one param required")
@@ -388,44 +424,66 @@ func LowerRecurse(ctx context.Context, ap *AppPeer, lambdaPath string, params []
 	if body == nil {
 		return nil, fmt.Errorf("LowerRecurse: nil body function")
 	}
+	for _, p := range params {
+		if p == SelfParam {
+			return nil, fmt.Errorf("LowerRecurse: param %q is reserved — LowerRecurse binds the function itself to that name and supplies it as the first parameter", SelfParam)
+		}
+	}
+	// An initial argument set that does not match `params` exactly is a
+	// runtime scope failure deep inside an evaluation; name it here,
+	// where the caller is still looking at the call site.
+	if len(initial) != len(params) {
+		return nil, fmt.Errorf("LowerRecurse: initial has %d argument(s) for %d param(s) — its keys must be exactly %v", len(initial), len(params), params)
+	}
+	for _, p := range params {
+		if initial[p] == nil {
+			return nil, fmt.Errorf("LowerRecurse: initial is missing param %q — a param with no initial argument cannot be resolved in scope at eval time", p)
+		}
+	}
 	cb := ap.Compute()
 
-	// Build the lambda whose body references LookupTree(lambdaPath)
-	// for self-recursion. The body callback receives `self` as that
-	// LookupTree builder + placeholder LookupScope builders for each
-	// param name (the lambda's local scope).
-	self := cb.LookupTree(lambdaPath, false)
+	// Inside the body, `self` is the function itself, read from the
+	// lambda's own scope — never through the tree (§4.8 clause 2).
+	selfRef := cb.LookupScope(SelfParam)
+	recur := func(args map[string]*Builder) *Builder {
+		withSelf := make(map[string]*Builder, len(args)+1)
+		for k, v := range args {
+			withSelf[k] = v
+		}
+		// Threaded unconditionally, and after the caller's args so a
+		// caller who passes `self` by hand cannot shadow it with
+		// something that is not the function.
+		withSelf[SelfParam] = selfRef
+		return cb.ApplyClosure(selfRef, withSelf)
+	}
+
 	paramRefs := make([]*Builder, len(params))
 	for i, p := range params {
 		paramRefs[i] = cb.LookupScope(p)
 	}
-	bodyExpr := body(self, paramRefs...)
+	bodyExpr := body(recur, paramRefs...)
 	if bodyExpr == nil {
 		return nil, fmt.Errorf("LowerRecurse: body callback returned nil")
 	}
-	lambda := cb.Lambda(params, bodyExpr)
-	if _, err := lambda.Build(ctx, lambdaPath); err != nil {
-		return nil, fmt.Errorf("LowerRecurse: build lambda at %s: %w", lambdaPath, err)
-	}
 
-	// Return a closure-mode Apply that the caller will invoke with
-	// initial args. The caller composes this into the surrounding
-	// expression (typically inside a RegisterComputeHandler whose
-	// scope.params supplies the initial values).
-	//
-	// The returned builder is ApplyClosure(LookupTree(lambdaPath),
-	// args) — caller binds args by composing on top, e.g.:
-	//   wrap = c.ApplyClosure(c.LookupTree(lambdaPath, false), map[string]*Builder{
-	//       "n": c.Field(c.LookupScope("params"), "n"),
-	//   })
-	// LowerRecurse returns a placeholder for that pattern; the caller
-	// can either use it directly with a closure (for a top-level
-	// invocation with literal args) or rebuild the ApplyClosure with
-	// the args they need.
-	//
-	// Most flexible: return the lambda's self-reference (a LookupTree
-	// builder). Caller wraps with ApplyClosure(returned, args).
-	return cb.LookupTree(lambdaPath, false), nil
+	// The lambda's first parameter is `self`, and the entry applies the
+	// lambda to itself. The lambda is evaluated to a closure in the
+	// entry's own frame — one that has the evaluation's authority — so
+	// the closure is in the authorized set of §4.8 clause 3, and stays
+	// in it when it is passed to itself.
+	lambdaParams := make([]string, 0, len(params)+1)
+	lambdaParams = append(lambdaParams, SelfParam)
+	lambdaParams = append(lambdaParams, params...)
+	lambda := cb.Lambda(lambdaParams, bodyExpr)
+
+	fnRef := cb.LookupScope(lowerRecurseFn)
+	entryArgs := make(map[string]*Builder, len(initial)+1)
+	for k, v := range initial {
+		entryArgs[k] = v
+	}
+	entryArgs[SelfParam] = fnRef
+	return cb.Let(map[string]*Builder{lowerRecurseFn: lambda},
+		cb.ApplyClosure(fnRef, entryArgs)), nil
 }
 
 // LowerMatch builds a sum-type discriminator: lowers a `match value

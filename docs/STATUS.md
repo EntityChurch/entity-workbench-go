@@ -49,12 +49,20 @@ records the decisions behind it.
 
 ## What the tree measures at
 
-**Measured 2026-12-08 against the `entity-core-go` development tip (not the 0.11.0 release — the
-kernel moved three times that day), as one tree state, not inferred from a previous run.**
+**Measured 2026-12-09 against the `entity-core-go` development tip (not the 0.11.0 release — the
+kernel moves daily), as one tree state, not inferred from a previous run.**
+
+> ⛔ **This table was 11 of 11 yesterday and it was not that this morning, for a reason outside
+> this repository.** The compute specification gained a rule that code a program reads as data
+> runs with no authority; the kernel implemented it; and the recursion toolkit in this project's
+> SDK found its own functions by reading them back out of a peer's tree. Three tests went red with
+> nothing here having changed. The toolkit now builds recursion by giving a function itself as an
+> argument, which needs no stored copy, and **that is a break in a published interface this
+> project ships** — the changelog's `[Unreleased]` section carries it in full.
 
 | | |
 |---|---|
-| `make test-each` | **11 of 11 suites green**, exit 0 — `shellboot 467s · shellcmd 380s · sdk 274s · programs 205s · publish 169s · workbench 46s · shell 10s · bridge 5s · shellpanel 5s · inspect 4s · fetch 2s` |
+| `make test-each` | **11 of 11 suites green** — `shellboot 466s · shellcmd 375s · sdk 287s → re-run ok 237s after the fix · programs 204s · publish 144s · workbench 44s · shell 9s · bridge 5s · inspect 4s · shellpanel 2s · fetch 2s`. The sweep of this date found `sdk` red, named the three tests, and the row above is after the fix |
 | shipped binaries | **all five build** — `entity-shell`, `entity-console`, `entity-publish`, `entity-vcs`, `entity-fetch` |
 | desktop frontend | **231 of 231** headless tests (`make gui-test`), built with no layer cache |
 | the kernel's 0.11.0 API moves | **cost this tree no changes** — every move its changelog names had already been absorbed |
@@ -66,8 +74,10 @@ desktop frontend built from that clone passes 231 of 231.
 
 > **Two cautions on reading that green, both earned.**
 > **A green sweep is a measurement with a timestamp and a kernel, not a property of this
-> repository.** The sibling kernel moves daily and has moved to a *breaking* cut under us twice
-> without warning. Re-measure at the hour you need the claim; do not quote this table.
+> repository.** The sibling kernel moves daily and has moved to a *breaking* cut under us **three
+> times** without warning — the third was 2026-12-09, and it is the one recorded above: a green
+> sweep on one day and three red tests on the next, with no change here in between. Re-measure at
+> the hour you need the claim; do not quote this table.
 > **And a green run does not prove a load-dependent race absent.** The watcher race this seat
 > routed was fixed in the kernel, and our suites were green on both sides of the fix — the
 > evidence is the kernel's own gate test, which fails on the old watcher. Our green proved
@@ -163,6 +173,24 @@ desktop frontend built from that clone passes 231 of 231.
    carries no answers: each implementation computes every case from the case's description alone,
    and a case counts as agreed only when two of them match independently. Thirteen of its claims
    compute and hold on our side and are waiting on a second implementation's results.
+   **That wait now has no date, and the distinction it turns on is worth stating plainly: those
+   thirteen are not "probably right".** The tool that reconciles two sides can mark nothing agreed
+   from one file, deliberately — a program that produced both sides would be one instrument
+   measuring itself. So *agreed* is a state this fixture set cannot reach for any case until a
+   second implementation runs it, and the implementation we asked has it queued behind a large
+   refactor with no date. We have asked for one, or for a no. What makes a late answer survivable
+   is in the next paragraph: the half that waits on a storage change is **not** the half a second
+   implementation would settle today.
+   **One of the two findings above is half closed.** The check that was meant to prove the naming
+   works across storage formats could not be run by any implementation in a single process,
+   because the tool that builds the index a name is computed over always built it in the format
+   the running process happens to use. That tool now takes the format, so the name is computed in
+   the one the convention pins it to whatever the process's own is — including, usefully, inside
+   the parts of the index the build creates along the way rather than only the ones it writes
+   directly. What is **not** fixed is the leaves: a peer whose own storage format differs still
+   cannot name a non-empty set of files, because each file's identity, and the identities of its
+   pieces, are its own and converting them needs the bytes rather than a re-encode. It refuses and
+   says that, rather than answering in the wrong format.
    **What is still open is the half that waits on a storage change elsewhere.** A file's stored
    form is about to gain a field, which moves every file's identity exactly once; the fixture set
    is meant to be computed in the new form so nothing in it is computed twice, and that form has

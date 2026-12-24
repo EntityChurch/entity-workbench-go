@@ -7,6 +7,28 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Changed
+
+- ⛔ **Breaking, `entitysdk`: `LowerRecurse` builds a recursive function a different way, and its
+  old shape no longer runs on any conformant peer.** A recursive function used to call itself by
+  reading its own stored copy back out of the peer's tree. The compute specification now says
+  that **code a program reads as data runs with no authority at all** — so a function that found
+  itself that way stopped resolving, base case included, the moment a peer implemented the rule.
+  It builds the same recursion by giving the function itself as its first argument instead, which
+  needs no stored copy and no agreed-upon location for one. *What to do:* the parameters changed,
+  so a call site that was not updated **fails to compile rather than changing behaviour quietly**
+  — which is deliberate, because the two shapes are no longer the same program. A body now
+  receives a `recur` helper and calls `recur(args)` where it used to apply a looked-up reference,
+  and the first invocation's arguments are passed in rather than wrapped around the result
+  afterwards. The returned expression is complete and can be registered as it stands; the wrapper
+  callers used to write by hand is gone, and it was the second place the old bug hid.
+  **Mutual recursion** between two functions takes the same shape — each receives both — and
+  loses one property with the old one: the two were previously independent, buildable and
+  registerable in either order, and they now have to be built together.
+  *Why this is not optional:* the rule it follows is a **MUST**, and it exists because whoever
+  could write to the location a function read itself from could have their code run with the
+  authority of whoever ran the program.
+
 ### Fixed
 
 - **A folder's background catch-up no longer opens a connection part way through a pass.** A pass

@@ -47,14 +47,32 @@
 // §2.2 makes the name **derive-to-meet** in the floor content-hash format
 // (`ECFv1-SHA-256`), over floor hashes all the way down, so two parties
 // reach one value. We are floor-home, so today this is free. It is a trap
-// the day we are not, and the trap is NOT ours to fix:
-// `core/tree.StoreTrieNode` authors trie nodes with `entity.NewEntity`,
-// i.e. in the **process-global home format**, and neither it nor
-// `tree.BuildTrie` takes a format. **So on a non-floor home this cohort's
-// Go stack cannot compute a bundle name at all** — measured 2026-12-08.
-// §2.2 anticipates exactly this and makes it a MUST to say so rather than
-// name a bundle in the home format, which is what [Name] does. Routed to
-// core-go as the ask for a format-parameterized trie build.
+// the day we are not, and §2.2 anticipates exactly that, making it a MUST
+// to say so rather than name a bundle in the home format.
+//
+// **Half of the trap is now gone, and the half that remains is a different
+// one than we first routed.** We reported to core-go that
+// `core/tree.StoreTrieNode` authors nodes in the process-global home
+// format and that neither it nor `tree.BuildTrie` takes a format, so a
+// non-floor home could not compute a name at all (measured 2026-12-08,
+// `CG-08j-1`). That is fixed upstream: `tree.BuildTrieFormat` and friends
+// take an `alg`, and — the part our ask missed — they carry it into
+// `TriePut`'s internals, so *promoted interior nodes* are in `alg` too and
+// not just the ones a build authors directly. Every trie we build for a
+// name now passes [FloorAlgorithm] explicitly, whatever the home format
+// is, which is why [EmptyName] no longer refuses on a non-floor home: the
+// empty root has no leaves to be in the wrong format.
+//
+// What still refuses is the **leaves**. `BuildTrieFormat` stores binding
+// value hashes as given, by design, so naming a non-empty bundle at the
+// floor needs floor hashes for every entry entity — and a file entry's own
+// fields carry its blob and chunk hashes, which are the home format's too.
+// Converting them is not a re-encode: it needs the bytes, re-chunked and
+// re-hashed at the floor. So [ErrNoFloorSupport] stays, now naming the
+// blocker we can still measure rather than one that has been fixed. ⛔ **We
+// have no non-floor peer to test a conversion against, so this is left
+// refused rather than written blind** — a reachability-free code path that
+// computes an identity is worse than an honest refusal.
 package filebundle
 
 import (
@@ -265,10 +283,18 @@ func (r Report) Err() error {
 // support cannot name a bundle and says so rather than naming one in its
 // home format."* A name in the wrong format is not a worse name, it is a
 // different value that two parties would disagree on silently.
+// ⛔ **Its reason changed on 2026-12-09 and the old one is fixed.** It used
+// to say the trie could not be built at the floor from here, which was true
+// until `core/tree` gained `BuildTrieFormat` (`CG-08j-1`). The trie is now
+// always built at the floor. What refuses is that the *leaf* hashes this
+// process holds — every entry entity, and inside a file entry its blob and
+// chunk hashes — are in the home format, and reaching their floor values
+// needs the bytes re-chunked and re-hashed, not a re-encode.
 var ErrNoFloorSupport = errors.New(
 	"filebundle: cannot compute a bundle name: §2.2 pins the name to the ECFv1-SHA-256 floor " +
-		"and this process authors in another format; core/tree.StoreTrieNode takes no format, " +
-		"so the trie cannot be built at the floor from here")
+		"over floor hashes all the way down, and this process authors in another format; the trie " +
+		"is built at the floor, but the entry and blob hashes it binds are this process's own and " +
+		"converting them needs the bytes, not a re-encode")
 
 // ParseEntry reads one §2 entry, enforcing W1 and W2 on it.
 //
@@ -629,10 +655,15 @@ func nameUnchecked(b Bundle) (hash.Hash, error) {
 	}
 
 	// A throwaway store: the name is a function of the bindings, and the
-	// nodes BuildTrie writes on the way are not the caller's business. A
+	// nodes the build writes on the way are not the caller's business. A
 	// party that must HOLD the bundle (§2.3) commits the same bindings as a
 	// version, which is a different act with a different durability.
-	return tree.BuildTrie(store.NewMemoryContentStore(), trieBindings)
+	//
+	// The floor is passed explicitly rather than left to the home format:
+	// the name is §2.2's derive-to-meet value, not this peer's. On a
+	// floor-home process the two agree, so this is a no-op today and a
+	// correctness condition the day it is not.
+	return tree.BuildTrieFormat(store.NewMemoryContentStore(), trieBindings, FloorAlgorithm)
 }
 
 // NameBindings is §2.2's projection, exported because it is the answer to
@@ -741,11 +772,15 @@ func HeldEntryPath(name hash.Hash) string {
 
 // EmptyName is the name of an empty bundle — `EXTENSION-TREE` §3's
 // empty-root node (§2.2, `T14`).
+//
+// **This is the one name a non-floor home CAN compute**, and since
+// `CG-08j-1` it does. The empty root binds nothing, so there are no leaf
+// hashes to be in the wrong format — the whole value is the empty node
+// authored at the floor, which `BuildTrieFormat` now does from any home.
+// The refusal that used to stand here was a consequence of the trie API,
+// not of §2.2.
 func EmptyName() (hash.Hash, error) {
-	if entity.DefaultHashAlgorithm() != FloorAlgorithm {
-		return hash.Hash{}, ErrNoFloorSupport
-	}
-	return tree.BuildTrie(store.NewMemoryContentStore(), nil)
+	return tree.BuildTrieFormat(store.NewMemoryContentStore(), nil, FloorAlgorithm)
 }
 
 // SameTarget reports whether two links point at the same bytes. Exists so

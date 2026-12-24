@@ -49,10 +49,20 @@ import (
 //
 // Confirms three things:
 //  1. ApplyClosure correctly emits closure-mode compute/apply.
-//  2. LookupTree(lambdaPath) inside the lambda body resolves to the
-//     lambda itself (the fixpoint-bootstrap works mechanically).
+//  2. `self` resolves to the function itself through the lambda's own
+//     scope, so the fixpoint-bootstrap works mechanically with no
+//     indirection through a namespace anyone can write.
 //  3. The evaluator's TCO trampoline iterates large-N cases without
 //     depth-budget exhaustion.
+//
+// ⛔ **Rewritten 2026-12-09 for EXTENSION-COMPUTE 3.41 §4.8.** This test
+// used to tie the fixpoint through `LookupTree(lambdaPath)` — twice over,
+// since it also hand-built a tree-read entry wrapper — and §4.8 makes a
+// tree-read expression evaluate with no authority in an empty scope. It
+// went red against `entity-core-go` at `38e654a1` with
+// `not_found: Cannot resolve hash for closure body` on every case, base
+// case included. The shape below is the self-application fixpoint, which
+// is the same one core-go's `worked/recurse/tail-sum` vector carries.
 func TestLowerRecurse_TailRecursiveFactorial(t *testing.T) {
 	ap, err := entitysdk.CreatePeer(entitysdk.PeerConfig{})
 	if err != nil {
@@ -61,37 +71,30 @@ func TestLowerRecurse_TailRecursiveFactorial(t *testing.T) {
 	t.Cleanup(func() { _ = ap.Close() })
 
 	c := ap.Compute()
-	const lambdaPath = "app/rung2/factorial/lambda"
 
-	// Build the recursive lambda via LowerRecurse. self-reference
-	// is provided as a LookupTree builder; the lambda's body uses
-	// ApplyClosure(self, ...) for the tail call.
-	_, err = entitysdk.LowerRecurse(context.Background(), ap, lambdaPath,
-		[]string{"n", "acc"},
-		func(self *entitysdk.Builder, args ...*entitysdk.Builder) *entitysdk.Builder {
+	// LowerRecurse returns the whole program: the lambda bound in a let,
+	// applied to itself with the initial arguments. There is no second
+	// expression to write and no path to store it at.
+	expr, err := entitysdk.LowerRecurse(ap, []string{"n", "acc"},
+		func(recur entitysdk.Recur, args ...*entitysdk.Builder) *entitysdk.Builder {
 			n, acc := args[0], args[1]
 			return c.If(
 				c.Compare("eq", n, c.Literal(uint64(0))),
 				acc,
-				c.ApplyClosure(self, map[string]*entitysdk.Builder{
+				recur(map[string]*entitysdk.Builder{
 					"n":   c.Arithmetic("sub", n, c.Literal(uint64(1))),
 					"acc": c.Arithmetic("mul", n, acc),
 				}),
 			)
-		})
-	if err != nil {
-		t.Fatalf("LowerRecurse: %v", err)
-	}
-
-	// Now wrap with a top-level expression: read n from scope.params,
-	// kick off the recursion with acc=1. This is the registered
-	// handler's expression — the wrapper that maps scope.params.n into
-	// the recursive lambda's parameter shape.
-	wrapper := c.ApplyClosure(c.LookupTree(lambdaPath, false),
+		},
 		map[string]*entitysdk.Builder{
 			"n":   c.Field(c.LookupScope("params"), "n"),
 			"acc": c.Literal(uint64(1)),
 		})
+	if err != nil {
+		t.Fatalf("LowerRecurse: %v", err)
+	}
+	wrapper := expr
 
 	const pattern = "app/rung2/factorial"
 	h, err := ap.RegisterComputeHandler(context.Background(), entitysdk.HandlerSpec{
@@ -142,7 +145,13 @@ func TestLowerRecurse_TailRecursiveFactorial(t *testing.T) {
 			t.Errorf("factorial(%d) = %v (%T), want %d", tc.n, got, got, tc.want)
 		}
 	}
-	t.Logf("PASS LowerRecurse: tail-recursive factorial(0/1/5/10) returns expected values via closure-mode apply + TCO")
+	// Guarded: an unconditional "PASS …" line after t.Errorf puts the word
+	// PASS inside a failing suite's log, which is how a reader skimming
+	// .test-logs/sdk.log reads a red run as green. Every PASS line in this
+	// package earns itself the same way.
+	if !t.Failed() {
+		t.Logf("PASS LowerRecurse: tail-recursive factorial(0/1/5/10/15) returns expected values via self-application + closure-mode apply + TCO")
+	}
 }
 
 // --- Part B: LowerMatch over real enum shapes ------------------------
