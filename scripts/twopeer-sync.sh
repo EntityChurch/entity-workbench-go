@@ -24,7 +24,17 @@
 #
 #   bash scripts/twopeer-sync.sh          # up -> exercise -> down
 #   KEEP_UP=1 bash scripts/twopeer-sync.sh
-#   PHASE=restart bash scripts/twopeer-sync.sh   # stop after a named phase
+#
+#   PHASE=prerestart ...  # stop before the restart work (phases 1-8)
+#   PHASE=restart ...     # SKIP phase 8b, go straight to the restarts
+#
+# ⚠ `PHASE=restart` was documented in this header from the day the harness
+# was written and was never implemented — only `prerestart` had a check.
+# Anyone who typed the documented invocation got a full run and no warning.
+# An unknown PHASE is now a hard error rather than a silent full run, for
+# the same reason a `kind` vocabulary is closed: a silently-ignored
+# selector is an instrument reporting on something other than what you
+# asked it for.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -40,18 +50,67 @@ PORT=9000
 # thing when the tree may be wrong in four ways, and the count it yields
 # is a lower bound.
 FAILURES=()
+LATE=()
 CHECKS=0
+
+# ---- the two windows, and why they are not one number ----------------
+#
+# ⛔ **A WINDOW SHORTER THAN THE MECHANISM'S PERIOD TURNS A LATENCY INTO A
+# LOSS, AND THIS HARNESS DID EXACTLY THAT.** Every assertion below used one
+# 30-second window. Live delivery lands in about a second, so 30 s is right
+# for it — but a change the live path misses is picked up by the CATCH-UP
+# SUPERVISOR, whose floor is `DefaultCatchUpInterval` = **60 s**
+# (`shellcmd/catchup.go:95`). A 30-second assertion on a catch-up-delivered
+# change cannot fail any other way: it expires before the mechanism's first
+# opportunity, every time, whatever the product does.
+#
+# That is not a hypothetical. `FIRST-CHANGE-AFTER-RESTART-IS-LOST`
+# (2026-09-03) was written up as a LOSS and repeated in six documents, and
+# it is a DELAY — `make twopeer-gui` PHASE 13 later measured the waived file
+# landing ~107 s after it was written, with no resync and no operator
+# action. The write-up was confidently about the wrong defect for five days
+# because the instrument could not tell the two apart.
+# (`docs/agents/memory/FOLDER-SHARING-AND-SYNC.md`.)
+#
+# So there are two windows and a THIRD outcome:
+#
+#   LIVE_WINDOW_S  — what live delivery is allowed. Unchanged at 30 s.
+#   CATCHUP_BUDGET_S — derived from the band, not picked. The band is
+#     Base 60 s / Min 5 s / Max 10 min, ×2 per empty pass
+#     (`shellcmd/catchup.go:129-150`), and `settledCeiling` for a folder
+#     this small is the 60 s base (its own table: 10 files → 60 s). So the
+#     worst case for a catch-up-delivered change here is one ceiling
+#     interval plus the pass. 180 s is three of those: enough that "a
+#     catch-up pass delivered it" and "nothing delivered it" are
+#     distinguishable rather than inferred.
+#
+# `late` is its own bucket on purpose. It is NOT tolerated — a late arrival
+# still makes the run non-green — but it is never collapsed into a failure,
+# because *arrived in 107 s* and *never arrived* call for different work.
+# That is the same rule browser-rust asked us for at the dial (WB-18b-3:
+# keep the connection's failure apart from the command's); it applies to our
+# own instruments first.
+LIVE_WINDOW_S=30
+CATCHUP_BUDGET_S=180
 
 log()  { printf '\033[1m::\033[0m %s\n' "$*" >&2; }
 ok()   { CHECKS=$((CHECKS+1)); printf '\033[1;32m  ok\033[0m  %s\n' "$*" >&2; }
 bad()  { CHECKS=$((CHECKS+1)); FAILURES+=("$*"); printf '\033[1;31m FAIL\033[0m %s\n' "$*" >&2; }
+late() { CHECKS=$((CHECKS+1)); LATE+=("$*");     printf '\033[1;33m LATE\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mFATAL:\033[0m %s\n' "$*" >&2; exit 1; }
 
 report() {
   echo >&2
   log "================ RESULT ================"
-  log "$CHECKS checks, ${#FAILURES[@]} failed"
-  if [ ${#FAILURES[@]} -gt 0 ]; then
+  log "$CHECKS checks, ${#FAILURES[@]} failed, ${#LATE[@]} late"
+  if [ ${#LATE[@]} -gt 0 ]; then
+    for f in "${LATE[@]}"; do printf '\033[1;33m  ~\033[0m %s\n' "$f" >&2; done
+    echo >&2
+    log "LATE is not GREEN. It means the live path did not deliver and the"
+    log "catch-up supervisor did — a delay with no promised bound, not a loss."
+    log "Do not quote a late run as green, and do not file it as a loss."
+  fi
+  if [ ${#FAILURES[@]} -gt 0 ] || [ ${#LATE[@]} -gt 0 ]; then
     for f in "${FAILURES[@]}"; do printf '\033[1;31m  x\033[0m %s\n' "$f" >&2; done
     echo >&2
     log "peer-a log tail:"; out peer-a 2>/dev/null | tail -25 >&2
@@ -64,6 +123,14 @@ report() {
 
 
 command -v podman >/dev/null || die "podman is required"
+
+# Validated HERE, before a single container starts, rather than at the
+# point the selector is consumed: a typo should cost a second, not the two
+# minutes of setup it takes to reach phase 8.
+case "${PHASE:-all}" in
+  all|prerestart|restart) ;;
+  *) die "unknown PHASE '${PHASE}' — expected one of: all, prerestart, restart" ;;
+esac
 
 cleanup() {
   if [ "${KEEP_UP:-0}" = "1" ]; then
@@ -114,13 +181,29 @@ start_peer() {
 # say CONTAINER CMD... — send one command and wait for the REPL to finish
 # it, by counting prompts in the log. Polling the log rather than sleeping
 # is what keeps this from being flaky on a loaded machine.
+# ⛔ **`grep -c` ALREADY PRINTS `0` WHEN IT MATCHES NOTHING, AND IT ALSO
+# EXITS 1 — so `grep -c … || echo 0` yields the two-line string `"0\n0"`,
+# and `[ "0\n0" -gt 0 ]` is not a false comparison, it is a SYNTAX error
+# (`integer expected`). The `&&` then never fires, the loop runs its full
+# 100 iterations, and `say` reports *"command timed out"* for a command the
+# peer ran correctly.
+#
+# This bit exactly where it is least affordable: `start_peer` TRUNCATES
+# `/data/out.log`, so a freshly restarted peer has zero prompts, so the
+# FIRST `say` after every restart was the one that took this path. Two of
+# the restart phases' assertions were measuring this helper rather than the
+# product. `prompt_count` exists so the idiom appears once.
+prompt_count() {
+  podman exec "$1" sh -c "grep -c 'entity:/ >' /data/out.log 2>/dev/null" | head -1
+}
+
 say() {
   local c="$1"; shift
   local before after i
-  before=$(podman exec "$c" sh -c "grep -c 'entity:/ >' /data/out.log 2>/dev/null || echo 0")
+  before=$(prompt_count "$c"); before=${before:-0}
   podman exec "$c" sh -c "printf '%s\n' \"$*\" > /tmp/in"
   for i in $(seq 1 100); do
-    after=$(podman exec "$c" sh -c "grep -c 'entity:/ >' /data/out.log 2>/dev/null || echo 0")
+    after=$(prompt_count "$c"); after=${after:-0}
     [ "$after" -gt "$before" ] && return 0
     sleep 0.2
   done
@@ -186,6 +269,42 @@ wait_for_absence() {
     sleep 0.5
   done
   bad "$label — $path is still present after 30s"
+  return 1
+}
+
+# wait_for_file_timed PATH WANT LABEL — the restart phases' waiter.
+#
+# Same assertion as wait_for_file, THREE outcomes instead of two, and it
+# always reports the arrival time in seconds, because the number is the
+# finding: *landed in 1 s* (live), *landed in 107 s* (a catch-up pass) and
+# *never landed in 180 s* are three different defects and the first is not
+# one at all. See the LIVE_WINDOW_S / CATCHUP_BUDGET_S note at the top for
+# why one 30-second window could not express this and what that cost.
+#
+# It never sleeps for the full budget on success: it polls, so a healthy
+# run costs the same as before.
+wait_for_file_timed() {
+  local path="$1" want="$2" label="$3" i content elapsed
+  for i in $(seq 1 $((CATCHUP_BUDGET_S * 2))); do
+    if [ -f "$path" ]; then
+      content=$(cat "$path" 2>/dev/null)
+      if [ "$content" = "$want" ]; then
+        elapsed=$(( i / 2 ))
+        if [ "$elapsed" -le "$LIVE_WINDOW_S" ]; then
+          ok "$label — live, ${elapsed}s"
+        else
+          late "$label — arrived in ${elapsed}s, past the ${LIVE_WINDOW_S}s live window: the live path missed it and a catch-up pass carried it"
+        fi
+        return 0
+      fi
+    fi
+    sleep 0.5
+  done
+  if [ -f "$path" ]; then
+    bad "$label — file exists but content is '$(cat "$path" 2>/dev/null)', wanted '$want' (${CATCHUP_BUDGET_S}s)"
+  else
+    bad "$label — $path never appeared in ${CATCHUP_BUDGET_S}s, which is past the catch-up ceiling: this one is a LOSS, not a delay"
+  fi
   return 1
 }
 
@@ -311,7 +430,12 @@ log "PHASE 8 — a file is REMOVED on peer-a"
 rm -f "$RUNDIR/photos/two.txt"
 wait_for_absence "$RUNDIR/received/two.txt" "delete: two.txt removed downstream"
 
-[ "${PHASE:-all}" = "prerestart" ] && { report; exit 0; }
+case "${PHASE:-all}" in
+  prerestart) report; exit $? ;;
+  restart)    log "PHASE=restart — skipping 8b, straight to the restarts" ;;
+esac
+
+if [ "${PHASE:-all}" != "restart" ]; then
 
 # --- phase 8b: RENAME, and a concurrent edit ---------------------------
 # Two cases every mature sync product has an explicit answer for and this
@@ -395,6 +519,8 @@ else
   fi
 fi
 
+fi  # end: PHASE=restart skips phase 8b
+
 # restart_and_check WHO LABEL N — restart one or both peers, re-dial, then
 # assert a change made AFTER the restart arrives. Factored because the
 # three permutations differ only in who goes down, and the interesting
@@ -432,9 +558,9 @@ restart_and_check() {
   echo "${label}-second" > "$RUNDIR/photos/${n}-second.txt"
   chmod 666 "$RUNDIR/photos/${n}-second.txt"
 
-  wait_for_file "$RUNDIR/received/${n}-first.txt"  "${label}-first" \
+  wait_for_file_timed "$RUNDIR/received/${n}-first.txt"  "${label}-first" \
     "[$label] FIRST change after restart arrived"
-  wait_for_file "$RUNDIR/received/${n}-second.txt" "${label}-second" \
+  wait_for_file_timed "$RUNDIR/received/${n}-second.txt" "${label}-second" \
     "[$label] SECOND change after restart arrived"
 }
 
@@ -490,20 +616,26 @@ sleep 4
 echo "after-restart-2" > "$RUNDIR/photos/post2.txt"
 chmod 666 "$RUNDIR/photos/post2.txt"
 
-wait_for_file "$RUNDIR/received/post1.txt" "after-restart-1" \
+wait_for_file_timed "$RUNDIR/received/post1.txt" "after-restart-1" \
   "FIRST change after restart arrived"
-wait_for_file "$RUNDIR/received/post2.txt" "after-restart-2" \
+wait_for_file_timed "$RUNDIR/received/post2.txt" "after-restart-2" \
   "SECOND change after restart arrived"
 
 # --- phase 11: resync recovers ----------------------------------------
 # resync exists for testability and this is the case it was built for: it
 # is the only positive confirmation the flow offers, because "no errors"
 # and "nothing happened" render identically.
+#
+# ⚠ This phase can only ever report on what PHASE 10 left undelivered, and
+# PHASE 10 now waits out the catch-up budget. So if PHASE 10 passed, the
+# file is already there and this assertion is vacuous — it re-reads a file
+# that arrived a minute ago and calls it a recovery. It is kept because the
+# case it was built for is real, and it is labelled for what it measures.
 log "PHASE 11 — resync recovers whatever the restart lost"
 say peer-b "resync a photos"
 sleep 3
 wait_for_file "$RUNDIR/received/post1.txt" "after-restart-1" \
-  "resync recovered the lost change"
+  "after resync, the change is present (vacuous if PHASE 10 already had it)"
 
 report
 exit $?

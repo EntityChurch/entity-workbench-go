@@ -1340,6 +1340,15 @@ in its hand-copied grant set. See D30.
 
 ## The two-container harness already holds the fixture two open items said they needed — 2026-12-18
 
+> ⛔ **SUPERSEDED IN ITS CONCLUSION, 2026-12-20 — read the section below this one before acting on
+> this one.** The harness and the "fixture first" point stand. The *diagnosis* does not: the first
+> change after a restart is **not** lost and `resync` is **not** what recovers it. It arrives in
+> **53 s**, by itself, and the 30-second assertion window below could not see it. The sentence
+> *"the first change after the restart never arrived inside 30 s; `resync` then recovered it"* is
+> this document's own earlier error repeated — see
+> *THE FIRST CHANGE AFTER A RESTART … IT IS A DELAY, NOT A LOSS, AND WE CALLED IT A LOSS FOR FIVE
+> DAYS* above, which was already on the page when the section below was written.
+
 `make twopeer-sync` was run twice at `dev` `e160cfc` against core-go `3a77f0b0`. **34 of 35, then
 34 of 36** — and both runs failed in the same place: the **restart-resume phases** (9a *receiver
 restarts, sender stays up*; 9b *sender restarts, receiver stays up*). The check count differs
@@ -1379,3 +1388,79 @@ a pass that does not re-establish on its own.
 ⚠ **What a green here would and would not claim is in the script's own header, and it is honest:**
 two namespaces and a real TCP hop, **not** two machines, the public internet, NAT, or mDNS. Do not
 restate it looser.
+
+## The restart red was the INSTRUMENT, twice over, and the real defect is one permutation — 2026-12-20
+
+Measured at `dev` `b6bbd4e` against core-go `d3bd95fa` (EXTENSION-REVISION 4.0). `PHASE=restart`
+run twice after the fixes below: **28 checks, 0 failed, 1 late**, and the late one reported
+**53 s on both runs** — the same number twice, so this is deterministic, not a flake.
+
+**The product's actual defect, stated as narrowly as the measurement supports:**
+
+| permutation | first change after the restart |
+|---|---|
+| **9a — the RECEIVER restarts**, sender stays up | **arrives in 53 s**, carried by the catch-up supervisor. Not live |
+| 9b — the SENDER restarts, receiver stays up | arrives **live** |
+| 9 / 10 — **both** restart | arrives **live, 0 s** |
+
+⭐ **That asymmetry answers the question `FIRST-CHANGE-AFTER-RESTART-IS-LOST-2026-09-03.md` §4
+left open — *is it the send side or the receive side* — for the first time, and the answer is
+neither of the two things anyone wrote down.** It is the receive side, it is **one** permutation
+of three, and it is a **delay bounded by the catch-up floor**, not a loss. A peer that restarts
+while its counterpart stays up does not re-arm live delivery *into* itself; the sender's watcher
+survives its own restart fine, and so does the case where both go down together.
+
+### Instrument defect 1 — a 30-second window on a 60-second mechanism
+
+`wait_for_file` waited **30 s** (60 × 0.5 s). The catch-up supervisor's floor is
+`DefaultCatchUpInterval` = **60 s** (`shellcmd/catchup.go:95`), and `settledCeiling` for a folder
+this small is that same 60 s base. **So the assertion expired before the mechanism's first
+opportunity, every run, whatever the product did.** A catch-up-delivered change could not have
+passed it.
+
+> **This is the second time this exact mistake produced a confident write-up of the wrong
+> defect**, and the first time is recorded *on this page*, above: a 90-second window, a loss that
+> was a latency, six documents repeating it, five days. The 2026-12-18 harness then asserted on
+> **30 s** — tighter than the window already known to be too short — and two sessions read its red
+> as *"only `resync` recovers it"*. ⇒ **Before trusting any timing assertion here, divide its
+> window by the period of the slowest mechanism that can satisfy it.** If the quotient is under 1,
+> the assertion measures the harness.
+
+The fix is three outcomes, not two: `wait_for_file_timed` reports **live / late / never** against
+`LIVE_WINDOW_S=30` and a `CATCHUP_BUDGET_S=180` *derived from the band* (60 s ceiling × 3) rather
+than picked, and it always prints the arrival time, because *1 s*, *53 s* and *never* are three
+different findings. **`late` is its own bucket and still fails the run** — it is not a tolerance,
+it is a distinction. Same rule browser-rust asked us for at the dial (`WB-18b-3`: keep the
+connection's failure apart from the command's); it applies to our own instruments first.
+
+### Instrument defect 2 — `grep -c … || echo 0` yields `"0\n0"`, in FIVE harnesses
+
+`grep -c` **prints `0` and also exits 1** when it matches nothing, so the `|| echo 0` fallback
+appends a *second* line. `[ "0\n0" -gt 0 ]` is not a false comparison, it is an `integer expected`
+**syntax error**: the `&&` never fires, the poll loop runs out, and `say` reports
+*"command timed out"* for a command the peer ran correctly.
+
+**Where it bit is the whole point.** `start_peer` **truncates** `/data/out.log`, so a
+freshly-restarted peer legitimately has zero prompts — making the first `say` after *every
+restart* the one that took this path. The harness manufactured a failure in the exact phase we
+were using it to hunt a product bug. It cost one of the two reds in the 2026-12-20 run
+(`[peer-a] command timed out: mounts`), which vanished when this was fixed.
+
+Copied into **five**: `twopeer-sync.sh`, `conflict-semantics.sh`, `folder-sync-ws.sh`,
+`threepeer-sync.sh`, `soak.sh`. All fixed with `| tail -1`.
+**Enforcement point: `make textual`** now fails on `grep -c … || echo 0` in any tracked `*.sh`,
+comment lines excluded so the scripts may still explain it. Falsifier arm was run — the gate
+catches a planted instance. *Prose in a script is not an enforcement point.*
+
+### And a documented selector that did not exist
+
+The header advertised `PHASE=restart` from the day the harness was written; **only `prerestart`
+was ever implemented**, so anyone typing the documented invocation got a silent full run. The
+2026-12-18 section above recommends that exact command. It exists now, an unknown `PHASE` is a
+hard error rather than a silent full run, and it is validated **before** the containers start so a
+typo costs a second instead of two minutes.
+
+> **The reusable shape across all three: every one of them made the product look worse than it is,
+> and none of them could fail loudly.** A short window, a helper that errors into a timeout, and a
+> selector that silently ignores you are the same failure — *an instrument that answers a question
+> other than the one you asked, in the grammar of an answer.*

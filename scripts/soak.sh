@@ -152,10 +152,15 @@ log_lines() { wc -l < "$RUNDIR/$1/out.log" 2>/dev/null || echo 0; }
 say() {
   local p="$1"; shift
   local before after i
-  before=$(grep -c 'entity:/ >' "$RUNDIR/$p/out.log" 2>/dev/null || echo 0)
+# NOTE: `grep -c` prints `0` AND exits 1 when it matches nothing, so the
+# `|| echo 0` this line used to end with produced `"0\n0"` and the integer
+# comparison below became a syntax error — `say` then reported a timeout for
+# a command that ran fine. `| tail -1` is the fix. Full account, and why the
+# restart path was where it bit, in `scripts/twopeer-sync.sh`.
+  before=$(grep -c 'entity:/ >' "$RUNDIR/$p/out.log" 2>/dev/null | tail -1)
   printf '%s\n' "$*" > "$RUNDIR/$p/in"
   for i in $(seq 1 300); do
-    after=$(grep -c 'entity:/ >' "$RUNDIR/$p/out.log" 2>/dev/null || echo 0)
+    after=$(grep -c 'entity:/ >' "$RUNDIR/$p/out.log" 2>/dev/null | tail -1)
     [ "$after" -gt "$before" ] && return 0
     sleep 0.1
   done

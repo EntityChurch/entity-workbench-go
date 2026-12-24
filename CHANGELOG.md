@@ -7,7 +7,29 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
-### Changed
+Nothing yet.
+
+## [0.12.0] — 2026-12-21
+
+**This release builds against `entity-core-go` 0.12.0 and does not interoperate with a peer at
+0.11.0 or earlier**, including this project's own 0.11.0. As with the previous release that is
+not a choice made here — the kernel's 0.12.0 changes wire answers that 0.11.0 gives, and
+`system/revision` in particular is not compatible across the two: a conflict record and a merge
+rule both changed shape. Every binary in this repository speaks whatever its kernel speaks, so a
+shared folder, a `revision follow` and a `pull` all stop working between a 0.11.0 machine and a
+0.12.0 one. **Upgrade both machines together.**
+
+The version is a minor bump because the answer to *does it break anything?* is yes, two ways: the
+wire (above), and the exported Go API of `entitysdk` (one function re-signatured). *Breaking* is
+measured against the surface this project promises to keep — the shipped binaries' verbs, flags,
+exit codes and `-json` output, the exported Go API of `entitysdk`, and the on-disk and in-tree
+shapes we author for something else to read back. **No verb, flag or `-json` field was removed or
+renamed**, and that was measured rather than assumed: the registered command set is 67 names
+before and after, and of `entitysdk`'s exported symbols exactly one changed — every other
+difference is an addition. The number continues to track `entity-core-go`, as the README says it
+does.
+
+### Changed in ways that can break an existing caller
 
 - ⛔ **Breaking, `entitysdk`: `LowerRecurse` builds a recursive function a different way, and its
   old shape no longer runs on any conformant peer.** A recursive function used to call itself by
@@ -28,6 +50,15 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   *Why this is not optional:* the rule it follows is a **MUST**, and it exists because whoever
   could write to the location a function read itself from could have their code run with the
   authority of whoever ran the program.
+- ⛔ **`revision config put -merge-order` is accepted and has no effect.** The flag set the order
+  a prefix's merge used to resolve a collision. The revision specification now makes a
+  deterministic order a **MUST** and carries the choice nowhere, so the kernel no longer stores
+  the field and no merge reads it. The flag still parses and still takes a value, which is the
+  honest statement of where this release stands: it is **recorded here rather than removed**,
+  because removing a flag is itself a break and the two should not land in one release.
+  *What to do:* stop passing it — a script that passes it is not doing what it reads as doing.
+  Which side of a collision keeps the path is decided by the folder's own `.merge-rule`, and by
+  nothing a peer configures locally.
 
 ### Fixed
 
@@ -70,6 +101,27 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   precisely what the restriction does and does not cover, and the part it cannot cover — a
   connection opened by a nested read, and the moment between a check and the read it guards — is
   the part that was previously covered and now is not.
+
+### Known limitations
+
+Every limitation listed under 0.11.0 still applies except the restart row, which is narrower than
+it was: see `docs/STATUS.md`. Two are new, and both are this release's own surface rather than the
+kernel's.
+
+- **When two machines edit one file at the same time, this product shows you one of them and
+  gives you no way to reach the other.** The protocol's default rule does not discard the losing
+  edit — it records both sides in a conflict record beside the path, and the content of each is
+  kept — but the folder view does not yet read that record, so from inside this product the other
+  version is invisible. **Nothing is lost**, and a later release will show both sides and let you
+  pick; until then, a folder where two people edit the same file concurrently will quietly look
+  as though one of the edits never happened. If that matters to you, keep concurrent editing to
+  different files.
+- **A mounted file reports a size of zero.** The record a file is carried in no longer holds a
+  size, a media type or a modification time — the specification removed them deliberately, on the
+  ground that the path is the name — and the readers in this product that still ask the record
+  for a size now get nothing. The file's bytes are correct and complete; only the reported size
+  is wrong. Where a size is needed it has to come from the stored content, which is the change
+  this release does not yet make.
 
 ## [0.11.0] — 2026-12-04
 

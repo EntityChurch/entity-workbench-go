@@ -182,10 +182,15 @@ start_peer() {
 say() {
   local c="$1"; shift
   local before after i
-  before=$(podman exec "$c" sh -c "grep -c 'entity:/ >' /data/out.log 2>/dev/null || echo 0")
+# NOTE: `grep -c` prints `0` AND exits 1 when it matches nothing, so the
+# `|| echo 0` this line used to end with produced `"0\n0"` and the integer
+# comparison below became a syntax error — `say` then reported a timeout for
+# a command that ran fine. `| tail -1` is the fix. Full account, and why the
+# restart path was where it bit, in `scripts/twopeer-sync.sh`.
+  before=$(podman exec "$c" sh -c "grep -c 'entity:/ >' /data/out.log 2>/dev/null" | tail -1)
   podman exec "$c" sh -c "printf '%s\n' \"$*\" > /tmp/in"
   for i in $(seq 1 100); do
-    after=$(podman exec "$c" sh -c "grep -c 'entity:/ >' /data/out.log 2>/dev/null || echo 0")
+    after=$(podman exec "$c" sh -c "grep -c 'entity:/ >' /data/out.log 2>/dev/null" | tail -1)
     [ "$after" -gt "$before" ] && return 0
     sleep 0.2
   done

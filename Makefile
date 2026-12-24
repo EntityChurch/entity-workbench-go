@@ -431,6 +431,26 @@ textual:
 	  | xargs -0 python3 scripts/no-control-bytes.py \
 	  || { echo "  -> see scripts/no-control-bytes.py for why escapes are the fix."; exit 1; }
 	@echo "  ok  every tracked text source is textual"
+	@# `grep -c PATTERN FILE || echo 0` — grep -c PRINTS `0` and ALSO exits 1
+	@# when it matches nothing, so the fallback appends a second line and the
+	@# value becomes "0\n0". Every arithmetic test on it is then an
+	@# `integer expected` syntax error, the `&&` never fires, and the helper
+	@# reports a timeout for a command that ran correctly. It was copied into
+	@# FIVE harnesses and bit hardest in the restart phases, where
+	@# `start_peer` truncates the log so the count is legitimately zero —
+	@# i.e. it made the product look broken exactly where we were hunting a
+	@# product bug. Prose in a script is not an enforcement point; this is.
+	@# Comment lines are excluded, or this gate fires on the four scripts that
+	@# now EXPLAIN the bug — a check that forbids documenting itself.
+	@hits=$$(git ls-files -z -- '*.sh' \
+	  | xargs -0 grep -nE 'grep -c[^|]*\|\| *echo 0' \
+	  | grep -vE ':[0-9]+:[[:space:]]*#' || true); \
+	 if [ -n "$$hits" ]; then \
+	   echo "$$hits"; \
+	   echo "  -> grep -c already prints 0; pipe through 'tail -1' instead of '|| echo 0'."; \
+	   exit 1; \
+	 fi
+	@echo "  ok  no 'grep -c … || echo 0' double-zero in any harness"
 
 # reachability — D23's enforcement point. Three times now a
 # renderer-neutral model has been complete, tested, and green with NO

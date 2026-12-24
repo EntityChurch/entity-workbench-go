@@ -1,6 +1,6 @@
 # entity-workbench-go — status
 
-_Updated: 2026-12-10 · **this release: 0.11.0** (breaking; prepared 2026-12-04) · previous release: 0.10.0 (2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-12-21 · **this release: 0.12.0** (breaking; readiness recorded 2026-12-21) · previous release: 0.11.0 (2026-12-04) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
 > **This file is bounded, and the bound is the point.** It answers four questions and nothing
 > else: *what is this · what does it measure at today · what is open · what is it waiting on.*
@@ -28,38 +28,92 @@ programs track, and a small publishing corridor (`entity-publish` / `entity-vcs`
 `entity-fetch`). The in-tree **`entitysdk/`** is the de facto reference Go SDK, stewarded here
 until it spins out.
 
-**Maturity: 0.11.0.** It tracks `entity-core-go` release for release and breaks when the kernel
+**Maturity: 0.12.0.** It tracks `entity-core-go` release for release and breaks when the kernel
 breaks. What a caller must do at each version is `CHANGELOG.md`; the public surface this is
 measured against is named in `AGENTS.md`.
 
-## Release 0.11.0 (prepared 2026-12-04)
+## Release 0.12.0 — readiness, 2026-12-21 (meta RC-21-1)
 
-**This tree is 0.11.0.** It builds against `entity-core-go` 0.11.0, and like that release it
-**does not interoperate with peers at 0.10.0 or earlier** — upgrade both machines together.
-What changed, and what a caller must do, is in `CHANGELOG.md` under `[0.11.0]`; this block
-records the decisions behind it.
+**This tree is 0.12.0.** It builds against `entity-core-go` 0.12.0 and **does not interoperate
+with peers at 0.11.0 or earlier** — the kernel's `system/revision` changed the shape of a conflict
+record and a merge rule, so a shared folder, a `follow` and a `pull` all stop working across the
+boundary. Upgrade both machines together. What a caller must do is `CHANGELOG.md` under
+`[0.12.0]`; this block records the decisions behind it, worked against
+`GUIDE-RELEASE-PREP.md` §9.
 
 | step | decision | |
 |---|---|---|
 | public surface | the shipped binaries' verbs, flags, exit codes and `-json` output; the exported Go API of `entitysdk`; the tree and on-disk shapes this product writes for something else to read. Everything else is internal. Stated in `AGENTS.md` and the README | **drafted, not decided** — unchanged from 0.10.0 |
-| breaking? | **yes**, on all three questions: four `entitysdk` methods re-signatured and one type's fields replaced; `unshare`, `revision sync` and connection behaviour changed; the wire (the kernel's protocol break) and a mounted file's record type changed. No verb, flag or `-json` field removed | **drafted, not decided** |
-| number | **0.11.0** — a minor bump, because it breaks; it continues to track `entity-core-go`, as the README says | **drafted, not decided** |
-| withdrawn | one directory, the superseded cross-implementation test fixture `fetch/testdata/crossimpl-rust-federation/`, replaced by `crossimpl-rust-registry-federation/`; recorded in `.release-removals` | decided — a deliberate removal |
-| tag | **yes, `v0.11.0`**, created by the maintainers at the cut. No published file names it | decided |
+| is a cut needed | **yes** — 62 files that are public today differ on `dev` (`git diff --diff-filter=MD origin/master dev`). Not a judgement call | decided — measured |
+| breaking? | **yes**, two ways: the wire (the kernel's break, above) and `entitysdk.LowerRecurse` re-signatured. **Measured, not assumed:** exported `entitysdk` symbols went 797 → 875 and exactly one changed — every other difference is an addition; the registered command set is 67 names before and after, so no verb, flag or `-json` field was removed | **drafted, not decided** |
+| number | **0.12.0** — a minor bump, because it breaks; it continues to track `entity-core-go`, as the README says. ⚠ 0.11.0 shipped on 2026-12-04 and is on `origin/master`; this file and the README both still called it *"this release"* until today | **drafted, not decided** |
+| withdrawn | **nothing.** No public file is gone on `dev` (`--diff-filter=D` is empty). `.release-removals` is unchanged and still current from 0.11.0 | decided |
+| tag | **yes, `v0.12.0`**, created by the maintainers at the cut | decided |
+| commit to cut from | the commit adding this block | decided |
+| in flight (RC-21-2) | **nothing. This seat asks the cut to wait for nothing.** | decided |
+
+**What §1 found that is not fixed.** Two, both recorded rather than repaired:
+
+- **`v0.11.0` was never created.** `origin` carries one tag, `v0.8.0`. The previous version of
+  this block asserted the tag existed *and* that no published file named it — while being itself
+  a published file naming it. Whether 0.11.0 is tagged retroactively is the maintainers' call;
+  this block no longer claims it.
+- **91 of 92 short-SHA citations in declared docs do not resolve for a reader of public
+  `master`** (`spec-tool pins`). 61 sit in three files — the discipline charter (33), the Avalonia
+  runtime model (14), the testing memory (14) — where they are anti-pattern source-commit
+  receipts. 0.11.0 published the same way; the check reports rather than refuses. **Recorded as a
+  known state, not swept**, and core-go put the same question (123 SHAs) to the operator today.
+- **The clone test (§1) last ran 2026-12-04 against the 0.11.0 kernel and passed; it has not been
+  re-run against 0.12.0.** Stated plainly rather than implied green.
 
 ## What the tree measures at
 
-**Measured 2026-12-18 against the `entity-core-go` development tip (not the 0.11.0 release — the
-kernel moves daily), as one tree state, not inferred from a previous run.**
+**Measured 2026-12-21 against the `entity-core-go` development tip as it stood that day, which
+carries their prepared 0.12.0 — as one tree state, not inferred from a previous run.** (The
+kernel commit is deliberately not pinned here: this file publishes, and an internal SHA resolves
+to nothing for a reader of public `master`.)
 
 | | |
 |---|---|
 | `make build` / `make lint` | **all five binaries build**; `go vet` clean across eleven packages |
-| `sdk` `shell` `shellpanel` `programs` `publish` `fetch` `bridge` `inspect` | **green** |
-| `shellboot` | **green — 0 failures, was 53 on arrival** (`486s`) |
-| `shellcmd` | **6 failures, was 43** — all one question (below) |
-| `workbench` | **7 failures, was 25** — three of them deliberate |
-| `mount` at the shipped binary | **works** — it did not when this day started |
+| `sdk` `shell` `shellpanel` `programs` `publish` `fetch` `bridge` `inspect` `shellboot` | **green** (9 of 11 suites) |
+| `shellcmd` | **7 failures** — six are one stale string, one is the size question (below) |
+| `workbench` | **6 failures** — five are a superseded merge design, one is ours (below) |
+| `make crossimpl-go` | **green** — our Go consumer walked core-go's signed root across a real TCP hop into a separate namespace; 3 of 3 keys verified, an absent key reported absent |
+| `make consume-live` | **green** — 5 names enumerated by walking the live registry's signed root, all 5 resolved, one followed through hop 2 to verified page bytes (12 CHAMP nodes, 89 keys) |
+| `make twopeer-sync` | **28 checks, 0 failed, 1 late** at `PHASE=restart`, twice (2026-12-20) |
+
+⛔ **The previous version of this table mis-stated the failures, and the correction is the
+finding.** It said eight were FILES Am. 14's missing size. **Exactly one is**
+(`md.Size = 0, want 20971520`). **Six are a renamed type string in test assertions** —
+`expected app/files/file, got app/file-bundle/file` — where the product emits the new name and the
+same logs record the feature working end to end. **A count repeated from a previous session is how
+eight hours of imagined work gets onto a list.**
+
+> ⛔ **The five `workbench` merge failures are OUR TESTS encoding a design the specification
+> replaced — the kernel is right.** They assert `keep-both` is a folder's default and that a
+> collision binds both sides beside each other (*"F-13 makes that the default's whole point"*,
+> *"DRAFT 6 §6"*). `EXTENSION-REVISION` **4.2** says otherwise three times: a sync merge with no
+> matching rule entry takes **the default `three-way` with `preserve-on-conflict`** (§3.6);
+> `keep-both` **MUST be rejected at config-write time** and is a per-call value only (§2.3); and
+> **"under any other strategy: nothing beside"** (§2.2). What we measure — a conflict record at
+> `.conflicts/{p}`, one entity at the path, nothing beside, `keep_both_paths=[]` — is exactly
+> what the spec mandates. **Rebuild them against three-way; do not file a defect.**
+>
+> **But there is a real product gap inside it and it is ours.** §2.2's conflict record carries a
+> `FrontierWrite` per side, each with its `entity` hash, so **no edit is lost**. Our folder reader
+> binds that record and reports it as *"not a file record"* — so a user sees one side and cannot
+> reach the other. Data safe, surface missing. That is a conflict-surfacing feature we never
+> built, not a repair, and it is now a `CHANGELOG` known limitation.
+>
+> **One candidate kernel defect, narrow and worth routing.** A pull by a peer strictly *behind*
+> the remote's merge version answers `merged`; `EXTENSION-REVISION` §4.4.4's pseudocode says
+> `fast_forward` when `relationship == "behind" and target == remote`. The kernel's condition is a
+> different formulation (`len(m.cover) == 1 && !asked`, `ext/revision/perfile_merge.go:179`) and
+> its comment cites **§16.1, which does not exist in 4.2**. Heads converged correctly, so this is
+> a status word and not data loss — but the word is cross-peer-observable and core-rust
+> implements the same vocabulary (our fixture already names it K-70 there).
+> ⚠ Inferred from the status plus the spec text; `m.cover` was not instrumented.
 
 > ⛔ **This tree had not compiled against the kernel for eight days when the day started**
 > (2026-12-11 → 12-18), on one changed signature. The fix was one argument; the cost was
@@ -68,14 +122,19 @@ kernel moves daily), as one tree state, not inferred from a previous run.**
 > full account and the ordering lesson it earned are in
 > `docs/agents/memory/BUILD-AND-ENVIRONMENT.md`.
 
-**The 13 remaining failures are three things, not thirteen.** Six in `shellcmd` and two in
-`workbench` are **one open question** — FILES Am. 14's bundle entry carries `content` and
-`executable` and *nothing else*, so `Size`, `MediaType` and `ModifiedAt` are now absent from the
-record and six production readers still want them (`md.Size = 0, want 20971520`). Two are test
-rigs needing a bound grant and a peer name. One is an assertion the test itself asks to retire,
-because the kernel's watcher now *refuses* an unreadable root rather than reporting it active —
-which is the behaviour this seat told arch was missing. **Three are deliberately red**, carrying
-the keep-both finding routed to arch (`R-4`).
+**The 13 remaining failures are five things, and none of them is a specification defect.**
+
+| what | n | kind |
+|---|---|---|
+| `app/files/file` → `app/file-bundle/file` in test assertions | 6 | **our lag.** A string. The product emits the new name |
+| our own bridge binds the new type and our own folder reader demands the old one (`files_folder_mount_test.go:153`) | 1 | **our bug.** Half-adopted Am. 14 inside one repo |
+| `keep-both`-as-default, superseded by 4.2's `three-way` | 5 | **our lag**, plus one real missing surface (box above) |
+| `md.Size = 0, want 20971520` | 1 | **a spec decision not absorbed** — the record carries no size by design; the blob is the only honest source (item 0) |
+
+**Scope of the catch-up, so it can be decided rather than guessed:** the string is about an hour,
+the bridge/reader disagreement about an hour, the size decision plus its six call sites about half
+a day, and rebuilding the five merge tests plus a conflict reader is one to two days — that last
+one being a feature, not a repair.
 
 > **Two cautions on reading any green here, both earned.**
 > **A green sweep is a measurement with a timestamp and a kernel, not a property of this
@@ -87,10 +146,9 @@ the keep-both finding routed to arch (`R-4`).
 > time.
 
 **Clean-clone test, 2026-12-04:** a fresh clone of `dev` beside a fresh clone of
-`entity-core-go` at its 0.11.0 release, with empty Go module and build caches: `make doctor`,
-`make build`, `make demo` and `make lint` pass, and `make test-each` is green 11 of 11. The
-desktop frontend built from that clone passes 231 of 231. ⚠ **Measured against the 0.11.0
-release, which is not what the table above ran against.**
+`entity-core-go` at its **0.11.0** release, empty module and build caches: `make doctor`, `build`,
+`demo`, `lint` pass and `test-each` is green 11 of 11; the desktop frontend passes 231 of 231.
+⚠ **Not re-run against 0.12.0**, and not what the table above ran against.
 
 ## Known limitations we ship with
 
@@ -102,8 +160,14 @@ release, which is not what the table above ran against.**
   two-way folder running unattended on a small disk.**
 - **`-storage sqlite` without `-identity`** writes each run under a fresh identity, so nothing
   appears to persist. Use both together.
-- **The first change to a shared folder after a peer restarts** arrives on the next catch-up
-  pass rather than immediately; no upper bound is promised. **Pull now** forces it.
+- **The first change to a shared folder after the RECEIVING peer restarts** arrives on the next
+  catch-up pass rather than immediately — **measured at 53 s, twice, on 2026-12-20**. No upper
+  bound is promised and the pass interval grows with idle time. **Pull now** forces it.
+  Narrower than this row used to claim: **only that one permutation is affected.** When the
+  *sending* peer restarts, or when both restart together, the first change arrives live. It is a
+  delay, not a loss — `resync` is not required, and two sessions reported otherwise because the
+  harness asserted on a 30 s window against a mechanism whose floor is 60 s
+  (`docs/agents/memory/FOLDER-SHARING-AND-SYNC.md`).
 - **A folder whose other machine is switched off is not retried on a clock.** Catching up happens
   when something real has happened — this app starting, the other machine coming back — and not
   on a repeating cadence that would try to reach a sleeping laptop every minute. A folder in that
@@ -136,8 +200,12 @@ release, which is not what the table above ran against.**
    the question under all of them is *where does a size come from now*. Measured symptom:
    `md.Size = 0, want 20971520` (`cmd_local_files_e2e_largefile_test.go:107`). The blob is the
    only honest source; deriving media type from the path's extension is the companion decision.
-   **This is 8 of the 13 remaining test failures and it is one decision, not eight fixes.**
+   ⛔ **It is ONE of the 13 failures, not eight** — the eight this row used to claim were six stale
+   assertion strings and one of our own two halves disagreeing. It is still one decision rather
+   than six fixes, and it is a smaller row than it looked.
    Owed to core-go as G-12a-1; answered in part by `ROUTING-2026-12-18-a` §5.
+   ⭐ **Also now a published known limitation** (`CHANGELOG.md` `[0.12.0]`): a mounted file reports
+   a size of zero, the bytes are correct, and the fix is to read the size from stored content.
 
 1. ⛔ **The folder follower's timer run dials, and the file says twice that it does not.**
    Found by architecture on 2026-12-10 and traced here before answering: in
@@ -158,25 +226,20 @@ release, which is not what the table above ran against.**
    specified as a reason rather than a flag. Answered to arch in
    `ROUTING-2026-12-10-g`; it is first because the next build item (below) would otherwise
    register a folder's status in one place while the pass underneath it still dials.
-   ⭐ **The fixture this and item 10 were waiting on already exists and is red.** `make
-   twopeer-sync`, run twice on 2026-12-18, failed both times in its restart-resume phases — the
-   first change after a restart never arrives and only `resync` recovers it. Two containers,
-   persistent stores, a real restart, a `PHASE=` selector. **Start there, not with a new rig**
-   (`docs/agents/memory/FOLDER-SHARING-AND-SYNC.md`).
-2. ⛔ **A shipped verb named `follow` is built on a road the specification says carries no
-   delete, and nothing here tests it.** `entity-shell revision follow`
-   (`shellcmd/cmd_revision_follow.go`) and `entitysdk.Reconcile` (`entitysdk/reconcile.go`) both
-   ride the `revision:fetch-diff → tree:merge` chain, each citing REVISION §4.4.19 as its
-   authority. Arch's REVISION 3.18 draft (R-2) reclassifies that chain as a **content transport,
-   not a follow**: `tree:merge` is additive, so a path the publisher deleted stays bound at the
-   follower. The draft's own code column reads *"none; text and glossary only"* — **it is not
-   none here**, and we said so in `docs/outbox/ROUTING-2026-12-10-h-entity-system-architecture-…`.
-   ⚠ **Unproven and deliberately so.** A grep for delete / unbind / removal across both files
-   returns nothing on this road, which establishes that the question is untested, not that the
-   bug is real. **Fixture first** — publisher deletes a path, follower runs `revision follow`,
-   assert the path is unbound — and the same fixture is `REV-DELETE-TRAVELS`'s control arm, so it
-   is owed to the conformance set either way. Same shape as item 0: documented, believed,
-   never measured.
+   ⭐ **The fixture this and item 10 waited on exists and was read correctly on 2026-12-20**
+   (`PHASE=restart bash scripts/twopeer-sync.sh`, 28 checks, 0 failed, 1 late, twice). What is
+   left is narrow: **only the receiver-restarts permutation fails to re-arm live delivery.**
+   Full account, and the two harness defects that produced the earlier wrong diagnosis, in
+   `docs/agents/memory/FOLDER-SHARING-AND-SYNC.md`.
+2. ⛔ **`revision follow` rides a chain that carries no delete — now a named migration,
+   `WG-15d-1`: move it onto `pull`.** `shellcmd/cmd_revision_follow.go` and `entitysdk.Reconcile`
+   both ride `revision:fetch-diff → tree:merge`, which is additive, so a path the publisher
+   deleted stays bound at the follower. ✅ **Arch folded this on 2026-12-20**
+   (`ROUTING-2026-12-20-h-…`): `GUIDE-REVISION-AUTO-VERSION` 2.2 no longer documents the recipe at
+   all — following is `revision:fetch` in client mode going in as `merge`, with `pull` doing both
+   (REVISION 4.2 §6.3). 4.0–4.2 make it more pressing, not less: the per-file merge records a
+   conflict *inside* the version and a content mirror never sees one. Keep passing `remote_prefix`;
+   we already do. The fixture is owed as `REV-DELETE-TRAVELS`'s control arm.
 3. ⛔ **`entitysdk`'s blob share derives a grant that can never match, and the test written to
    stop over-granting locked in under-granting.** `ShareGrants(BlobTarget(h))`
    (`entitysdk/share.go:424`) sets `resources: ["system/content/<hash>"]`. core-go's
@@ -190,6 +253,20 @@ release, which is not what the table above ran against.**
    `ValidateShareGrants` comment warns that local tests collapse granter/grantee. **Read-measured,
    not executed: fixture first**, then the fix (namespace-path resource, or a documented refusal
    if a per-blob grant is not expressible). Reported in `ROUTING-2026-12-10-i-…` §2.
+3a. **Publish one repository for `entity-browser-rust` to keep and build — `A-18m-4`, asked
+   2026-12-18.** CLI plus static publication over go's REPOS; they keep it live and static and
+   build it under `{H}`; each side reports what it read differently. **This is REPOS's own fold
+   condition** (*two independent implementations exchange a repository*) and the operator's
+   *"align on the repo stuff and validate it"*. Costed as marshalling, not a build-out: core-go's
+   `ext/repos` + `ext/filebundle` is 4,498 non-test lines with a Host API already one-to-one with
+   the verbs (`CreateFromDir`, `CommitDir`, `SyncDir`, `Catalog`, `Log`, `ListDir`, `Head`,
+   `FetchVersion`, `FileBytes`, `Lift`), and we hold `entitysdk/filebundle` (1,653 lines) and
+   `publish/` (1,913). **Not blocked on them** — their keeping half is theirs and their own row 5
+   says their view work is unfinished, so the two proceed in parallel. Three things to build from,
+   all from `-18-m`/`-18-o`: key every build path by **`{H}`** (hex hash of the *absolute*
+   versioned prefix), `repository` is the **absolute path** of the record with **no `publisher`
+   field**, and `{H}` is a **filing key, never an identity** — whether two repositories are one
+   project is answered by their versions.
 4. **Two unaccounted widenings in the mirror road's grant set.** `workbench.SyncSenderGrants`
    (`access_policy.go:208`) grants `system/subscription` with `operations: ["*"]`, where the files
    road names `subscribe`, `unsubscribe` and says why. Worse, the comment eight lines above it
@@ -218,27 +295,14 @@ release, which is not what the table above ran against.**
    repository version, named the way the convention names it — and the two are one act: building
    it answers both open questions from a measurement instead of from prose, which is the only
    version of the review that will not be stale again before it is read.
-   ⭐ **The measurement slice is DONE, 2026-12-10, and it answered the upstream question with a
-   number.** `publish/repo_static_probe_test.go` publishes a repository as static objects with
-   nothing serving them and walks it from the origin root alone; both constraints held (the
-   reader shares no publisher code — it is a content store over the origin's `content/` route, so
-   the kernel's own CHAMP walkers do the descent — and no per-directory index was invented). The
-   table is in `docs/outbox/ROUTING-2026-12-10-f-…`. **The headline: across 256× more files a
-   point read goes 2 → 4 fetches, and listing the SAME 16-file directory goes 1 → 601 fetches and
-   1 KB → 298 KB.** Request count equals distinct-object count in every row, so a cache saves
-   nothing and the number is a property of the structure rather than of our client. Listing a
-   directory costs the whole version; the publisher's precomputed `.list` is 1 fetch at every size
-   but can only answer for the *head*, never "list this directory at tag v0.1.0".
-   ⚠ **A near miss worth keeping:** the first table, on a 9-file repository, reported listing at
-   **1 fetch** and looked like good news. A CHAMP node fans out 32 ways, so that whole trie was
-   one node and the row measured the fixture. The probe now prints the warning under its own
-   table, because the number was about to be quoted on its own.
-   **What is left here:** read between two versions (`TrieDiff` exists, and a browser moves
-   between commits, which nothing has measured), and P1-4's multi-prefix publish — a repository
-   needs two disjoint subtrees published and `publish.Opts` takes one prefix, so every byte figure
-   we report today is an upper bound until that is fixed. Four findings a second publisher will
-   hit are in the packet's §4. **The review this item started as is answered by the build**, which
-   was the point of merging the two.
+   ⭐ **The measurement slice is DONE, 2026-12-10** (`publish/repo_static_probe_test.go`): across
+   256× more files a point read goes **2 → 4 fetches**, and listing the SAME 16-file directory
+   goes **1 → 601 fetches and 1 KB → 298 KB**. Request count equals distinct-object count in every
+   row, so a cache saves nothing — the number is a property of the structure, not of our client.
+   Table and the four findings a second publisher will hit: `docs/outbox/ROUTING-2026-12-10-f-…`
+   §4. **What is left:** read between two versions (`TrieDiff` exists; nothing has measured it),
+   and P1-4's multi-prefix publish — a repository needs two disjoint subtrees and `publish.Opts`
+   takes one prefix, so every byte figure above is an upper bound until that is fixed.
 7. **The soak's disk floor has never been witnessed.** The only instrument here we know to be
    unproven. Needs an idle host, and now has the disk for one.
 8. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, not yet applied:
@@ -248,86 +312,26 @@ release, which is not what the table above ran against.**
 9. **The folder share is not yet written as a share record.** Cheap here, and deliberately
    partial: write the record, do **not** design the discovery half, which depends on a
    convention that is not settled upstream.
-10. **One path in the catch-up pass is reasoned and not measured.** A pass started by a clock
-   reads only over a connection already open, before the pass and at each step of it, and three
-   tests hold it, one of them proven by running it with the restriction switched off. **Who
-   guarantees it changed twice on 2026-12-10**: a specification requirement for two days, then
-   this product's own choice for a few hours, and now the kernel's again as go's SDK-tier option —
-   so it is enforced *under* the dispatcher, reaches a sub-dispatch at any depth, and has no
-   check-then-dial race. Measured by disabling our own half and watching the gate stay green with
-   its falsifier arm still clean. ⚠ That run also showed `errors.Is` against the sentinel is
-   **false** for a remote refusal (it arrives as a response-shaped 503), which inverted what the
-   classifier's own comment claimed; it now has a gate. What is not measured is **resuming a pass that stopped
-   half way through a folder larger than a single pass covers**: it must pick up at the last file
-   it finished, and taking the wrong resume point would skip files silently and permanently.
-   The code takes the right one; no test drives it, because the fixture needs a connection
-   dropped at a precise moment this harness cannot yet express. Named here rather than left to be
-   discovered.
+10. **One path in the catch-up pass is reasoned and not measured.** A clock-started pass reads only
+   over an already-open connection, at every step, and three tests hold it — one proven by running
+   it with the restriction off. Enforcement is now the kernel's, under the dispatcher, so it
+   reaches a sub-dispatch at any depth with no check-then-dial race. ⚠ That run also showed
+   `errors.Is` against the sentinel is **false** for a remote refusal (it arrives as a
+   response-shaped 503), inverting the classifier's own comment; it now has a gate. What is **not**
+   measured is **resuming a pass that stopped half way through a folder larger than one pass**: it
+   must pick up at the last file it finished, and a wrong resume point would skip files silently
+   and permanently. The code takes the right one; no test drives it, because the fixture needs a
+   connection dropped at a moment this harness cannot yet express.
 11. **Entity ids are truncated to 12–14 characters** on every surface except `info`, so a user
    cannot copy a full id out of the product. Rowed since 2026-10-02.
-12. **One name for a directory of files, agreed by a second implementation before anything rests
-   on it — ✅ the agreement is DONE; what is left is four more cases and the records that rest on
-   it.** A convention settled on 2026-12-08 gives one model for a file wherever it appears — a
-   person's folder, a repository's version, a build's input and output, an application's payload —
-   and derives one name for any set of them. **Four separate agreement checks in the build work
-   now reduce to that one name**: two implementations naming one directory, two builders naming
-   one output, two runners naming one result, a folder and the repository it holds being the same
-   files. **It is also the one part that cannot be corrected later** — a rebuilt reader costs a
-   release, a changed name invalidates every record that cited it. So the work here is sequenced
-   deliberately: the naming function first, on its own, with a fixture set published in a form
-   another language's implementation can consume; then the records that rest on it. Two findings
-   have been raised against the convention first, both from this tree's own code: a file's
-   chunking is inside its name and nothing checks that two writers chose the same chunking, and
-   the check that was meant to prove the naming works across storage formats cannot be run by any
-   implementation in a single process.
-   **The naming function and the fixture set are now built here** — the function computes a name
-   from a set of files and nothing else, refuses the malformed sets the convention says to refuse,
-   and refuses outright rather than guessing when it cannot compute a name two parties would
-   agree on. The fixture set is published as a plain document any language can read, and it
-   carries no answers: each implementation computes every case from the case's description alone,
-   and a case counts as agreed only when two of them match independently.
-   **✅ This is DONE as of 2026-12-10, and it is the one item on this list that closed rather than
-   moved.** All **37** of its claims — the 13 rules and the 24 identity values — are agreed by two
-   implementations that share no source: this project's, and a second team's written in a
-   different language directly from the specifications. **First run, no correction to either
-   side, nothing left pending.** Four of the 24 are confirmed a third way, against the kernel
-   cohort's own published values for the same inputs.
-   The thing it had been waiting on was a change to a file's stored form, which has now landed;
-   every identity moved exactly once, as designed, so nothing in the set was computed twice.
-   **What the wait bought is worth recording: a set of values that never needs recomputing**, in
-   the one part of this design that cannot be corrected later.
-   ⚠ **What this does and does not establish.** 37 cases agreed is two implementations agreeing on
-   the cases the set *contains*. The second team has since proposed four more, each found because
-   a deliberate corruption of their own code stayed undetected by ours — which is the evidence
-   that it does not yet contain enough of them. Those four are accepted and not yet built.
-   ⭐ **And they found a real defect in our comparison tool while doing this**, which is the better
-   half of having a second implementation: a side whose computation *errored* was read as a side
-   that had merely not run yet, so a crashed run finished by reporting that everything comparable
-   agreed. Fixed, with both halves of the distinction measured — a side still waiting is still
-   not a failure, because waiting is a state this set is designed to sit in.
-   **One of the two findings above is half closed.** The check that was meant to prove the naming
-   works across storage formats could not be run by any implementation in a single process,
-   because the tool that builds the index a name is computed over always built it in the format
-   the running process happens to use. That tool now takes the format, so the name is computed in
-   the one the convention pins it to whatever the process's own is — including, usefully, inside
-   the parts of the index the build creates along the way rather than only the ones it writes
-   directly. What is **not** fixed is the leaves: a peer whose own storage format differs still
-   cannot name a non-empty set of files, because each file's identity, and the identities of its
-   pieces, are its own and converting them needs the bytes rather than a re-encode. It refuses and
-   says that, rather than answering in the wrong format.
-   **The half that waited on a storage change elsewhere is now closed** — see the top of this
-   item. A file's stored form gained its field, every identity moved once, and the twenty-four
-   fixtures that pin an identity are answered and agreed. The discovery that survived the wait and
-   is worth keeping: the convention's *rules* never needed it. A rule like *marking a file
-   executable changes the name* compares two cases that move together, so it was settleable — and
-   was settled — before either implementation agreed on a single identity.
-   **One constraint on the fixture set is now measured rather than assumed:** no case in it may be
-   produced by scanning a whole peer. A publication that commits to everything a peer holds also
-   commits to the peer's own start-up records, and those are stamped with the clock — so the same
-   inputs give a different answer on every run. Pinning the content, the keys and the publication
-   time is not enough, because none of them pins the peer. A name for a set of files is a plain
-   function of those files and needs no peer at all, so the fixture set itself is unaffected; what
-   this rules out is cutting any of its values the convenient way.
+12. **One name for a directory of files — ✅ the agreement is DONE (2026-12-10); four further
+   cases are left.** All **37** claims (13 rules, 24 identity values) are agreed by two
+   implementations sharing no source — ours, and a second team's written in another language from
+   the specifications alone. First run, no correction to either side; four of the 24 confirmed a
+   third way against the kernel cohort's published values. **What is left is the four further
+   cases that team proposed**, each found because a deliberate corruption of their own code went
+   undetected by ours — which is the evidence the set does not yet hold enough cases. Accepted,
+   not yet built. *Full account in `docs/agents/memory/SDK-AND-STORE.md`; do not restate it here.*
 13. **This project's files do not yet carry an executable bit or a symbolic link.** Under the same
    convention a file records whether it may run, and a link records its target without following
    it — so a developer's folder of code keeps its programs runnable across devices. Neither is
