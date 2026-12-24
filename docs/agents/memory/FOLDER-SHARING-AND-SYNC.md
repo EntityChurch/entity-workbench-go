@@ -1337,3 +1337,45 @@ item 4 is why.
 make it visible.** `shellboot/mount_byte_road_largefile_test.go` is the 3 MiB arm plus the
 one-operation-short negative half; `policy_probe_test.go` passed for weeks with no `get-request`
 in its hand-copied grant set. See D30.
+
+## The two-container harness already holds the fixture two open items said they needed — 2026-12-18
+
+`make twopeer-sync` was run twice at `dev` `e160cfc` against core-go `3a77f0b0`. **34 of 35, then
+34 of 36** — and both runs failed in the same place: the **restart-resume phases** (9a *receiver
+restarts, sender stays up*; 9b *sender restarts, receiver stays up*). The check count differs
+between runs because the harness takes a different path when a phase fails, so **quote the phase,
+not the ratio.**
+
+What run 1 recorded, from peer-a's own status output:
+
+```
+! 1 file transfer(s) failed and were recorded — most recent: remote dispatch:
+  connection_broken: … recv response: connection read: read frame length: EOF
+! b: could not open our own connection to this peer — nothing we write to a shared
+  folder will reach them —
+    could not dial peer-b:9000 (… connect: connection refused);
+    tcp://10.89.4.4:9000 (… connect: no route to host)
+```
+
+**Two addresses, two different failures**: the container DNS name refused (b was not listening
+*yet*), and a **stale** recorded address with no route. The first change after the restart never
+arrived inside 30 s; **`resync` then recovered it** (phase 11 green), which is exactly the shape of
+a pass that does not re-establish on its own.
+
+> ⭐ **The point is not the defect, it is that the fixture exists and is red.** `docs/STATUS.md`
+> open items 1 (*the folder follower's timer run dials*) and 10 (*one path in the catch-up pass is
+> reasoned and not measured*) both say **fixture first** and have been held unbuilt on that
+> ground. **This harness is that fixture** — two network namespaces, persistent stores, a real
+> restart, and a falsifiable *"the change after the restart arrived"* assertion — and it has a
+> `PHASE=` selector, so the loop is minutes rather than a build-out.
+>
+> ⇒ **Do not start those items by writing a new rig.** Start with `PHASE=restart bash
+> scripts/twopeer-sync.sh`, make the red deterministic, and only then decide whether the fix is in
+> the follower's timer arm, the dial ladder's cost bound (`dialFailedThisProcess`), or the
+> catch-up pass. **A stale address that answers "no route" and a live name that answers "refused"
+> want different handling, and one `break` cannot tell them apart** — which is the same
+> *we-did-this* vs *this-is-true* confusion recorded one section above.
+
+⚠ **What a green here would and would not claim is in the script's own header, and it is honest:**
+two namespaces and a real TCP hop, **not** two machines, the public internet, NAT, or mDNS. Do not
+restate it looser.

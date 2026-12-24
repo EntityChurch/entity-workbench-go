@@ -716,6 +716,23 @@ func buildPeerOptions(cfg PeerConfig) (*builtOptions, error) {
 	// The handler's RegisterTypes is invoked by the peer builder.
 	if cfg.Extensions.LocalFiles == nil || !cfg.Extensions.LocalFiles.Disabled {
 		lfH := localfiles.NewHandler(cfg.DebugLog)
+		// ⛔ **L-10: the embedder declares where this peer keeps its own
+		// state, and until it does the handler configures NO root** —
+		// `AddRoot` and `Load` both answer `ErrOwnStateUnknown`
+		// (go `2b191ba2`, G-13a-1). A root may be a home directory or
+		// `/`, and a `read` grant under one would otherwise hand over
+		// this peer's key material, store and configuration. There is
+		// deliberately no default, because a default is a check that is
+		// off when its input is missing.
+		//
+		// We are the embedder, so this is ours to call and nothing works
+		// without it: every mount, share, accept and catch-up fails at
+		// the first `AddRoot`. That is what 121 failing tests across
+		// three suites measured, with one cause.
+		if err := lfH.SetOwnState(ownStatePaths(cfg)...); err != nil {
+			return nil, WrapError(500, "own_state_undeclared",
+				"declare this peer's own state for local/files", err)
+		}
 		opts = append(opts,
 			peer.WithHandler("local/files", lfH),
 			// Wire Handler.Close into AppPeer.Close so watcher inotify
@@ -1004,6 +1021,30 @@ func assembleAppPeer(bo *builtOptions) (*AppPeer, error) {
 		bo.autoVersioner.SetLocalPeerID(string(p.PeerID()), p.Identity().ContentHash)
 		bo.autoVersioner.SetLocationIndex(p.LocationIndex())
 		bo.autoVersioner.Load()
+	}
+
+	// ⛔ **LOCAL-FILES must be told which peer it is before a watcher can
+	// start.** `StartWatching` → `ownIndex` refuses with *"the local peer
+	// is not named yet, so a watcher's writes cannot be judged"* until
+	// the handler is named, and naming it is what makes `mount` work —
+	// the verb share, accept, sync and catch-up all stand on. Measured at
+	// the binary when it was missing, not inferred: `entity-shell mount
+	// <dir> <prefix>` answered `start watcher: … not named yet`.
+	//
+	// We held a workaround here for part of a day — `StartReverseWrite`
+	// on a channel nothing sends on, for the naming and not the loop,
+	// since this repo materializes tree→disk by dispatching
+	// `local/files:write` as itself (`workbench/files_folder_disk.go`).
+	// **`SetLocalPeerID` is the road, and it starts nothing** (go
+	// `8472d626`, G-18e-1). It refuses an id that does not decode and a
+	// *rename* once named — every running watcher judges its writes in
+	// the first frame — so naming the same peer twice is fine and the
+	// order against `StartReverseWrite` does not matter.
+	if bo.localFilesHandler != nil {
+		if err := bo.localFilesHandler.SetLocalPeerID(p.PeerID()); err != nil {
+			return nil, WrapError(500, "local_peer_unnamed",
+				"name the local peer to local/files", err)
+		}
 	}
 
 	// Compute: peer-id + location-index after peer.New, then

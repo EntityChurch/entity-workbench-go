@@ -156,9 +156,15 @@ func TestAFoldersBytesReachTheDiskThroughItsMount(t *testing.T) {
 			"root prefix the OUT direction works and the IN direction does not, which means "+
 			"one mount cannot carry both and the disk cannot be one member — route it before "+
 			"building anything further on this road", inbound)
-	} else if boundType != filesplane.FileType {
-		t.Errorf("the watcher bound %q at %s, want %s — the folder's own reader will refuse it",
-			boundType, inbound, filesplane.FileType)
+	} else if !workbench.IsBoundFileType(boundType) {
+		// Asserted through the shared predicate, not against one tag:
+		// the kernel's bound record has changed twice (L-1 →
+		// `app/files/file`, FILES Am. 14 → `app/file-bundle/file`) and
+		// what this row cares about is that the folder's own reader
+		// accepts what the watcher bound, which is exactly what
+		// IsBoundFileType answers.
+		t.Errorf("the watcher bound %q at %s, which the folder's own reader will refuse "+
+			"(it reads %s)", boundType, inbound, workbench.BoundFileTypes)
 	} else {
 		t.Logf("⭐ both directions on ONE mount: the editor's file is bound at %s as %s",
 			inbound, boundType)

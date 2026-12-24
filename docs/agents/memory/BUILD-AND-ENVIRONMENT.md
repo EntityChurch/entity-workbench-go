@@ -249,3 +249,42 @@ which is also why that build took ~30 minutes instead of its usual few.
 > inside an unrelated target, half an hour into a build, naming a path nobody was thinking about.
 > **Better still, the soak should write outside the repo**, which removes the class rather than
 > reporting it. Both are post-release.
+
+## A build break is a window, not a defect — 2026-12-18
+
+**This tree did not compile against the sibling kernel for eight days** (2026-12-11 → 12-18), on
+one changed signature: `ext/identity` `Startup` gained `self crypto.PeerID`. The fix was one
+argument. **That is not what it cost.**
+
+Two further breaking changes landed behind it, and because nothing here could build, nothing here
+could run to see either:
+
+| what landed | what it did, unobserved |
+|---|---|
+| **L-10** — `local/files` configures no root until the embedder declares the peer's own state (`SetOwnState`) | every `AddRoot` refused → **121 failing tests across three suites, one cause** |
+| **FILES Am. 14** — a mounted path binds `app/file-bundle/file`, not `app/files/file` | every delivered file decoded as *not a file record* and was **skipped silently** (`skipped: true, reason: not_a_file_entity`) → 27 two-peer e2e tests each waiting 30 s for a file that was never coming |
+
+And a third thing, which only a build could have found: **`mount` was dead at the shipped binary.**
+`StartWatching` needs the peer named, and the only call that named it was `StartReverseWrite` — a
+loop this repo deliberately does not run. `entity-shell mount <dir> <prefix>` answered *"start
+watcher: local-files: the local peer is not named yet"*. `mount` is what `share`, `accept`, `sync`
+and `catchup` all stand on.
+
+> ⭐ **The lesson is about accounting, not about Go.** A build break reads as one item on a list —
+> *"tree does not compile"* — and it is priced like one. It is actually **a window in which every
+> later upstream change accumulates in silence**, and the longer it is open the less the eventual
+> green tells you. Three of the four things found on 12-18 were invisible on 12-17 for exactly one
+> reason: the compiler stopped before the tests did.
+>
+> ⇒ **So the first measurement after a build break is not `make test`, it is `make test-each`** —
+> the per-suite table, because the failures will not be in one package, and a `make test` that
+> stops at the first failing package will report the smallest of them.
+
+**Corollary, measured twice now:** a sibling's changed exported signature reaches us as a build
+failure, which is the *cheap* way for it to arrive. The expensive ones compile. On 12-10 a renamed
+404 code compiled and quietly reverted a behaviour; on 12-18 Am. 14's record type compiled and
+turned every delivery into a silent skip. **`IsBoundFileType` / `BoundFileRecord`
+(`workbench/bound_file_record.go`) is the one door for that question, and the reason it exists is
+that this has now happened twice** (L-1, then Am. 14). Three test rows had pinned a literal tag and
+went red each time saying the receiver bound the *new* one — they assert through the predicate now.
+**A row that must be edited whenever the thing it does not test changes is testing the wrong thing.**

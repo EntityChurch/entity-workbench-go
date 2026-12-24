@@ -49,67 +49,48 @@ records the decisions behind it.
 
 ## What the tree measures at
 
-**Measured 2026-12-10 against the `entity-core-go` development tip (not the 0.11.0 release — the
+**Measured 2026-12-18 against the `entity-core-go` development tip (not the 0.11.0 release — the
 kernel moves daily), as one tree state, not inferred from a previous run.**
-
-> ⛔ **On 2026-12-10 this project did not compile on arrival, and the kernel it depends on moved
-> again while the work was in progress.** Four separate facilities it uses were withdrawn or
-> renamed upstream. None of it was caused by a change here, and all four are closed.
->
-> | what moved upstream | how it reached us |
-> |---|---|
-> | the mode that let a background pass decline to open a connection — removed from the protocol, then **rebuilt one tier lower** the next day | the build failed; the rebuild arrived in a packet |
-> | a size constant retired by the content specification | the build failed |
-> | a 404 code renamed by the local-files specification, with no alias kept | ⛔ **nothing failed.** It compiled, and one behaviour quietly reverted |
-> | the filter that made one read incremental — withdrawn | the build failed, and a packet had already warned us |
->
-> **All four are closed, and the table above this box was measured after they were** — eleven
-> suites green in one run, on the kernel as it stands this evening rather than as it stood this
-> morning, because it moved twice in between. ⚠ **The machine was busy with other projects' builds
-> throughout that run.** Some failures here depend on load, so a green under load is worth more
-> than a green on an idle machine — and a failure under load would have needed repeating before
-> anyone believed it.
->
-> ⭐ **The third row is the one worth a reader's attention.** This project reads that code to answer
-> *is this folder connected to a place on disk*, so the comparison stopped matching and a folder
-> with no such place went back to reporting one complaint per file instead of one about the folder.
-> A single test caught it, because that test checks the code and not merely that something was
-> refused. **The two that broke the build were cheap; the one that compiled was not.**
->
-> ⚠ **And the previous day's entry, kept because the shape recurs:** the table was 11 of 11 on
-> 12-08 and was not on 12-09, also for a reason outside this repository.
-> The compute specification gained a rule that code a program reads as data
-> runs with no authority; the kernel implemented it; and the recursion toolkit in this project's
-> SDK found its own functions by reading them back out of a peer's tree. Three tests went red with
-> nothing here having changed. The toolkit now builds recursion by giving a function itself as an
-> argument, which needs no stored copy, and **that is a break in a published interface this
-> project ships** — the changelog's `[Unreleased]` section carries it in full.
 
 | | |
 |---|---|
-| `make test-each` | **11 of 11 suites green** — `shellboot 466s · shellcmd 374s · sdk 231s · programs 158s · publish 149s · workbench 45s · shell 6s · bridge 5s · inspect 4s · shellpanel 2s · fetch 2s`. **One tree state, one kernel, run after every fix of this date and after nothing else was touched.** An earlier sweep the same day was discarded rather than quoted, because source the later suites compile was edited while it ran |
-| shipped binaries | **all five build** — `entity-shell`, `entity-console`, `entity-publish`, `entity-vcs`, `entity-fetch` |
-| desktop frontend | **231 of 231** headless tests (`make gui-test`), built with no layer cache |
-| the kernel's 0.11.0 API moves | **cost this tree no changes** — every move its changelog names had already been absorbed |
+| `make build` / `make lint` | **all five binaries build**; `go vet` clean across eleven packages |
+| `sdk` `shell` `shellpanel` `programs` `publish` `fetch` `bridge` `inspect` | **green** |
+| `shellboot` | **green — 0 failures, was 53 on arrival** (`486s`) |
+| `shellcmd` | **6 failures, was 43** — all one question (below) |
+| `workbench` | **7 failures, was 25** — three of them deliberate |
+| `mount` at the shipped binary | **works** — it did not when this day started |
+
+> ⛔ **This tree had not compiled against the kernel for eight days when the day started**
+> (2026-12-11 → 12-18), on one changed signature. The fix was one argument; the cost was
+> everything that had landed behind it unobserved — L-10, FILES Amendment 14, and a `mount` verb
+> that was dead at the binary. **A build break is not one item on a list; it is a window.** The
+> full account and the ordering lesson it earned are in
+> `docs/agents/memory/BUILD-AND-ENVIRONMENT.md`.
+
+**The 13 remaining failures are three things, not thirteen.** Six in `shellcmd` and two in
+`workbench` are **one open question** — FILES Am. 14's bundle entry carries `content` and
+`executable` and *nothing else*, so `Size`, `MediaType` and `ModifiedAt` are now absent from the
+record and six production readers still want them (`md.Size = 0, want 20971520`). Two are test
+rigs needing a bound grant and a peer name. One is an assertion the test itself asks to retire,
+because the kernel's watcher now *refuses* an unreadable root rather than reporting it active —
+which is the behaviour this seat told arch was missing. **Three are deliberately red**, carrying
+the keep-both finding routed to arch (`R-4`).
+
+> **Two cautions on reading any green here, both earned.**
+> **A green sweep is a measurement with a timestamp and a kernel, not a property of this
+> repository.** The sibling kernel moves daily and has moved to a *breaking* cut under us **five**
+> times without warning. Re-measure at the hour you need the claim; do not quote this table.
+> **And a green run does not prove a load-dependent race absent.** The watcher race this seat
+> routed was fixed in the kernel and our suites were green on both sides of the fix — the evidence
+> was the kernel's own gate test, which fails on the old watcher. Our green proved nothing either
+> time.
 
 **Clean-clone test, 2026-12-04:** a fresh clone of `dev` beside a fresh clone of
 `entity-core-go` at its 0.11.0 release, with empty Go module and build caches: `make doctor`,
 `make build`, `make demo` and `make lint` pass, and `make test-each` is green 11 of 11. The
-desktop frontend built from that clone passes 231 of 231.
-
-> **Two cautions on reading that green, both earned.**
-> **A green sweep is a measurement with a timestamp and a kernel, not a property of this
-> repository.** The sibling kernel moves daily and has moved to a *breaking* cut under us **four
-> times** without warning. The third was 2026-12-09 — a green sweep on one day and three red
-> tests on the next, with no change here in between. **The fourth was 2026-12-10 and it did not
-> compile at all**: a facility this project had asked for, and built on two days earlier, was
-> withdrawn from the specification and deleted from the kernel, and the removal's own reasoning
-> was *"nothing uses this"* — true of the kernel's tree and false of ours. Re-measure at the hour
-> you need the claim; do not quote this table.
-> **And a green run does not prove a load-dependent race absent.** The watcher race this seat
-> routed was fixed in the kernel, and our suites were green on both sides of the fix — the
-> evidence is the kernel's own gate test, which fails on the old watcher. Our green proved
-> nothing about it either time.
+desktop frontend built from that clone passes 231 of 231. ⚠ **Measured against the 0.11.0
+release, which is not what the table above ran against.**
 
 ## Known limitations we ship with
 
@@ -145,7 +126,20 @@ desktop frontend built from that clone passes 231 of 231.
 
 **Ordered. Everything here is ours; nothing in this section is blocked on anybody else.**
 
-0. ⛔ **The folder follower's timer run dials, and the file says twice that it does not.**
+0. ⛔ **FILES Amendment 14 is half-adopted: the bundle entry carries no size, and six readers want
+   one.** `app/file-bundle/file` is `{content, executable?}` and §2 is explicit that there is no
+   size, media type, time or name on it — *the path is the name*. `BoundFileRecord`
+   (`workbench/bound_file_record.go`) reads it now, which is what took `shellboot` from 53
+   failures to 0 and restored folder delivery. **What is left is the six production call sites
+   that still use the strict `filesplane.FileDataFromEntity`** — `files_folder.go:158`,
+   `files_file.go:142` and `:408`, `files_byte_fetch.go:360`, `files_byte_handler.go:388` — and
+   the question under all of them is *where does a size come from now*. Measured symptom:
+   `md.Size = 0, want 20971520` (`cmd_local_files_e2e_largefile_test.go:107`). The blob is the
+   only honest source; deriving media type from the path's extension is the companion decision.
+   **This is 8 of the 13 remaining test failures and it is one decision, not eight fixes.**
+   Owed to core-go as G-12a-1; answered in part by `ROUTING-2026-12-18-a` §5.
+
+1. ⛔ **The folder follower's timer run dials, and the file says twice that it does not.**
    Found by architecture on 2026-12-10 and traced here before answering: in
    `workbench/folder_follow.go`'s `loop()`, the `<-timer.C` arm runs `runOnce` **unconditionally**
    — not gated on the subscription succeeding — and `runOnce` issues two dispatches
@@ -164,7 +158,12 @@ desktop frontend built from that clone passes 231 of 231.
    specified as a reason rather than a flag. Answered to arch in
    `ROUTING-2026-12-10-g`; it is first because the next build item (below) would otherwise
    register a folder's status in one place while the pass underneath it still dials.
-1. ⛔ **A shipped verb named `follow` is built on a road the specification says carries no
+   ⭐ **The fixture this and item 10 were waiting on already exists and is red.** `make
+   twopeer-sync`, run twice on 2026-12-18, failed both times in its restart-resume phases — the
+   first change after a restart never arrives and only `resync` recovers it. Two containers,
+   persistent stores, a real restart, a `PHASE=` selector. **Start there, not with a new rig**
+   (`docs/agents/memory/FOLDER-SHARING-AND-SYNC.md`).
+2. ⛔ **A shipped verb named `follow` is built on a road the specification says carries no
    delete, and nothing here tests it.** `entity-shell revision follow`
    (`shellcmd/cmd_revision_follow.go`) and `entitysdk.Reconcile` (`entitysdk/reconcile.go`) both
    ride the `revision:fetch-diff → tree:merge` chain, each citing REVISION §4.4.19 as its
@@ -178,7 +177,7 @@ desktop frontend built from that clone passes 231 of 231.
    assert the path is unbound — and the same fixture is `REV-DELETE-TRAVELS`'s control arm, so it
    is owed to the conformance set either way. Same shape as item 0: documented, believed,
    never measured.
-2. ⛔ **`entitysdk`'s blob share derives a grant that can never match, and the test written to
+3. ⛔ **`entitysdk`'s blob share derives a grant that can never match, and the test written to
    stop over-granting locked in under-granting.** `ShareGrants(BlobTarget(h))`
    (`entitysdk/share.go:424`) sets `resources: ["system/content/<hash>"]`. core-go's
    `system/content:get` requires the resource to target the **namespace path**, the hash being a
@@ -191,13 +190,13 @@ desktop frontend built from that clone passes 231 of 231.
    `ValidateShareGrants` comment warns that local tests collapse granter/grantee. **Read-measured,
    not executed: fixture first**, then the fix (namespace-path resource, or a documented refusal
    if a per-blob grant is not expressible). Reported in `ROUTING-2026-12-10-i-…` §2.
-3. **Two unaccounted widenings in the mirror road's grant set.** `workbench.SyncSenderGrants`
+4. **Two unaccounted widenings in the mirror road's grant set.** `workbench.SyncSenderGrants`
    (`access_policy.go:208`) grants `system/subscription` with `operations: ["*"]`, where the files
    road names `subscribe`, `unsubscribe` and says why. Worse, the comment eight lines above it
    calls the offer-prefix wildcard *"the one wildcard left in this set"* — **false, and a grant set
    is only as trustworthy as the audit that wrote its exceptions.** Narrow the operations, fix the
    comment, and add the negative arm.
-4. **Three documentation corrections accepted in August 2026 and never executed — 102 days.**
+5. **Three documentation corrections accepted in August 2026 and never executed — 102 days.**
    (a) `docs/architecture/DOCTRINE-CRASH-FORENSICS.md` uses a **reserved** filename and must
    become `WORKFLOW-CRASH-FORENSICS.md`, references with it. (b) `AGENTS.md`'s *"the rest are
    still owed"* is wrong — the three procedures it calls owed exist, complete, in the shared
@@ -208,7 +207,7 @@ desktop frontend built from that clone passes 231 of 231.
    citations. **The two checks that govern this are warnings in a tool no `make` target here
    runs**, so they have been clean-by-absence the whole time. That is the reusable part: a check
    nobody runs is indistinguishable from a check that passes.
-5. **A review we owe upstream of the repository-versioning convention, now at its fifth draft.**
+6. **A review we owe upstream of the repository-versioning convention, now at its fifth draft.**
    The oldest outstanding obligation this seat has. **It was draft 1 when we queued it, then 2,
    now 5, and we have reviewed none of them** — the document is being revised faster than we
    read it, which is the failure, not the drafting. Two of its open questions are ours to answer
@@ -240,16 +239,16 @@ desktop frontend built from that clone passes 231 of 231.
    we report today is an upper bound until that is fixed. Four findings a second publisher will
    hit are in the packet's §4. **The review this item started as is answered by the build**, which
    was the point of merging the two.
-6. **The soak's disk floor has never been witnessed.** The only instrument here we know to be
+7. **The soak's disk floor has never been witnessed.** The only instrument here we know to be
    unproven. Needs an idle host, and now has the disk for one.
-7. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, not yet applied:
+8. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, not yet applied:
    it needs one `make test-each` run to confirm the cap does not fail a *healthy* run of eleven
    suites that run their packages in parallel. A cap that converts a runaway into a failed run
    is worth nothing if it converts a good run into one too.
-8. **The folder share is not yet written as a share record.** Cheap here, and deliberately
+9. **The folder share is not yet written as a share record.** Cheap here, and deliberately
    partial: write the record, do **not** design the discovery half, which depends on a
    convention that is not settled upstream.
-9. **One path in the catch-up pass is reasoned and not measured.** A pass started by a clock
+10. **One path in the catch-up pass is reasoned and not measured.** A pass started by a clock
    reads only over a connection already open, before the pass and at each step of it, and three
    tests hold it, one of them proven by running it with the restriction switched off. **Who
    guarantees it changed twice on 2026-12-10**: a specification requirement for two days, then
@@ -264,9 +263,9 @@ desktop frontend built from that clone passes 231 of 231.
    The code takes the right one; no test drives it, because the fixture needs a connection
    dropped at a precise moment this harness cannot yet express. Named here rather than left to be
    discovered.
-10. **Entity ids are truncated to 12–14 characters** on every surface except `info`, so a user
+11. **Entity ids are truncated to 12–14 characters** on every surface except `info`, so a user
    cannot copy a full id out of the product. Rowed since 2026-10-02.
-11. **One name for a directory of files, agreed by a second implementation before anything rests
+12. **One name for a directory of files, agreed by a second implementation before anything rests
    on it — ✅ the agreement is DONE; what is left is four more cases and the records that rest on
    it.** A convention settled on 2026-12-08 gives one model for a file wherever it appears — a
    person's folder, a repository's version, a build's input and output, an application's payload —
@@ -329,7 +328,7 @@ desktop frontend built from that clone passes 231 of 231.
    time is not enough, because none of them pins the peer. A name for a set of files is a plain
    function of those files and needs no peer at all, so the fixture set itself is unaffected; what
    this rules out is cutting any of its values the convenient way.
-12. **This project's files do not yet carry an executable bit or a symbolic link.** Under the same
+13. **This project's files do not yet carry an executable bit or a symbolic link.** Under the same
    convention a file records whether it may run, and a link records its target without following
    it — so a developer's folder of code keeps its programs runnable across devices. Neither is
    carried today, and one of the two blockers is below this project: the sync write into a mounted
@@ -337,7 +336,7 @@ desktop frontend built from that clone passes 231 of 231.
    changed nothing. Raised where it belongs. The second is a genuine conflict rather than a bug —
    the mounted-folder road refuses symbolic links deliberately, as containment — and which way
    that goes is not this project's decision.
-13. **A `doctor` warning for a fat `.soak-runs/`.** A 12 GB soak directory sat inside the
+14. **A `doctor` warning for a fat `.soak-runs/`.** A 12 GB soak directory sat inside the
    Avalonia build context and every image build was unpacking it, which is most of why a GUI
    build took thirty minutes. **`.soak-runs/` is correctly gitignored and `git status` was clean
    the entire time** — a clean working tree says nothing about what the build context contains.

@@ -139,9 +139,10 @@ func TestAMountAtAFoldersPrefixIsReadableAsAFolder(t *testing.T) {
 			"same day; the history is in this file's own doc comment",
 			localfiles.TypeFile, path)
 	}
-	if ent.Type != filesplane.FileType {
-		t.Fatalf("the bridge bound %q, which is neither %s nor %s — the record type is a third "+
-			"thing and a packet must name it", ent.Type, filesplane.FileType, localfiles.TypeFile)
+	if !workbench.IsBoundFileType(ent.Type) {
+		t.Fatalf("the bridge bound %q, which this tree reads as no file record at all "+
+			"(it reads %s) — the record type is a fourth thing and a packet must name it",
+			ent.Type, workbench.BoundFileTypes)
 	}
 	t.Logf("FACT 2: the bridge bound %q at %s", ent.Type, path)
 

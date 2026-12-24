@@ -363,7 +363,7 @@ func runBootstrapCeremony(
 		Bindings:         nil,
 	}
 	cfgRes, err := bootstrapInvokeStartup(
-		ctx, cs, li,
+		ctx, cs, li, a.peer.PeerID(),
 		a.attHandler, a.quorumHandler,
 		localKp, localIdentity, cfgReq,
 	)
@@ -405,17 +405,23 @@ func normalizeBootstrapOpts(opts BootstrapOpts) (BootstrapOpts, error) {
 
 // bootstrapInvokeStartup runs identity.Startup and wraps its error
 // into the SDK error model.
+//
+// self is the peer whose store this is — the namespace peer_config's
+// proof is named in, checked by every later reader of the record. It is
+// the peer's ID, not kp's: the identity keypair is a separate authority
+// and passing it leaves peer_config unreadable.
 func bootstrapInvokeStartup(
 	ctx context.Context,
 	cs store.ContentStore,
 	li store.LocationIndex,
+	self crypto.PeerID,
 	att *attestation.Handler,
 	q *quorum.Handler,
 	kp crypto.Keypair,
 	localIdentity entity.Entity,
 	req types.IdentityConfigureRequestData,
 ) (types.IdentityConfigureResultData, error) {
-	res, err := identity.Startup(ctx, cs, li, att, q, kp, localIdentity, req)
+	res, err := identity.Startup(ctx, cs, li, self, att, q, kp, localIdentity, req)
 	if err != nil {
 		return types.IdentityConfigureResultData{}, WrapError(500, "identity_startup_failed",
 			"identity.Startup", err)

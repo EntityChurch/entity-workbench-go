@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"go.entitychurch.org/entity-core-go/core/entity"
+	"go.entitychurch.org/entity-core-go/ext/filebundle"
 	"go.entitychurch.org/entity-core-go/ext/localfiles"
 
 	"entity-workbench-go/workbench/filesplane"
@@ -59,7 +60,7 @@ import (
 // that would not decode* and answer each differently. A caller with no
 // such distinction to make should use [BoundFileRecord] alone.
 func IsBoundFileType(t string) bool {
-	return t == filesplane.FileType || t == localfiles.TypeFile
+	return t == filesplane.FileType || t == localfiles.TypeFile || t == filebundle.TypeFile
 }
 
 // BoundFileTypes names the tags [IsBoundFileType] admits, for a refusal
@@ -67,7 +68,7 @@ func IsBoundFileType(t string) bool {
 // not have to name the v1.5 type itself — which is what
 // `TestOnlyDocumentedSitesUseTheV15FileDecoder` is checking, and it caught
 // exactly that reference in an error string.
-var BoundFileTypes = filesplane.FileType + " or " + localfiles.TypeFile
+var BoundFileTypes = filesplane.FileType + ", " + filebundle.TypeFile + " or " + localfiles.TypeFile
 
 func BoundFileRecord(ent entity.Entity) (filesplane.FileData, bool) {
 	switch ent.Type {
@@ -88,6 +89,33 @@ func BoundFileRecord(ent entity.Entity) (filesplane.FileData, bool) {
 			MediaType:  fd.MediaType,
 			ModifiedAt: fd.ModifiedAt,
 		}, true
+	case filebundle.TypeFile:
+		// FILES Amendment 14: a mounted path binds a file-bundle entry,
+		// because a person's folder IS a file bundle (`ext/filebundle`
+		// package doc). The entry carries **`content` and `executable`
+		// and nothing else** — §2 is explicit that there is no time,
+		// owner, media type, size or name on it, because the path is
+		// the name.
+		//
+		// ⚠ **So Size, MediaType and ModifiedAt come back zero here,
+		// and that is the record, not a decode failure.** A caller that
+		// needs a size reads the blob it names; a caller that renders a
+		// media type derives it from the path's extension. The two
+		// fields were never load-bearing on this road — the byte leg
+		// addresses the blob by `Content` — and leaving them zero is
+		// honest where inventing them is not. [filesplane.FileData.Size]
+		// is `omitempty` on the wire, so a zero is an absent field
+		// rather than a claim that the file is empty.
+		entry, err := filebundle.Decode(ent)
+		if err != nil || entry.Kind != filebundle.KindFile {
+			// A link or an empty directory is a legitimate bundle entry
+			// and is NOT a file: `false` here is "not a file record",
+			// which is the answer a caller of this function wants, and
+			// `IsBoundFileType` is what distinguishes it from a
+			// malformed one.
+			return filesplane.FileData{}, false
+		}
+		return filesplane.FileData{Content: entry.Content}, true
 	}
 	return filesplane.FileData{}, false
 }

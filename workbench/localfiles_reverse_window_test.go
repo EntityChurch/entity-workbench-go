@@ -98,6 +98,11 @@ func newReverseRig(t *testing.T) *reverseRig {
 	cs := store.NewMemoryContentStore()
 	li := store.NewMemoryLocationIndex()
 	h := localfiles.NewHandler(nil)
+	// L-10: no root is configured until own state is declared. This
+	// rig's peer keeps none on disk (memory store, temp-dir root).
+	if err := h.SetOwnState(); err != nil {
+		t.Fatalf("SetOwnState: %v", err)
+	}
 	if err := h.AddRoot("rw", localfiles.RootConfigData{
 		Prefix:         reverseWindowPrefix,
 		FilesystemRoot: dir,

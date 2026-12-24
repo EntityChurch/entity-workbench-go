@@ -12,7 +12,7 @@ import (
 
 	"go.entitychurch.org/entity-core-go/core/hash"
 
-	"entity-workbench-go/workbench/filesplane"
+	"entity-workbench-go/workbench"
 )
 
 // M2b: a delivered file is an ENTITY on the receiver, not only bytes.
@@ -141,20 +141,31 @@ func assertReceiverBinds(t *testing.T, storage, recvFolder string) {
 	if !ok {
 		t.Fatalf("the receiver bound %s to a hash its own store does not hold", qualified)
 	}
-	// ⚠ **The expected tag CHANGED under this row, and it is the kernel's
-	// change and not a defect.** DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a L-1
-	// makes every path under a mapped prefix bind `app/files/file`;
-	// `local/files/file` is now the shape of a read or write RESULT only
-	// and is never bound. This row asserted the old tag and went red at
-	// the merge saying *"the receiver bound … to a app/files/file, want
-	// local/files/file"* — which is the row being right about a rule that
-	// had been replaced.
-	if ent.Type != filesplane.FileType {
-		t.Fatalf("the receiver bound %s to a %s, want %s", qualified, ent.Type, filesplane.FileType)
+	// ⚠ **The expected tag CHANGED under this row, TWICE, and both times
+	// it was the kernel's change and not a defect.** First
+	// DOMAIN-LOCAL-FILES v1.6 DRAFT 4 §11a L-1 replaced
+	// `local/files/file` with `app/files/file`; then FILES Amendment 14
+	// made a mounted path bind `app/file-bundle/file`, because a folder
+	// IS a file bundle. Each time this row asserted the previous tag and
+	// went red saying the receiver bound the *new* one — the row being
+	// right about a rule that had been replaced.
+	//
+	// ⇒ **So it no longer names a tag.** What this row is actually for is
+	// *the receiver bound a FILE RECORD and its blob matches*, and which
+	// tag carries a file record is `workbench`'s question, answered in
+	// one place by [workbench.IsBoundFileType] / [workbench.BoundFileRecord].
+	// Asserting through them means the next amendment to the record type
+	// is one edit in `bound_file_record.go` and none here. A row that has
+	// to be edited every time the thing it does not test changes is
+	// testing the wrong thing.
+	if !workbench.IsBoundFileType(ent.Type) {
+		t.Fatalf("the receiver bound %s to a %s, which is no file record (want one of %s)",
+			qualified, ent.Type, workbench.BoundFileTypes)
 	}
-	recvFile, err := filesplane.FileDataFromEntity(ent)
-	if err != nil {
-		t.Fatalf("decode the receiver's file entity: %v", err)
+	recvFile, ok := workbench.BoundFileRecord(ent)
+	if !ok {
+		t.Fatalf("the receiver bound %s to a %s this tree admits but could not decode",
+			qualified, ent.Type)
 	}
 
 	// The blob hashes must MATCH. This is the comparison F9 makes, and
@@ -168,10 +179,12 @@ func assertReceiverBinds(t *testing.T, storage, recvFolder string) {
 		t.Fatalf("control arm broken: the sender has no binding at %s", senderQualified)
 	}
 	sent, _ := sender.ap.RawContentStore().Get(sh)
-	// The sender's binding is `app/files/file` too, for L-1's reason.
-	sendFile, err := filesplane.FileDataFromEntity(sent)
-	if err != nil {
-		t.Fatalf("decode the sender's file entity: %v", err)
+	// Read through the same door as the receiver's, for the same reason:
+	// whichever tag the kernel binds, both sides bind it.
+	sendFile, sok := workbench.BoundFileRecord(sent)
+	if !sok {
+		t.Fatalf("control arm broken: the sender bound %s to a %s that is no file record",
+			senderQualified, sent.Type)
 	}
 	if recvFile.Content != sendFile.Content {
 		t.Fatalf("blob hash differs across the two peers: receiver %s, sender %s — "+

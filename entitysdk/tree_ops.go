@@ -468,14 +468,21 @@ func (a *AppPeer) Snapshot(prefix string) (hash.Hash, error) {
 // admitted an arbitrary older snapshot by hash is withdrawn: *no peer
 // can tell an old root of your prefix from a root of anyone else's.*
 //
-// ⚠ **Which means the local and cross-peer cases differ, and the local
-// one hides the rule.** With no caller capability this is the peer's
-// own act over what it holds, so go's handler skips admission entirely
-// and any two held snapshots diff fine (`core/tree/operations.go`,
-// the `!capScoped(hctx)` arm). Passing `prefix` is therefore a no-op
-// locally and the difference between an answer and a refusal
-// cross-peer — so it is not optional here, and a local test passing is
-// no evidence the call works.
+// ⚠ **This comment used to say the local case hides the rule. It does
+// not, and believing it cost a session.** The claim was that with no
+// caller capability the handler skips admission, so any two held
+// snapshots diff fine (`core/tree/operations.go`, the `!capScoped(hctx)`
+// arm, which reads the raw store). That arm exists — **and this SDK
+// never reaches it.** `PeerOwnAct` is `CallerCapability.IsZero() &&
+// Origin == OriginPeer`, and an L1 dispatch from here presents a
+// capability, so even a same-process call takes the **cap-scoped** arm
+// and is held to the full cross-peer admission rule. Measured, not read:
+// when the trie nodes went unsupplied the answer was `502
+// incomplete_walk`, which only that arm can produce.
+//
+// So `prefix` is not a no-op locally, and the inversion is the lesson —
+// *a local test here is evidence about the cross-peer road, which is
+// why it was the thing that caught this.*
 //
 // For a diff *between* two historical versions, this is the wrong
 // operation: REVISION `diff` takes a prefix and two version hashes and
@@ -501,13 +508,38 @@ func (a *AppPeer) Diff(prefix string, base, target hash.Hash) (types.DiffData, e
 	// prefix, and here. The rule generalizes past any one of them —
 	// *a hash the caller names is authority to nothing* — so the shape to
 	// look for is **a request that names a hash and carries nothing**.
+	//
+	// ⭐⭐ **And the snapshot record is not the snapshot.** It is 41 bytes
+	// naming a trie root (`{root: <hash>}`), so supplying it and stopping
+	// there leaves the walk one hop short: the root it declares is held
+	// by this peer and *held is not admitted* (A-67 DRAFT 3 Am. 1 §13.1 —
+	// a non-current snapshot named by hash alone is not admitted; it
+	// rides with its trie). The walk then answers **502 incomplete_walk**
+	// naming the trie root, `declared_by` the snapshot record — which is
+	// precisely how this read: an error that names two hashes we hold.
+	// go's own validator carries the same set for the same reason
+	// (`cmd/internal/validate/tree_operations.go`, `snap_before_nodes`).
+	// So: carry each named snapshot's node closure, best effort over what
+	// we actually hold.
 	included := make(map[hash.Hash]entity.Entity, 2)
+	cs := a.peer.Store()
 	for _, h := range []hash.Hash{base, target} {
 		if h.IsZero() {
 			continue
 		}
-		if ent, ok := a.peer.Store().Get(h); ok {
-			included[h] = ent
+		ent, ok := cs.Get(h)
+		if !ok {
+			continue
+		}
+		included[h] = ent
+		var snap types.SnapshotData
+		if err := ecf.Decode(ent.Data, &snap); err != nil || snap.Root.IsZero() {
+			continue
+		}
+		for nodeHash := range tree.CollectNodeClosure(cs, snap.Root) {
+			if nodeEnt, held := cs.Get(nodeHash); held {
+				included[nodeHash] = nodeEnt
+			}
 		}
 	}
 

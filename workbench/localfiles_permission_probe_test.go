@@ -176,6 +176,13 @@ func newPermRig(t *testing.T) *permRig {
 
 	logs := &syncBuffer{}
 	h := localfiles.NewHandler(log.New(logs, "", 0))
+	// L-10: no root is configured until the embedder declares where the
+	// peer keeps its own state. This rig's peer keeps none on disk — a
+	// memory store and a temp-dir root — which is what the empty
+	// declaration says, and it is true of a test peer and little else.
+	if err := h.SetOwnState(); err != nil {
+		t.Fatalf("SetOwnState: %v", err)
+	}
 	if err := h.AddRoot("perm", localfiles.RootConfigData{
 		Prefix:         permProbePrefix,
 		FilesystemRoot: dir,
