@@ -22,9 +22,25 @@ import (
 // convergence latency. Both recipes are driven via direct dispatches; the
 // `collect_keys` transform is exercised inline against real
 // `system/tree/diff` output to validate it produces a `paths` array that
-// `tree:extract(paths)` accepts. A follow-up exercise (separate test)
-// installs the actual continuation chain end-to-end once Branch B
-// (`tree:extract.since`) lands.
+// `tree:extract(paths)` accepts.
+//
+// ⛔ **Branch B did not land — it was WITHDRAWN, and its arm is gone from
+// this test (2026-12-10, `W-10c-1`).** This file used to say a follow-up
+// would install the continuation chain *"once Branch B
+// (`tree:extract.since`) lands"*. `EXTENSION-TREE` 4.19 §6.1 records
+// `since` as withdrawn in v3.15 — `tree:extract` filters by `paths` only —
+// and go removed `types.ExtractRequestData.Since` along with its answers
+// (`404 since_not_found`, `404 no_local_state`, `400 conflicting_filters`,
+// `400 scope_mismatch`). A request still carrying `since` is answered as if
+// it did not.
+//
+// ⇒ **Incremental transport is REVISION `fetch-diff`**, not an incremental
+// extract. If an incremental extract is ever wanted again it is a REVISION
+// proposal and architecture's to rule. The 2-step recipe measured one
+// cross-peer round trip saved against a parameter that no longer exists, so
+// keeping the arm compiling would have meant measuring a road no peer
+// offers. Recipe A and the full-extract baseline are untouched and are what
+// production's shape rests on.
 //
 // Workspace: 50-leaf tree (5 subdirs × 10 leaves), 1-leaf tiny update.
 // Same shape as TestTreeIncrementalSync_ExistingOpsCompose so numbers are
@@ -89,14 +105,6 @@ func TestPOC_IncrementalSyncRecipes(t *testing.T) {
 		t.Fatal("incremental commit didn't produce a new version")
 	}
 
-	// Capture bob's "I already have this trie root" value — needed as
-	// the `since` parameter for the 2-step recipe. After Pull, bob has
-	// alice's commit-X version entry in his content store; the Root
-	// field of that entry IS the trie root at the X point. This stands
-	// in for the subscription.previous_hash that the production chain
-	// would consume.
-	bobBaseTrieRoot := loadVersionTrieRoot(t, bob, commitX.Version)
-
 	// --- Recipe A: 4-step ---
 	// **Engineering issue surfaced by this POC** (capture in report):
 	// PROPOSAL-REVISION-DIFF-SINCE-LOCAL-HEAD.md §2 algorithm reads the
@@ -113,9 +121,8 @@ func TestPOC_IncrementalSyncRecipes(t *testing.T) {
 	recipeA := drive4StepRecipe(t, ctx, bob, aliceID, prefix, commitX.Version, commitY.Version)
 	recipeA.log(t)
 
-	// --- Recipe B: 2-step (tree:extract.since + merge) ---
-	recipeB := drive2StepRecipe(t, ctx, bob, aliceID, prefix, bobBaseTrieRoot)
-	recipeB.log(t)
+	// Recipe B (2-step, `tree:extract.since` + merge) was here. The
+	// parameter is withdrawn; see the file header.
 
 	// --- Baseline: full extract (the current production cmdRevisionFollow shape) ---
 	recipeBaseline := driveFullExtract(t, ctx, bob, aliceID, prefix)
@@ -126,21 +133,10 @@ func TestPOC_IncrementalSyncRecipes(t *testing.T) {
 		t.Fatalf("4-step recipe is NOT smaller (%d) than full extract (%d) — incremental claim invalid",
 			recipeA.entitiesTransferred, recipeBaseline.entitiesTransferred)
 	}
-	if recipeB.entitiesTransferred >= recipeBaseline.entitiesTransferred {
-		t.Fatalf("2-step recipe is NOT smaller (%d) than full extract (%d) — since-mode claim invalid",
-			recipeB.entitiesTransferred, recipeBaseline.entitiesTransferred)
-	}
 	ratioA := float64(recipeA.entitiesTransferred) / float64(recipeBaseline.entitiesTransferred)
-	ratioB := float64(recipeB.entitiesTransferred) / float64(recipeBaseline.entitiesTransferred)
 	t.Logf("4-step / full entity ratio: %.3f  (target: < 0.05)", ratioA)
-	t.Logf("2-step / full entity ratio: %.3f  (target: < 0.05)", ratioB)
-	t.Logf("4-step vs 2-step byte delta: %d → %d  (one cross-peer round trip saved)",
-		recipeA.bytesTransferred, recipeB.bytesTransferred)
 	if ratioA > 0.10 {
 		t.Errorf("4-step ratio %.3f exceeds 10%% — incremental story degraded vs the original probe", ratioA)
-	}
-	if ratioB > 0.10 {
-		t.Errorf("2-step ratio %.3f exceeds 10%% — since-mode envelope inflated unexpectedly", ratioB)
 	}
 
 	// **Findings for the POC report** (the workable-shape verification
@@ -239,73 +235,6 @@ func drive4StepRecipe(t *testing.T, ctx context.Context, bob *entitysdk.AppPeer,
 		rounds:              2,
 		latency:             time.Since(start),
 	}
-}
-
-// drive2StepRecipe executes the two chain steps via direct dispatch:
-//
-//  1. cross-peer tree:extract(prefix, since=$BOB_LOCAL_TRIE_ROOT)
-//  2. local tree:merge(source_envelope=$step1_result)
-//
-// `since` is bob's current snapshot trie root for the followed prefix —
-// alice walks her current trie, skips subtrees whose hash matches bob's
-// `since` set, and bundles only the diff closure.
-func drive2StepRecipe(t *testing.T, ctx context.Context, bob *entitysdk.AppPeer, aliceID, prefix string, sinceRoot hash.Hash) pocMetrics {
-	t.Helper()
-	start := time.Now()
-
-	extractParams := types.ExtractRequestData{Prefix: prefix, Since: sinceRoot}
-	extractParamEnt, _ := extractParams.ToEntity()
-	extractResultEnt, err := executeOnRemote(ctx, bob, aliceID, "system/tree", "extract", extractParamEnt)
-	if err != nil {
-		t.Fatalf("step 1 tree:extract(since): %v", err)
-	}
-	bytes := len(extractResultEnt.Data)
-	entities := countEnvelopeIncluded(t, extractResultEnt)
-	t.Logf("2-step step 1: since-extract envelope bytes=%d  included=%d", bytes, entities)
-
-	envEntRaw, _ := cbor.Marshal(extractResultEnt)
-	mergeReq := types.MergeRequestData{
-		Strategy:       "source-wins",
-		SourcePrefix:   prefix,
-		TargetPrefix:   prefix,
-		SourceEnvelope: cbor.RawMessage(envEntRaw),
-	}
-	mergeParamEnt, _ := mergeReq.ToEntity()
-	resp, err := bob.Executor().ExecuteWithParams("system/tree", "merge", mergeParamEnt)
-	if err != nil {
-		t.Fatalf("step 2 tree:merge: %v", err)
-	}
-	if resp == nil || resp.Status >= 400 {
-		t.Fatalf("step 2: merge status=%d", statusOf(resp))
-	}
-
-	return pocMetrics{
-		recipe:              "2-step",
-		entitiesTransferred: entities,
-		bytesTransferred:    bytes,
-		rounds:              1,
-		latency:             time.Since(start),
-	}
-}
-
-// loadVersionTrieRoot returns the trie root hash referenced by a
-// committed revision version entity. After Pull, bob's content store
-// has alice's version entries; reading commitX.Version's Root gives the
-// trie root at X, which is the canonical value to use as `since` on the
-// 2-step recipe. In production this value would come from a
-// subscription's `previous_hash` or the optional `tree:extract-since-local-head`
-// companion op; this helper stands in for either source.
-func loadVersionTrieRoot(t *testing.T, ap *entitysdk.AppPeer, versionHash hash.Hash) hash.Hash {
-	t.Helper()
-	ent, ok := ap.Store().GetByHash(versionHash)
-	if !ok {
-		t.Fatalf("version %s not in store", versionHash)
-	}
-	rev, err := types.RevisionEntryDataFromEntity(ent)
-	if err != nil {
-		t.Fatalf("decode version entry: %v", err)
-	}
-	return rev.Root
 }
 
 // driveFullExtract executes the current production cmdRevisionFollow shape:

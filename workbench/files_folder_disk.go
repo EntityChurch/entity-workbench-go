@@ -285,7 +285,22 @@ func MirrorFolderToDisk(ctx context.Context, ap *entitysdk.AppPeer, folderID str
 // codeNoRootMapping is the kernel's refusal when nothing maps the target
 // path — `ext/localfiles`' own code, matched on the code and never on the
 // message, which is prose and may be reworded upstream at any time.
-const codeNoRootMapping = "no_root_mapping"
+//
+// ⛔ **The code itself is normative and it has already been renamed once.**
+// It was `no_root_mapping` until 2026-12-09, when `DOMAIN-LOCAL-FILES`
+// Appendix A (v1.4) withdrew that spelling for `root_mapping_not_found`
+// and the kernel changed it at every site, with no alias. Matching on the
+// code rather than the message is still right — but it means **a rename
+// upstream is a silent behavioural break here**, not a compile error:
+// this constant kept comparing equal to nothing, so `NotMounted` stayed
+// false and an unmounted folder reported one refusal per file again,
+// which is the exact defect the stop above exists to prevent.
+//
+// What caught it was `TestMirrorOnAnUnmountedFolderSaysSoOnceAndNotPerFile`,
+// which asserts the *code* and not only the behaviour. ⇒ Keep that
+// assertion. A test that checked only "one refusal, not three" would have
+// gone green as soon as the folder failed for any reason at all.
+const codeNoRootMapping = "root_mapping_not_found"
 
 // writeFolderFileToDisk is the one dispatch, with the bytes supplied.
 func writeFolderFileToDisk(ctx context.Context, ap *entitysdk.AppPeer, treePath string,

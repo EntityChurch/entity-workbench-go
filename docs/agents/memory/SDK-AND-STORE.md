@@ -630,6 +630,48 @@ derives one **bundle name** for any set of them. Read it before touching naming,
   **values computed by one impl and confirmed by the other are cohort consistency, not convergence**
   (`AGENTS-STANDARD.md`'s honesty section), so the manifest carries no hashes and a case is `agreed`
   only when two independent computations match.
+  - ✅⭐ **IT REACHED THAT STATE ON 2026-12-10: 37 of 37 agreed, first run, no correction to
+    either side.** `entity-apps` implemented the corpus in stdlib Python from the specs
+    (`tools/builds/bundle.py`), read our Go **only for the result fields and `Reconcile`'s rules,
+    never for a value**, and all 6 relations, 7 refusals and 24 absolute pins matched — the same
+    with the arguments swapped. `EXTENSION-CONTENT` 3.9 folding is what unblocked the 24: the
+    kernel's blob gained `sizes`, and our `BlobsAvailable()` had been refusing to compute in the
+    pre-cutover shape since 12-08 so that nothing would be pinned twice. **That refusal was worth
+    it** — the wait cost two days and bought values that never need recomputing.
+    Four of the 24 are confirmed **three ways**: OC-1 and OC-5a/b/c are the same inputs as CONTENT
+    §3.6.5's OC-2 and OC-5/a,b,c, and our values equal `entity-core-go`'s vector table
+    (`cmd/internal/validate/content_chunker_oc.go`), which rust and py also agree with.
+  - ⛔ **`BlobsAvailable()` is a ROUND TRIP, not a `return true`, and that is the entry worth
+    keeping.** It builds the canonical blob through the kernel's own producer for empty *and*
+    non-empty content and reads `sizes` back off the decoded entity. A capability check that
+    cannot fail would report the shape present on the day the shape changes again — and a wrong
+    absolute pin is the one error in this design that **cannot be corrected later**. Same family
+    as every other instrument here that answered cheaply and could not say no.
+  - ⛔⭐ **`failed` and `pending` are different claims and only one of them is clean.**
+    `Reconcile` put both in `case ra.Status != Computed || rb.Status != Computed:` and **that arm
+    set no failure**, in all three sections — so a side whose computation *errored* produced a run
+    ending exactly like a complete one: *"all comparable claims agreed"*, **exit 0**. Our own
+    `Status` comment said *"Failed means the computation errored, which is a finding"* six lines
+    above the code that ignored it. Found by `entity-apps` (`WA-10b-1`) by perturbing their own
+    side eleven ways and running **our** tool on the results — not by us.
+    ⇒ **The fix is the DISTINCTION, not the refusal.** Refusing both would break the corpus's
+    ability to *wait*, which is the state it is designed to sit in. Measured: agreed → 0, a
+    `pending` side → 0, a `failed` relation → 1, a `failed` pin → 1 (named individually, never
+    folded into a tally, because a crash on a pin is the uncorrectable one). Gated over both arms.
+  - ⚠ **A pin's NOTATION needs its own gate.** An absolute value is the hex of the hash's own
+    bytes — the format byte then the digest, **66 digits for SHA-256, not 64**. A side writing the
+    bare digest would `MISMATCH` all 24 pins **while computing every hash identically**: a
+    disagreement about notation that reads as one about content.
+    `TestAnAbsoluteValueIsSpelledWithItsFormatByte`.
+  - ⚠ **A bundle NAME may never be emitted on a placeholder label, though a RELATION may.** A
+    relation's boolean is invariant under which hash fills a label; a name contains the blob
+    hashes, so it is not. `restsOnAPlaceholder` is the guard, and it is the single line that would
+    destroy the corpus's meaning if it were dropped.
+  - ⚠ **Regenerating `corpus.json` moves its digest even for a prose-only edit**, and a
+    counterpart who re-runs on any manifest change then pays for nothing. When it moves, say in
+    the packet **which** changed — case list or discipline — and prove it by reconciling their
+    *existing* file against the newly computed one. Done 12-10: `c98469e6…34b7a7` → `500b7f06…741113`,
+    case counts identical, their values stood.
 - ⚠ **`vcs/` is the convention's own §0 counter-example, by name.** DRAFT 9 §0 lists *"one
   version-control prototype — an implementation-specific type with the whole file inline, unchunked;
   follows symlinks; no mode."* That is `vcs/add.go`: type `vcs/blob`, `{"bytes": …}` from

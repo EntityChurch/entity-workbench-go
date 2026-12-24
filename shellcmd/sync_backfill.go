@@ -278,14 +278,23 @@ func (ws *ShellWorkspace) backfillContext(
 	for _, remotePath := range paths {
 		res.Scanned++
 
+		// Leg 2 of 3 (see noDialRefusal): the entity read. ⭐ This is the
+		// mid-pass case, and the only place it can be seen — the walk
+		// succeeded over a link that then went away, so this is a pass
+		// that genuinely started and genuinely stopped.
+		//
+		// Checked BEFORE the dispatch, which is the whole point: a check
+		// after it has already paid for the dial it was meant to prevent.
+		if entitysdk.IsNoOpenConnection(ws.noDialRefusal(ctx, remotePeerID)) {
+			res.NoOpenConnection = true
+			break
+		}
+
 		ent, found, err := local.GetContext(ctx, remotePath)
 		if err != nil {
-			// ⭐ The mid-pass case, and the only place it can be seen.
-			// The walk succeeded over a link that then went away, so
-			// this is a pass that genuinely started and genuinely
-			// stopped. Stop the loop rather than count every remaining
-			// file as failed: the cursor below advances over what was
-			// processed, so the next run resumes here.
+			// Stop the loop rather than count every remaining file as
+			// failed: the cursor below advances over what was processed,
+			// so the next run resumes here.
 			if entitysdk.IsNoOpenConnection(err) {
 				res.NoOpenConnection = true
 				break
@@ -305,7 +314,15 @@ func (ws *ShellWorkspace) backfillContext(
 			continue
 		}
 
-		outcome, err := ws.materializeOne(ctx, remotePeerID, remotePath, sourcePrefix, ent, subscriptionID)
+		// Leg 3 of 3 (see noDialRefusal): the byte leg, dispatched at the
+		// local handler, which fetches from the holder. Guarded here
+		// rather than inside `materializeOne` because this is where the
+		// pass's posture is known.
+		err = ws.noDialRefusal(ctx, remotePeerID)
+		outcome := materializedSkipped
+		if err == nil {
+			outcome, err = ws.materializeOne(ctx, remotePeerID, remotePath, sourcePrefix, ent, subscriptionID)
+		}
 		switch {
 		case err != nil && entitysdk.IsNoOpenConnection(err):
 			// The byte leg's own refusal. Same reading as the read

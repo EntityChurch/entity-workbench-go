@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"go.entitychurch.org/entity-core-go/core/peer"
 	"go.entitychurch.org/entity-core-go/core/types"
 )
 
@@ -131,32 +130,57 @@ func IsNotFound(err error) bool { return IsStatus(err, 404) }
 // authorization errors are distinct from other client errors.
 func IsForbidden(err error) bool { return IsStatus(err, 403) }
 
-// IsNoOpenConnection reports whether err is core -I's refusal: the
-// dispatch was marked `open_connection_only` (see [AppPeer.GetContext])
-// and no session was established with its target, so the kernel refused
-// **without dialing**.
+// IsNoOpenConnection reports whether err is the refusal described by
+// [ErrNoOpenConnection]: a pass restricted to a session already open
+// declined a remote read because no such session was open.
 //
-// ⛔ **Do not count this as a failure.** Nothing was attempted. A
-// background pass that treats it as one reports a shut laptop as a
-// broken folder, and an operator who sees that will either act on
-// nothing or stop reading the report. It is *"we did not look"*, the
-// same state a pass reports when it finds no connection before it
-// starts — the difference being that this one can arrive part way
-// through, which is the case a check before the pass cannot cover.
+// ⛔ **Do not count this as a failure.** Nothing was attempted — see
+// [ErrNoOpenConnection]. Since 2026-12-10 the restriction is enforced
+// under the dispatcher rather than in front of it; `nodial.go` says who
+// owns which half and names the one clause where this tree is narrower
+// than the kernel.
 //
-// # Why it tests three things
+// # Why it tests three roads — and which one MEASURABLY fires
 //
-// The refusal reaches a caller by more than one road: as the kernel's
-// own sentinel through a local dispatch, and as a `503` response with
-// code `no_open_connection` when it is produced for a remote target.
-// A classifier that knew only one road would be correct in testing and
-// wrong in a real pass, which is the shape of defect this whole
-// mechanism exists to stop being invisible.
+// A classifier that knew one road would be correct in testing and wrong
+// in a real pass, which is the shape of defect this whole mechanism
+// exists to stop being invisible. The roads are:
+//
+//   - **A `503` with code `no_open_connection`.** ⭐ **This is the road
+//     a real pass takes, measured 2026-12-10** by driving
+//     `TestFilesA13_MidPassIsRefusedByTheMark` with this tree's own
+//     pre-leg guard disabled, so that the kernel's dial-only option was
+//     the only thing refusing. The observed error:
+//
+//     sentinel=false code="no_open_connection" status=503
+//     text="sdk error 503 (no_open_connection): no session is open with
+//     2K71…TsUDB, and this dispatch may not begin one (dial-only)"
+//
+//   - **The sentinel**, [ErrNoOpenConnection], which *is*
+//     `peer.ErrNoOpenConnection`. ⛔ **`errors.Is` against it was FALSE
+//     in that measurement** — the refusal is raised in the dispatcher
+//     and crosses this boundary as a response-shaped error, so the
+//     sentinel's chain does not survive. It covers an in-process
+//     refusal and the pass-level checks in `shellcmd`, which is why it
+//     is kept and why it is aliased rather than copied. It is matched
+//     with `errors.Is`, never by identity or message: this road has been
+//     removed and restored once already (core `-I`, then 0.8.4.15, then
+//     go's SDK option).
+//
+//   - The same code carried in the message of a `503` only.
+//
+// ⛔ **So do not reduce this to `errors.Is`.** It reads like the clean
+// simplification — the sentinel is now literally the kernel's variable —
+// and it would silently stop classifying the only case that occurs,
+// turning every shut laptop into a reported folder failure. That
+// reduction is what `TestIsNoOpenConnection_EveryRoad` exists to fail.
+// ⚠ The code is go's own local one; nothing defines it on the wire, so a
+// peer that is not a go peer has no reason to send it.
 func IsNoOpenConnection(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, peer.ErrNoOpenConnection) {
+	if errors.Is(err, ErrNoOpenConnection) {
 		return true
 	}
 	if CodeOf(err) == "no_open_connection" {

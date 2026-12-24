@@ -82,25 +82,25 @@ func (a *AppPeer) Get(path string) (entity.Entity, bool, error) {
 //
 // # What it is for, and it is not a timeout
 //
-// A bound is one use, but the case it was added for is core `-I`'s
-// `open_connection_only` mark (`handler.ContextOpenConnectionOnly`): a
-// dispatch that may be carried only by a session already open to its
-// target, and otherwise fails `503 no_open_connection` **without
-// dialing**. The mark lives on the context and nowhere else — it is
-// never on the wire — so a read that cannot carry a context cannot be
-// restricted, whatever its caller intended. That is exactly how a
-// documented *"this pass does not dial"* was false here for months: the
-// pass had no way to say so to the layer that dials.
+// A bound is one use, but the case it was added for is a pass that may
+// read only over a session already open — [ContextNoDial]. The mark
+// lives on the context and nowhere else, so a read that cannot carry a
+// context cannot be restricted, whatever its caller intended. That is
+// exactly how a documented *"this pass does not dial"* was false here
+// for months: the pass had no way to say so to the layer that dials.
 //
 // Use it for any read made inside a pass whose dialing posture is the
-// caller's to set. `FILES` Amendment 13's timer-started catch-up pass is
-// the first such caller.
+// caller's to set. `shellcmd`'s timer-started catch-up pass is the first
+// such caller.
 //
-// ⚠ Inherited by sub-dispatches, per core `-I`: a marked read that
-// reaches a local handler which itself reads remotely restricts that
-// read too. That is the property the mark exists for — checking before
-// a pass cannot cover a link that drops during one — and it means a
-// marked context must not be reused for work that is allowed to dial.
+// ⭐ **This function is why the mechanism works at all**, and that is
+// unchanged by who owns the mark: core `-I` had it, 0.8.4.15 removed it,
+// and since 2026-12-10 it is go's SDK-tier option, inherited by every
+// sub-dispatch. All three versions read the mark off a **context**, so a
+// read with no context to carry cannot be restricted however its caller
+// meant it — which is how a documented *"this pass does not dial"* was
+// false here for months. A marked context must still not be reused for
+// work that is allowed to dial.
 func (a *AppPeer) GetContext(ctx context.Context, path string) (entity.Entity, bool, error) {
 	handlerURI, resourcePath := a.resolveDispatchTarget(path)
 	getReq, resource, err := tree.CreateGetRequest(resourcePath, "entity")

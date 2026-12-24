@@ -297,9 +297,17 @@ func TestMirrorOnAnUnmountedFolderSaysSoOnceAndNotPerFile(t *testing.T) {
 	}
 	// The cause must survive in a form that can be routed.
 	if len(res.Files) > 0 {
-		if res.Files[0].Code != "no_root_mapping" {
-			t.Errorf("the refusal's Code = %q, want no_root_mapping — the per-run decision "+
-				"reads this field, so a blank one makes the stop a guess", res.Files[0].Code)
+		// ⭐ Spelled out here rather than compared to `codeNoRootMapping`,
+		// on purpose: comparing the production constant to itself would
+		// pass however the kernel is spelled, and this assertion's whole
+		// job is to go red when the kernel's spelling moves. It did, on
+		// 2026-12-09 — `no_root_mapping` → `root_mapping_not_found`,
+		// `DOMAIN-LOCAL-FILES` Appendix A, no alias — and this is the only
+		// thing in the tree that noticed.
+		if res.Files[0].Code != "root_mapping_not_found" {
+			t.Errorf("the refusal's Code = %q, want root_mapping_not_found — the per-run "+
+				"decision reads this field, so a blank one makes the stop a guess",
+				res.Files[0].Code)
 		}
 		if res.Files[0].Reason == "" {
 			t.Error("the kept refusal carries no reason, so the kernel's answer is lost")

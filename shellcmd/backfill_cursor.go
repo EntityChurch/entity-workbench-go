@@ -190,9 +190,16 @@ func (ws *ShellWorkspace) walkRemoteFilesAfter(
 			continue
 		}
 
+		// Leg 1 of 3 (see noDialRefusal): the walk. Checked before the
+		// dispatch, so a restricted pass over a link that is gone never
+		// reaches the layer that would dial.
+		if err := ws.noDialRefusal(ctx, remotePeerID); err != nil {
+			return nil, false, err
+		}
+
 		entries, err := local.ListContext(ctx, it.path)
 		if err != nil {
-			// A refusal under core -I's mark is the pass's own posture,
+			// A refusal under the no-dial mark is the pass's own posture,
 			// not a fact about their folder, and it is returned WHEREVER
 			// in the walk it happens — including from a subdirectory,
 			// which the next branch would otherwise swallow and report

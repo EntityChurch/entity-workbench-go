@@ -211,20 +211,20 @@ func TestPOC_DeletePropagation(t *testing.T) {
 	}
 	assertDeleteRoad(t, bob, removedAbs, bobPriorHash, markerHash, "4-step", false)
 
-	// --- Step 3: the 2-step recipe — same expectation.
-	// `tree:extract(since)` bundles the diff closure, and the marker IS
-	// a binding in that closure now, so it rides this road too.
-	sinceRoot := loadVersionTrieRoot(t, bob, commitX.Version)
-	extract2Params := types.ExtractRequestData{Prefix: prefix, Since: sinceRoot}
-	extract2ParamEnt, _ := extract2Params.ToEntity()
-	extract2Ent, err := executeOnRemote(ctx, bob, aliceID, "system/tree", "extract", extract2ParamEnt)
-	if err != nil {
-		t.Fatalf("2-step extract: %v", err)
-	}
-	if err := merge4Step(t, bob, prefix, extract2Ent); err != nil {
-		t.Fatalf("2-step merge: %v", err)
-	}
-	assertDeleteRoad(t, bob, removedAbs, bobPriorHash, markerHash, "2-step", true)
+	// Step 3 drove the same expectation over the 2-step recipe —
+	// `tree:extract(since)` bundling the diff closure, with the marker
+	// riding it as a binding.
+	//
+	// ⛔ **Removed 2026-12-10 (`W-10c-1`): the parameter is withdrawn.**
+	// `EXTENSION-TREE` 4.19 §6.1 records `since` as withdrawn in v3.15 —
+	// `tree:extract` filters by `paths` only — and go removed
+	// `types.ExtractRequestData.Since`. A request still carrying it is
+	// answered as if it did not, so this arm would have gone on passing
+	// while measuring a FULL extract and calling it a diff. That is worse
+	// than a compile error, which is what we actually got.
+	//
+	// The 4-step road above is unaffected and is the one production uses.
+	// Incremental transport is REVISION `fetch-diff`.
 }
 
 // assertDeleteRoad checks what one `tree:merge` recipe delivered for a

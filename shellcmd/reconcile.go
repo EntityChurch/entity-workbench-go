@@ -932,6 +932,44 @@ func (ws *ShellWorkspace) hasOutboundConnection(peerID string) bool {
 	return ws.Local.Peer.HasOutboundConnection(peerID)
 }
 
+// noDialRefusal answers the refusal if this leg would have to dial, and
+// nil if the leg may proceed.
+//
+// ⚠ **It is no longer the enforcement point, and a missing call is no
+// longer a hole.** Since 2026-12-10 the mark
+// ([entitysdk.ContextNoDial]) is the kernel's dial-only option, enforced
+// at `core/peer.establishRemote` and inherited by every sub-dispatch at
+// any depth — so a leg this function does not reach is still refused,
+// including the one inside an extension that this repo missed for
+// months. `entitysdk/nodial.go` carries the account.
+//
+// **What it still does, and why it was kept rather than deleted:** it
+// accepts an **outbound** session only, where the kernel accepts an open
+// session in either direction. A pass makes REQUESTS, and a
+// dial-by-address authorizes the dialer only (AP63), so a reentry
+// session the holder dialled to us is not a road we can read over — the
+// 2026-09-03 defect. Deleting this would let a pass read over one and
+// turn a "we did not look" into an authorization refusal. Whether it
+// *should* is rowed upstream, not flipped here.
+//
+// It reads the connection pool rather than attempting anything, so a
+// refusal costs no dispatch — which is also why it is worth keeping in
+// front of a funnel that would refuse anyway.
+func (ws *ShellWorkspace) noDialRefusal(ctx context.Context, peerID string) error {
+	if !entitysdk.NoDialFrom(ctx) {
+		return nil
+	}
+	// `hasOutboundConnection` and not `IsConnected`/`ConnectedPeers` on
+	// purpose — a pass makes REQUESTS, and a dial-by-address authorizes
+	// the dialer only (AP63), so their inbound connection in our pool is
+	// not a road we can read over. That distinction is the 2026-09-03
+	// defect; see hasOutboundConnection's own comment.
+	if ws.hasOutboundConnection(peerID) {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", shortPeer(peerID), entitysdk.ErrNoOpenConnection)
+}
+
 // markDialFailed records that a dial to this peer has already failed in
 // this process, so a pass does not re-walk the whole address ladder at ten
 // seconds an address for a peer that is simply switched off.

@@ -1,6 +1,6 @@
 # entity-workbench-go — status
 
-_Updated: 2026-12-08 · **this release: 0.11.0** (breaking; prepared 2026-12-04) · previous release: 0.10.0 (2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
+_Updated: 2026-12-10 · **this release: 0.11.0** (breaking; prepared 2026-12-04) · previous release: 0.10.0 (2026-09-20) · working branch: `dev` (ahead of `master`, which is the normal state)_
 
 > **This file is bounded, and the bound is the point.** It answers four questions and nothing
 > else: *what is this · what does it measure at today · what is open · what is it waiting on.*
@@ -49,11 +49,36 @@ records the decisions behind it.
 
 ## What the tree measures at
 
-**Measured 2026-12-09 against the `entity-core-go` development tip (not the 0.11.0 release — the
+**Measured 2026-12-10 against the `entity-core-go` development tip (not the 0.11.0 release — the
 kernel moves daily), as one tree state, not inferred from a previous run.**
 
-> ⛔ **This table was 11 of 11 yesterday and it was not that this morning, for a reason outside
-> this repository.** The compute specification gained a rule that code a program reads as data
+> ⛔ **On 2026-12-10 this project did not compile on arrival, and the kernel it depends on moved
+> again while the work was in progress.** Four separate facilities it uses were withdrawn or
+> renamed upstream. None of it was caused by a change here, and all four are closed.
+>
+> | what moved upstream | how it reached us |
+> |---|---|
+> | the mode that let a background pass decline to open a connection — removed from the protocol | the build failed |
+> | a size constant retired by the content specification | the build failed |
+> | a 404 code renamed by the local-files specification, with no alias kept | ⛔ **nothing failed.** It compiled, and one behaviour quietly reverted |
+> | the filter that made one read incremental — withdrawn | the build failed, and a packet had already warned us |
+>
+> **All four are closed, and the table above this box was measured after they were** — eleven
+> suites green in one run, on the kernel as it stands this evening rather than as it stood this
+> morning, because it moved twice in between. ⚠ **The machine was busy with other projects' builds
+> throughout that run.** Some failures here depend on load, so a green under load is worth more
+> than a green on an idle machine — and a failure under load would have needed repeating before
+> anyone believed it.
+>
+> ⭐ **The third row is the one worth a reader's attention.** This project reads that code to answer
+> *is this folder connected to a place on disk*, so the comparison stopped matching and a folder
+> with no such place went back to reporting one complaint per file instead of one about the folder.
+> A single test caught it, because that test checks the code and not merely that something was
+> refused. **The two that broke the build were cheap; the one that compiled was not.**
+>
+> ⚠ **And the previous day's entry, kept because the shape recurs:** the table was 11 of 11 on
+> 12-08 and was not on 12-09, also for a reason outside this repository.
+> The compute specification gained a rule that code a program reads as data
 > runs with no authority; the kernel implemented it; and the recursion toolkit in this project's
 > SDK found its own functions by reading them back out of a peer's tree. Three tests went red with
 > nothing here having changed. The toolkit now builds recursion by giving a function itself as an
@@ -62,7 +87,7 @@ kernel moves daily), as one tree state, not inferred from a previous run.**
 
 | | |
 |---|---|
-| `make test-each` | **11 of 11 suites green** — `shellboot 466s · shellcmd 375s · sdk 287s → re-run ok 237s after the fix · programs 204s · publish 144s · workbench 44s · shell 9s · bridge 5s · inspect 4s · shellpanel 2s · fetch 2s`. The sweep of this date found `sdk` red, named the three tests, and the row above is after the fix |
+| `make test-each` | **11 of 11 suites green** — `shellboot 466s · shellcmd 374s · sdk 231s · programs 158s · publish 149s · workbench 45s · shell 6s · bridge 5s · inspect 4s · shellpanel 2s · fetch 2s`. **One tree state, one kernel, run after every fix of this date and after nothing else was touched.** An earlier sweep the same day was discarded rather than quoted, because source the later suites compile was edited while it ran |
 | shipped binaries | **all five build** — `entity-shell`, `entity-console`, `entity-publish`, `entity-vcs`, `entity-fetch` |
 | desktop frontend | **231 of 231** headless tests (`make gui-test`), built with no layer cache |
 | the kernel's 0.11.0 API moves | **cost this tree no changes** — every move its changelog names had already been absorbed |
@@ -74,10 +99,13 @@ desktop frontend built from that clone passes 231 of 231.
 
 > **Two cautions on reading that green, both earned.**
 > **A green sweep is a measurement with a timestamp and a kernel, not a property of this
-> repository.** The sibling kernel moves daily and has moved to a *breaking* cut under us **three
-> times** without warning — the third was 2026-12-09, and it is the one recorded above: a green
-> sweep on one day and three red tests on the next, with no change here in between. Re-measure at
-> the hour you need the claim; do not quote this table.
+> repository.** The sibling kernel moves daily and has moved to a *breaking* cut under us **four
+> times** without warning. The third was 2026-12-09 — a green sweep on one day and three red
+> tests on the next, with no change here in between. **The fourth was 2026-12-10 and it did not
+> compile at all**: a facility this project had asked for, and built on two days earlier, was
+> withdrawn from the specification and deleted from the kernel, and the removal's own reasoning
+> was *"nothing uses this"* — true of the kernel's tree and false of ours. Re-measure at the hour
+> you need the claim; do not quote this table.
 > **And a green run does not prove a load-dependent race absent.** The watcher race this seat
 > routed was fixed in the kernel, and our suites were green on both sides of the fix — the
 > evidence is the kernel's own gate test, which fails on the old watcher. Our green proved
@@ -101,6 +129,13 @@ desktop frontend built from that clone passes 231 of 231.
   state is reported as **not looked at**, which is neither a failure nor a problem. The trade is
   that if the moment the other machine returns is missed, the folder waits for the next launch.
   **Pull now** forces it at any time, and never waits for a clock.
+  **One limit of this, narrowed on 2026-12-10 and stated rather than left implied:** a machine
+  that is off *before* a pass starts is never contacted. A machine whose connection drops *during*
+  a pass may be contacted once more as that pass finishes finding out — the layer that
+  guaranteed otherwise was removed from the protocol on 2026-12-09, on the view that when a
+  program opens a connection is its own business rather than the protocol's. The behaviour is
+  unchanged for the case a user meets; what changed is how much of it this product can promise
+  rather than intend.
 - **A mechanism is unexplained, not closed.** One red run showed a peer's handler still being
   reached after `Close`. The drain that would prevent it was already in place and verifiably
   ordered correctly when that run went red, so the kernel's explanation does not cover it. One
@@ -132,6 +167,21 @@ desktop frontend built from that clone passes 231 of 231.
    repository version, named the way the convention names it — and the two are one act: building
    it answers both open questions from a measurement instead of from prose, which is the only
    version of the review that will not be stale again before it is read.
+   ⭐ **This is the NEXT thing this project builds, and it is now the operator's stated priority.**
+   The ask on 2026-12-10 was to start it immediately and not to hold it behind a second
+   implementation's results — and that reasoning no longer applies either way, because those
+   results arrived (item 8). The slice: hold one repository with two diverged branches and a tag,
+   publish it as plain stored objects with nothing running to serve them, and then have a reader
+   that holds only the publisher's address walk it — list the branches and tags, follow one branch
+   back a step, read a file, **list a directory**, read the first page of the log — **reporting
+   what each of those costs in requests and bytes.** That table is the answer to a question nobody
+   can currently answer from the drafts: what a browser actually does to browse a repository.
+   ⚠ **Two deliberate constraints on it.** The reader will *not* share code with the publisher, or
+   the table measures what our own two halves agree on rather than what a reader can do. And we
+   will **not** invent a per-directory index to make listing cheap: whether listing a directory
+   costs the whole structure is an open question upstream, and a slice that hides the cost behind
+   an index of our own invention would answer it wrongly and permanently. If it is expensive, the
+   table says so with a number, and that is the evidence that was asked for.
 3. **The soak's disk floor has never been witnessed.** The only instrument here we know to be
    unproven. Needs an idle host, and now has the disk for one.
 4. **No process cap on the test containers.** Accepted at `--pids-limit=4096`, not yet applied:
@@ -141,10 +191,12 @@ desktop frontend built from that clone passes 231 of 231.
 5. **The folder share is not yet written as a share record.** Cheap here, and deliberately
    partial: write the record, do **not** design the discovery half, which depends on a
    convention that is not settled upstream.
-6. **One path in the catch-up pass is reasoned and not measured.** The requirement it belongs to
-   is closed — a pass started by a clock now reads only over a connection already open, part way
-   through a pass as well as before one, and three tests hold it, one of them proven by running
-   it with the restriction switched off. What is not measured is **resuming a pass that stopped
+6. **One path in the catch-up pass is reasoned and not measured.** A pass started by a clock
+   reads only over a connection already open, before the pass and at each step of it, and three
+   tests hold it, one of them proven by running it with the restriction switched off. **What
+   changed on 2026-12-10 is who guarantees that**: the rule was a specification requirement for
+   two days and is now this product's own choice, enforced one layer higher up, which covers a
+   machine already switched off and not a connection lost mid-pass. What is not measured is **resuming a pass that stopped
    half way through a folder larger than a single pass covers**: it must pick up at the last file
    it finished, and taking the wrong resume point would skip files silently and permanently.
    The code takes the right one; no test drives it, because the fixture needs a connection
@@ -153,7 +205,8 @@ desktop frontend built from that clone passes 231 of 231.
 7. **Entity ids are truncated to 12–14 characters** on every surface except `info`, so a user
    cannot copy a full id out of the product. Rowed since 2026-10-02.
 8. **One name for a directory of files, agreed by a second implementation before anything rests
-   on it.** A convention settled on 2026-12-08 gives one model for a file wherever it appears — a
+   on it — ✅ the agreement is DONE; what is left is four more cases and the records that rest on
+   it.** A convention settled on 2026-12-08 gives one model for a file wherever it appears — a
    person's folder, a repository's version, a build's input and output, an application's payload —
    and derives one name for any set of them. **Four separate agreement checks in the build work
    now reduce to that one name**: two implementations naming one directory, two builders naming
@@ -171,16 +224,26 @@ desktop frontend built from that clone passes 231 of 231.
    and refuses outright rather than guessing when it cannot compute a name two parties would
    agree on. The fixture set is published as a plain document any language can read, and it
    carries no answers: each implementation computes every case from the case's description alone,
-   and a case counts as agreed only when two of them match independently. Thirteen of its claims
-   compute and hold on our side and are waiting on a second implementation's results.
-   **That wait now has no date, and the distinction it turns on is worth stating plainly: those
-   thirteen are not "probably right".** The tool that reconciles two sides can mark nothing agreed
-   from one file, deliberately — a program that produced both sides would be one instrument
-   measuring itself. So *agreed* is a state this fixture set cannot reach for any case until a
-   second implementation runs it, and the implementation we asked has it queued behind a large
-   refactor with no date. We have asked for one, or for a no. What makes a late answer survivable
-   is in the next paragraph: the half that waits on a storage change is **not** the half a second
-   implementation would settle today.
+   and a case counts as agreed only when two of them match independently.
+   **✅ This is DONE as of 2026-12-10, and it is the one item on this list that closed rather than
+   moved.** All **37** of its claims — the 13 rules and the 24 identity values — are agreed by two
+   implementations that share no source: this project's, and a second team's written in a
+   different language directly from the specifications. **First run, no correction to either
+   side, nothing left pending.** Four of the 24 are confirmed a third way, against the kernel
+   cohort's own published values for the same inputs.
+   The thing it had been waiting on was a change to a file's stored form, which has now landed;
+   every identity moved exactly once, as designed, so nothing in the set was computed twice.
+   **What the wait bought is worth recording: a set of values that never needs recomputing**, in
+   the one part of this design that cannot be corrected later.
+   ⚠ **What this does and does not establish.** 37 cases agreed is two implementations agreeing on
+   the cases the set *contains*. The second team has since proposed four more, each found because
+   a deliberate corruption of their own code stayed undetected by ours — which is the evidence
+   that it does not yet contain enough of them. Those four are accepted and not yet built.
+   ⭐ **And they found a real defect in our comparison tool while doing this**, which is the better
+   half of having a second implementation: a side whose computation *errored* was read as a side
+   that had merely not run yet, so a crashed run finished by reporting that everything comparable
+   agreed. Fixed, with both halves of the distinction measured — a side still waiting is still
+   not a failure, because waiting is a state this set is designed to sit in.
    **One of the two findings above is half closed.** The check that was meant to prove the naming
    works across storage formats could not be run by any implementation in a single process,
    because the tool that builds the index a name is computed over always built it in the format
@@ -191,13 +254,12 @@ desktop frontend built from that clone passes 231 of 231.
    cannot name a non-empty set of files, because each file's identity, and the identities of its
    pieces, are its own and converting them needs the bytes rather than a re-encode. It refuses and
    says that, rather than answering in the wrong format.
-   **What is still open is the half that waits on a storage change elsewhere.** A file's stored
-   form is about to gain a field, which moves every file's identity exactly once; the fixture set
-   is meant to be computed in the new form so nothing in it is computed twice, and that form has
-   not landed yet. So the twenty-four fixtures that pin an identity are deliberately unanswered
-   and say why. The useful discovery is that the convention's *rules* do not wait for it: a rule
-   like *marking a file executable changes the name* compares two cases that move together, so it
-   can be settled now, without either implementation agreeing on a single identity first.
+   **The half that waited on a storage change elsewhere is now closed** — see the top of this
+   item. A file's stored form gained its field, every identity moved once, and the twenty-four
+   fixtures that pin an identity are answered and agreed. The discovery that survived the wait and
+   is worth keeping: the convention's *rules* never needed it. A rule like *marking a file
+   executable changes the name* compares two cases that move together, so it was settleable — and
+   was settled — before either implementation agreed on a single identity.
    **One constraint on the fixture set is now measured rather than assumed:** no case in it may be
    produced by scanning a whole peer. A publication that commits to everything a peer holds also
    commits to the peer's own start-up records, and those are stamped with the clock — so the same

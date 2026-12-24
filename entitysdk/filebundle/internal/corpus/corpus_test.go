@@ -135,6 +135,55 @@ func TestAbsolutePinsArePendingAndSayWhy(t *testing.T) {
 	}
 }
 
+// TestAnAbsoluteValueIsSpelledWithItsFormatByte pins the NOTATION of every
+// absolute pin, which is `WA-10b-2`.
+//
+// ⭐ **Why notation gets its own gate.** A side writing the bare 64-digit
+// digest instead of the 66-digit `[format byte || digest]` would MISMATCH
+// on all 24 pins **while computing every hash identically** — the most
+// expensive kind of disagreement, because it reads as one about content.
+// entity-apps asked us to state the spelling in the manifest before the
+// first pin was ever compared, and this is the check behind that sentence.
+//
+// The `00` prefix is SHA-256's format byte, confirmed against a third
+// party rather than asserted: `entity-core-go`'s own EXTENSION-CONTENT 3.9
+// §3.6.5 vectors are 66 digits beginning `00`, and four of this corpus's
+// inputs are the same inputs as theirs.
+func TestAnAbsoluteValueIsSpelledWithItsFormatByte(t *testing.T) {
+	available, _ := BlobsAvailable()
+	if !available {
+		t.Skip("the v3.9 shape is not in this kernel, so no pin carries a value")
+	}
+	res, err := Compute("entity-workbench-go")
+	if err != nil {
+		t.Fatalf("compute: %v", err)
+	}
+	pins := append(append([]AbsoluteResult{}, res.BlobHashes...), res.BundleNames...)
+	if len(pins) == 0 {
+		t.Fatal("no absolute pins at all, so this gate measures nothing")
+	}
+	seen := 0
+	for _, p := range pins {
+		if p.Status != Computed {
+			continue
+		}
+		seen++
+		if len(p.Value) != 66 {
+			t.Errorf("pin %s has a %d-digit value %q, want 66 — a bare digest is 64, and "+
+				"that difference mismatches every pin while every hash is right",
+				p.ID, len(p.Value), p.Value)
+			continue
+		}
+		if p.Value[:2] != "00" {
+			t.Errorf("pin %s begins %q, want the SHA-256 format byte \"00\"",
+				p.ID, p.Value[:2])
+		}
+	}
+	if seen == 0 {
+		t.Error("every pin was skipped, so this gate went green without reading a value")
+	}
+}
+
 // TestSeededBytesIsReproducibleAndSpecified pins the byte source, which is
 // the one input two stacks must reproduce without sharing code.
 func TestSeededBytesIsReproducibleAndSpecified(t *testing.T) {
@@ -311,6 +360,53 @@ func TestReconcileNeedsTwoSidesAndRefusesAgreedAndWrong(t *testing.T) {
 		}
 		if !strings.Contains(strings.Join(lines, "\n"), "pending") {
 			t.Errorf("a missing side is not reported as pending:\n%s", strings.Join(lines, "\n"))
+		}
+	})
+
+	// ⭐ WA-10b-1, raised by entity-apps on 2026-12-10 against this exact
+	// code: `failed` and `pending` shared an arm, so a side whose
+	// computation ERRORED produced a run that ended like a complete one —
+	// "all comparable claims agreed", exit 0. Our own Status comment
+	// already said failure "is a finding".
+	//
+	// Both arms are asserted, because the fix is the DISTINCTION and not
+	// the refusal: a version that refused both would break the corpus's
+	// ability to wait for a second implementation, which is the state it
+	// is designed to sit in.
+	t.Run("a failed side is a finding and a pending side is not", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			status     Status
+			wantOK     bool
+			wantReport string
+		}{
+			{"failed", Failed, false, "FAILED"},
+			{"pending", Pending, true, "pending"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				theirs := ours
+				theirs.Implementation = "entity-apps"
+				// Copied, not aliased: Results holds slices, and mutating
+				// a shared backing array would silently perturb `ours`
+				// and make the other subtest meaningless.
+				theirs.Relations = append([]RelationResult{}, ours.Relations...)
+				if len(theirs.Relations) == 0 {
+					t.Skip("no relations to perturb")
+				}
+				theirs.Relations[0].Status = tc.status
+				theirs.Relations[0].Note = "simulated"
+
+				lines, ok := Reconcile(ours, theirs)
+				report := strings.Join(lines, "\n")
+				if ok != tc.wantOK {
+					t.Errorf("a %s side reconciled ok=%v, want %v — pending is a wait and "+
+						"failed is a defect in one of the two stacks; a tool that cannot "+
+						"tell them apart cannot say no", tc.status, ok, tc.wantOK)
+				}
+				if !strings.Contains(report, tc.wantReport) {
+					t.Errorf("the report does not name it %q:\n%s", tc.wantReport, report)
+				}
+			})
 		}
 	})
 

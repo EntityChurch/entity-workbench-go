@@ -7,8 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/handler"
-
+	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/shellcmd"
 )
 
@@ -17,19 +16,29 @@ import (
 // Tier: real-session (TESTING-STRATEGY §4). Two peers, real transports,
 // the shipped bootstrap.
 //
-// # The requirement, and where it comes from
+// # The requirement, and where it comes from — ⛔ READ THIS FIRST
 //
-// FILES Amendment 13 (2026-12-07), A13-1 [MUST]: A10-1's later run MAY be
-// started by a timer **only over a connection already open** to the
-// holder; a run that must establish one is started by data exchange's
-// triggers (start-up, a change to what this peer keeps, a connection
-// event), and a host's own limit on dialing MUST NOT refuse one of those.
+// **The upstream MUST this file is named after is WITHDRAWN.** FILES
+// Amendment 13 (2026-12-07) A13-1 said: A10-1's later run MAY be started
+// by a timer **only over a connection already open** to the holder; a run
+// that must establish one is started by data exchange's triggers, and a
+// host's own limit on dialing MUST NOT refuse one of those. A13-2 named
+// the falsifier, counted AT THE HOLDER.
 //
-// A13-2 names the falsifier, counted AT THE HOLDER: the follower keeps a
-// folder whose holder it holds no connection to; with no trigger and
-// nobody acting, over several of the follower's timer periods, the holder
-// records no connection from it; on the holder dialing in, the run
-// completes.
+// On 2026-12-09 that rule left every tier — the app tier, `NETWORK` 1.26
+// and the core at 0.8.4.15 — on the ruling that *which of a peer's own
+// dispatches may open a connection is that host's business, not the
+// protocol's*. `DOMAIN-LOCAL-FILES` 1.6 carries no such requirement.
+//
+// ⭐ **This gate is kept, and it is now measuring a product promise
+// rather than conformance to a MUST**: a folder whose other machine is
+// switched off is not dialled on a clock, which `docs/STATUS.md` tells a
+// user under its known limitations. The file, the test names and the gate
+// name `FILES-NO-TIMER-DIAL` are unchanged on purpose — they are grep
+// targets in the memory topic, the status log and two sent packets, and
+// renaming them would cost more than the stale "A13" prefix does. **The
+// prefix is a name, not a citation.** Do not cite A13 as authority
+// anywhere; cite this comment.
 //
 // # Why this is a gate and not a comment
 //
@@ -42,13 +51,44 @@ import (
 // folder whose holder was offline dialled it, every interval, forever.
 // The behaviour was documented, believed, cited upstream, and absent.
 //
-// A13-1 is met BETWEEN passes by a check (`CatchUpTrigger.MayDial` +
+// The rule is met BETWEEN passes by a check (`CatchUpTrigger.MayDial` +
 // `hasOutboundConnection`), which is what this test drives. The mid-pass
-// half — a pass is many remote reads and the kernel re-opened the session
-// on a pool miss at any of them — needed a dispatch mode core-go did not
-// have; it has it since 2026-12-08 (core `-I`, `open_connection_only`),
-// and `TestFilesA13_MidPassIsRefusedByTheMark` below drives it. That case
-// was declared red here for one day rather than left to be discovered.
+// half — a pass is many remote reads and the kernel re-opens the session
+// on a pool miss at any of them — had a dispatch mode for one day: core
+// `-I`, landed 2026-12-08, removed 2026-12-09 with the rule, and **back
+// since 2026-12-10 as go's own SDK-tier option** —
+// `handler.ContextOpenConnectionOnly`, enforced at
+// `core/peer.establishRemote` and inherited by every sub-dispatch.
+// `entitysdk.ContextNoDial` is now a two-line adapter over it, so
+// `TestFilesA13_MidPassIsRefusedByTheMark` below drives the kernel's
+// mechanism again rather than a pre-leg check of ours.
+//
+// ⭐ **Measured 2026-12-10, and it is why that sentence may be claimed.**
+// With this tree's own guard (`shellcmd.noDialRefusal`) forced to return
+// nil — so the kernel was the only thing refusing — arm 2 stayed green
+// and the refusal observed at the walk was:
+//
+//	503 no_open_connection — "no session is open with 2K71…TsUDB, and
+//	this dispatch may not begin one (dial-only)"
+//
+// Arm 3, the falsifier, stayed red-free from the same state, which is
+// what makes that a measurement of the mark and not of an unreachable
+// folder. ⇒ The two gaps this header used to record as permanent — a
+// dial by a sub-dispatch, and the check-then-dial race — are closed, and
+// what remains of ours is narrower on purpose (AP63; see
+// `entitysdk/nodial.go`).
+//
+// ⚠ **Two things that run deeper than the comment above them.** First,
+// `errors.Is` against the sentinel was **false** for that refusal: it
+// arrives as a response-shaped `503`, which is why
+// `entitysdk.IsNoOpenConnection` reads three roads and has its own gate.
+// Second, the at-the-holder count is **silent in this fixture's state**,
+// measured the same way: the pass dies at address resolution
+// (`Disconnect` drops the transport-address entry with the pooled
+// connection) before any socket is opened, so the holder has nothing to
+// record. ⇒ The load-bearing assertion is `NoOpenConnection` against
+// `Unreachable`; the holder count is kept for the case it could catch,
+// not for one it has caught.
 //
 // # Which assertion actually carries the weight, measured
 //
@@ -202,8 +242,14 @@ func TestFilesA13_NoTimerDial(t *testing.T) {
 	}
 }
 
-// TestFilesA13_MidPassIsRefusedByTheMark closes the half of A13-1 that
-// `TestFilesA13_NoTimerDial` cannot reach.
+// TestFilesA13_MidPassIsRefusedByTheMark covers the half of the no-dial
+// posture that `TestFilesA13_NoTimerDial` cannot reach.
+//
+// ⚠ "The mark" in this test's name and body is the **kernel's**
+// dial-only option, reached through `entitysdk.ContextNoDial`. It was
+// core `-I`'s, then this host's alone for one day, and since 2026-12-10
+// it is go's SDK-tier option. See the file header for the measurement
+// that distinguishes those three states.
 //
 // # What this tests that the gate above does not
 //
@@ -218,11 +264,24 @@ func TestFilesA13_NoTimerDial(t *testing.T) {
 // success.
 //
 // This test therefore drives one folder's pass DIRECTLY, through
-// `ResyncContext` with core -I's mark on the context, bypassing the
+// `ResyncContext` with the no-dial mark on the context, bypassing the
 // pre-pass check entirely. That is exactly the mid-pass shape: a pass
-// that is already running when it finds the link absent. Previously
-// declared red here (`TestFilesA13_MidPassDialIsNotYetClosed`) because
-// the kernel had no such mark; core-go built it on 2026-12-08.
+// that is already running when it finds the link absent.
+//
+// Its history is the reason the file header is as long as it is: declared
+// red here as `TestFilesA13_MidPassDialIsNotYetClosed` while no mark
+// existed; green on 2026-12-08 against core `-I`; green on 2026-12-10
+// against this host's own guard, after 0.8.4.15 removed `-I`; and green
+// the same day against the kernel's option, once go rebuilt it at the
+// SDK tier.
+//
+// ⛔ **Those four states are not interchangeable, and this gate cannot
+// tell them apart on its own** — it asserts an outcome, and three
+// different mechanisms produce it. That is not a flaw to fix by adding
+// assertions; it is why the mechanism in play is established by
+// *disabling* one half and re-running (file header), and why the day
+// someone reads this they should check `entitysdk/nodial.go` for who is
+// enforcing rather than inferring it from a green run.
 //
 // # The three arms, and why each is load-bearing
 //
@@ -244,10 +303,16 @@ func TestFilesA13_NoTimerDial(t *testing.T) {
 // Run with the mark switched off, arm 2 fails and the result says why:
 // the unmarked pass reaches address resolution and dies there —
 // `500 dispatch_failed … no transport profile for peer` — classified
-// `Unreachable`. So the mark is checked EARLIER than address resolution
-// in core -I, which is the behaviour the refusal wants (no queueing, no
-// seam, no peer status), and `Unreachable` is what the old code reported
-// for this state. The two are now distinguishable, which is the point.
+// `Unreachable`. So the refusal lands EARLIER than address resolution,
+// which is the behaviour it wants (no queueing, no seam, no peer
+// status), and `Unreachable` is what the old code reported for this
+// state. The two are distinguishable, which is the point.
+//
+// ⚠ That measurement was taken against core `-I`. It holds for the
+// kernel's option too, which refuses at the same funnel; this tree's own
+// pre-leg guard, when it is the one that fires, lands earlier still —
+// the same arm, for a nearer reason. Arm 3 is what keeps the comparison
+// honest in all three cases.
 //
 // ⚠ **What this test does NOT cover, stated rather than implied.** Arm 2
 // loses the link before the pass's WALK, so the walk's refusal is the one
@@ -310,7 +375,7 @@ func TestFilesA13_MidPassIsRefusedByTheMark(t *testing.T) {
 			"cannot say anything about what a marked pass does")
 	}
 
-	marked := openConnectionOnly(ctx)
+	marked := noDial(ctx)
 
 	// --- arm 1: marked, over a link that IS open ------------------------
 	up, err := follower.ws.ResyncContext(marked, holder.id, folder)
@@ -366,7 +431,10 @@ func TestFilesA13_MidPassIsRefusedByTheMark(t *testing.T) {
 	}
 	if connectedAtHolder(holder, follower.id, 3*time.Second) {
 		t.Fatal("FILES-NO-MID-PASS-DIAL FAILS: the holder records a connection from the " +
-			"follower after a MARKED pass. core -I: a marked dispatch begins no session")
+			"follower after a MARKED pass. A restricted pass begins no session. ⚠ This " +
+			"assertion is SILENT in this state — measured 2026-12-10, the dial dies at " +
+			"address resolution before a socket opens — so it is kept for the case it " +
+			"could catch, not one it has caught; see the file header")
 	}
 	if _, err := os.Stat(filepath.Join(followerMount, after)); err == nil {
 		t.Fatal("FILES-NO-MID-PASS-DIAL FAILS: the file written while disconnected " +
@@ -385,13 +453,19 @@ func TestFilesA13_MidPassIsRefusedByTheMark(t *testing.T) {
 	}
 }
 
-// openConnectionOnly puts core -I's mark on ctx.
+// noDial puts the no-dial mark on ctx.
 //
 // Wrapped in one place, in the test package, so that the gate states the
-// mark it is testing rather than every arm repeating a kernel call —
-// and so that a rename in the kernel breaks one line here.
-func openConnectionOnly(ctx context.Context) context.Context {
-	return handler.ContextOpenConnectionOnly(ctx)
+// posture it is testing rather than every arm repeating the call — and so
+// that a rename breaks one line here.
+//
+// ⚠ **This one line has now changed three times** — core `-I`'s
+// `handler.ContextOpenConnectionOnly`, then this host's own mark when
+// 0.8.4.15 removed the mode, and now the kernel's again by way of the
+// adapter. Every arm above was untouched each time, which is the whole
+// return on having written the wrapper.
+func noDial(ctx context.Context) context.Context {
+	return entitysdk.ContextNoDial(ctx)
 }
 
 // connectedAtHolder answers the gate's question in the gate's words: does

@@ -31,13 +31,23 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ### Fixed
 
-- **A folder's background catch-up no longer opens a connection part way through a pass.** A pass
-  started by a clock was already refused a connection before it began; a pass is many reads, and
-  the layer underneath re-opened the link at the next one without being asked — so the machine
-  that was switched off got dialled anyway, by a pass that reported it had not looked. A folder in
-  that state is now reported as **not looked at**, which is neither a failure nor a problem, and
-  the next pass picks up where this one stopped rather than starting the folder again. *Asking
-  for a folder now* still reaches a sleeping machine at any time; nothing about that changed.
+- **A folder's background catch-up is far less likely to open a connection part way through a
+  pass, and the limit of that is stated rather than implied.** A pass started by a clock was
+  already refused a connection before it began; but a pass is many reads, and the layer
+  underneath re-opened the link at the next one without being asked — so the machine that was
+  switched off got contacted anyway, by a pass that reported it had not looked. Every read a pass
+  makes is now checked first, so a machine that is already unreachable is not contacted at any
+  step. A folder in that state is reported as **not looked at**, which is neither a failure nor a
+  problem, and the next pass picks up where this one stopped rather than starting the folder
+  again.
+  *What is not promised:* if a connection drops in the middle of a pass, the read already in
+  flight may still try to re-establish it. Preventing that required a facility in the layer
+  underneath which has since been withdrawn — on the view, which this project agrees with, that
+  when a program opens a connection is the program's own business and not something the protocol
+  should dictate. So this is now this product's own policy, enforced at its own level, and it
+  covers the case a person actually meets: a laptop that was already closed.
+  *Asking for a folder now* still reaches a sleeping machine at any time; nothing about that
+  changed, and nothing here delays it.
 
 ### Added
 
@@ -49,6 +59,17 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
   do:* nothing, unless you run a background pass that must not open connections — then make every
   read in it a context-carrying one, including any dispatch to a local handler that reads
   remotely on your behalf. A pass restricted at some of its reads is not restricted.
+- **`entitysdk` gains `ContextNoDial`, `NoDialFrom` and `ErrNoOpenConnection`**, which mark a pass
+  as *read only over a connection already open*, read that mark, and name the refusal it produces.
+  ⛔ **One change is breaking for a caller who wrote against the previous week's release
+  candidate:** `IsNoOpenConnection` used to recognise a refusal produced by the layer underneath
+  this one. That layer no longer produces it — the facility was withdrawn — so the refusal is now
+  this library's own, and the mark that triggers it is this library's own too. *What to do:* if
+  you set the underlying mark directly, set `ContextNoDial` instead; if you only called
+  `IsNoOpenConnection`, nothing changes. ⚠ **Read `nodial.go` before relying on it.** It states
+  precisely what the restriction does and does not cover, and the part it cannot cover — a
+  connection opened by a nested read, and the moment between a check and the read it guards — is
+  the part that was previously covered and now is not.
 
 ## [0.11.0] — 2026-12-04
 

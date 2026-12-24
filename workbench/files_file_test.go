@@ -167,7 +167,17 @@ func TestUnchangedBytesUseTheBoundBlobsOwnChunking(t *testing.T) {
 	f := aFolder(t, st, "Notes")
 	body := []byte("bytes chunked another way\n")
 
-	foreignSize := types.MinChunkSize // 64 KiB, and not our default
+	// 64 KiB: a fixed size that is neither of this tree's two defaults.
+	//
+	// ⚠ A literal on purpose. This was `types.MinChunkSize` until
+	// CONTENT 3.9 retired MIN_CHUNK_SIZE and its Go constant. The
+	// surviving 64 KiB constant, `types.InlineThreshold`, has the same
+	// value and an unrelated meaning — §10.1's inline threshold, which
+	// core's own comment says "is not a chunk-size bound" — so borrowing
+	// it would leave this fixture silently measuring something else the
+	// day that threshold moves. What the fixture needs is only "not our
+	// default", which is a property of this test, not of the spec.
+	const foreignSize uint64 = 64 * 1024
 	ranges := chunker.ChunkFixed(body, foreignSize)
 	foreignBlob, err := content.StoreBlob(body, ranges, types.ChunkingFixed, foreignSize, st.ContentStore())
 	if err != nil {

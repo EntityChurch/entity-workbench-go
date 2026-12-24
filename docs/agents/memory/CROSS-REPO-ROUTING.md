@@ -8,6 +8,35 @@ Delivery versus intention, the counterpart trackers, packet form, marking which 
 
 ---
 
+- ⛔⭐ **WE SENT A CORRECTION AGAINST A DOCUMENT THAT DOES NOT EXIST, AND THE FINDING INSIDE IT WAS
+  RIGHT — 2026-12-09/10.** Our `-09-a` to arch said
+  *"`EXPLORATION-STAGE-0-FLOOR-AND-GENOME-BOOTSTRAP.md` §4 gate 1's tentative answer is superseded
+  by your own §4.8"*. Arch could not find the file in their tree, ours, meta's, papers',
+  entity-apps' or the core repo, nor the legacy archive, and opened **B-504** asking us for the
+  path. **There is no such document.** A search of all 25 repos for `STAGE-0`,
+  `GENOME-BOOTSTRAP`, *"genome bootstrap"* and `EXPLORATION-*STAGE-0*` finds only our own derived
+  references — and no exploration in arch's tree contains the string *"gate 1"*.
+  **Where it came from:** a coordination repository's internal planning document
+  §`W-NATIVE-COMPUTE-PEER` names the filename, the gate numbering, and *"workbench validated gates
+  1 and 3"*. A session read that planning line, inferred the document was arch's because the
+  content is architectural, and cited it as though it had been opened.
+  - ⭐ **The lesson is not "cite carefully" — it is that the FINDING and the CITATION were
+    independent, and the citation was pure cost.** *"COMPUTE 3.41 §4.8 gives a tree-read
+    expression no authority and an empty scope, so mutual reference is scope-mediated and
+    build-order independence went with the tree read"* is true on §4.8 and our own
+    `TestMutualRecursion_TreeMediatedIsRefused` alone. **The packet would have been more useful
+    with the citation simply absent.** Instead it sent two seats searching, and had arch accepted
+    it and gone looking for a §4 to edit, it would have cost them a session too.
+  - ⛔ **A bare filename is not a citation.** `AGENTS-STANDARD` says pin to
+    `(symbol, path, commit)` and *prove a negative before you claim it*; we did neither, and we
+    asserted what the absent document's §4 **concluded**. ⇒ **Before attributing a position to
+    another seat's document, open it.** If you cannot, attribute the position to the text you
+    actually read — including *"meta's `WORKSTREAMS.md` says …"*, which is both true and
+    checkable.
+  - ⚠ **Withdraw the citation, keep the finding, and say which you are doing.** Our `-10-c`
+    retracts `A-09a-1` as a citation while restating the substance, so arch closes B-504 as *not
+    theirs* rather than hunting a file forever.
+
 - ⛔⭐ **A watermark is a DATE and a packet is a FILE, and the gap between those two sentences has
   now cost three near-misses in two days — so it is a script, not a rule.** `AGENTS-STANDARD`
   states it (*"`on or after`, and enumerate that day's files one by one"*), and it was missed anyway

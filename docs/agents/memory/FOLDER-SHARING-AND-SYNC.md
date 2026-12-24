@@ -43,8 +43,45 @@ The declare-then-reconcile control loop, direction, conflicts, delivery saturati
   repeated upstream on our behalf** — when another seat writes a normative requirement citing your
   files, the citation is evidence they believed your prose, not that they measured your code.
 
-- ⭐ **A13-1's mid-pass half is CLOSED, and the fix is a context mark — 2026-12-08, the same day
-  the gap was filed.** It was declared red here for one day. The kernel grew core `-I`
+- ⛔⭐ **THE RULE AND THE KERNEL MODE BELOW BOTH LASTED ONE DAY — WE ASKED FOR A MUST, GOT IT,
+  BUILT ON IT, AND IT WAS WITHDRAWN AT EVERY TIER THE NEXT MORNING (2026-12-09).** Read this
+  before the entry under it, which is kept because the way it became wrong is the lesson.
+  **What happened:** core **0.8.4.15** removed `open_connection_only` (§6.8's paragraph, §6.12's
+  `no_open_connection` row, §3.3's mention; `-I` marked removed), `EXTENSION-NETWORK` 1.26 removed
+  §10 step 1a / §10.4 / §8.2's guard, and the app-tier rule went with them —
+  `DOMAIN-LOCAL-FILES` **1.6 carries no timer/dial requirement at all**, which we checked in the
+  folded text rather than inferring from the packet. Architecture's ruling: *which of a peer's own
+  dispatches may open a connection is that host's business, not the protocol's* — the mark was
+  never on the wire, no peer could observe it, and its only consumer was a host's own scheduling
+  policy. Their §3 took the fault: *"No one at any step asked whether it was a rule between peers
+  at all. It was not."*
+  **What it cost us:** our tree did not build. `entitysdk/errors.go:159` referenced
+  `peer.ErrNoOpenConnection`, and core-go's removal commit reasoned *"nothing in go set the mark
+  outside the harness"* — **true of their repo and false of ours**, because
+  `shellcmd/catchup.go` set it in production. ⇒ **A kernel seat's "nothing uses this" is scoped to
+  the kernel's own tree.** We are a consumer they do not compile.
+  **What we did:** kept the behaviour as a *product promise* (`docs/STATUS.md`'s known
+  limitation), and moved the mark, the sentinel and the code into
+  **`entitysdk/nodial.go`** — `ContextNoDial` / `NoDialFrom` / `ErrNoOpenConnection` — enforced by
+  `shellcmd.noDialRefusal`, called before each of the three legs. Architecture explicitly
+  permitted this: *"if you keep it, `no_open_connection` is your local code, not core's."*
+  - ⛔ **Our version is strictly weaker and the gate cannot see the difference.** The kernel
+    refused *inside* the dispatch, covering a dial made by a **sub-dispatch** and the race between
+    a check and its dial. Ours reads the connection pool before a leg *we* issue. So the shut
+    laptop (the case that recurs) is covered; a dial made underneath a leg is not.
+  - ⚠ **The assertion that looks like it would catch the gap is silent.** Arm 2's
+    at-the-holder count is the only one that sees a dial however it was made — and measured
+    2026-12-10 with the guard disabled, the pass dies at address resolution (`no transport
+    profile for peer`) before a socket opens, so the holder records nothing. The load-bearing
+    assertion is `NoOpenConnection` vs `Unreachable`. **A gate can survive its mechanism being
+    replaced by something weaker and stay green.**
+  - ⇒ **Do not re-cite A13-1 as authority.** A withdrawn MUST quoted as a live one is how the
+    citation drifts; `shellcmd/catchup.go` and the gate's header now say so in place.
+
+- ⚠ **SUPERSEDED by the entry above — the mode this describes no longer exists.** Kept because the
+  reasoning was right and the ground moved. *"A13-1's mid-pass half is CLOSED, and the fix is a
+  context mark — 2026-12-08, the same day
+  the gap was filed."* It was declared red here for one day. The kernel grew core `-I`
   (`handler.ContextOpenConnectionOnly(ctx)` / `WithOpenConnectionOnly()` /
   `OpenConnectionOnlyFrom(ctx)`; `peer.ErrNoOpenConnection`; `503 no_open_connection`), and a
   marked dispatch — **plus every sub-dispatch it causes on this peer** — uses a session already

@@ -80,6 +80,28 @@ func (ac *AttestationClient) Create(
 // where attesting/attested legitimately change, use the identity-
 // layer SupersedeAttestation instead — it routes via REBIND_KINDS to
 // substrate :create with explicit Supersedes.
+//
+// ⛔ **`path` must be where the previous attestation is bound, and the
+// capability this dispatches under must be able to `get` it there.**
+// Checked for `W-10c-2` on 2026-12-10, after core tightened admission: a
+// peer now admits `previous_hash` only when the previous attestation is
+// carried in the request's `included`, or is bound at the request's
+// resource path and readable there by the caller, or the dispatch is the
+// peer's own act. Otherwise the answer is `404 previous_not_found` —
+// **the same answer as for an attestation the peer never held**, because
+// core §6.8 says an inadmissible hash is answered as a hash not held.
+//
+// ⚠ So a caller that passes the wrong `path` cannot tell "you may not read
+// it there" from "it does not exist", and this method sends no `included`.
+// If you need to supersede an attestation that is not bound at `path`, the
+// request must carry it — which this signature cannot express today.
+// One thing is newly permitted: a previous attestation you carry is
+// accepted even when the peer never held it.
+//
+// ⚠ **Untested and uncalled.** Nothing in this repository calls Supersede,
+// so the paragraph above is read from core's handler and the ruling behind
+// it, not from a measurement here. It is exported SDK surface, which is why
+// it is documented rather than left to be discovered.
 func (ac *AttestationClient) Supersede(
 	ctx context.Context,
 	path string,

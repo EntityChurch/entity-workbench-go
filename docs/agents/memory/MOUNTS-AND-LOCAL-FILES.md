@@ -8,6 +8,31 @@ The two layers of a mount, what persists where, watcher liveness, history record
 
 ---
 
+- ⛔⭐ **A KERNEL ERROR CODE WE PATTERN-MATCH WAS RENAMED, AND THAT BREAK COMPILES — 2026-12-09.**
+  `local/files`' 404 went `no_root_mapping` → **`root_mapping_not_found`** (`DOMAIN-LOCAL-FILES`
+  Appendix A, v1.4; **no alias**, and the old spelling is withdrawn). `workbench/files_folder_disk.go`
+  reads that code to make a **run-level** decision — *is this folder mounted* — so
+  `codeNoRootMapping` kept comparing equal to nothing: `NotMounted` stayed false and an unmounted
+  folder went back to emitting **one identical refusal per file**, each naming a full tree path,
+  with the person's actual question answered nowhere. That is precisely the defect the run-level
+  stop was built to prevent, restored silently.
+  **Caught by `TestMirrorOnAnUnmountedFolderSaysSoOnceAndNotPerFile`, because it asserts the CODE
+  and not only the behaviour.** A test checking *"one refusal, not three"* would have gone green —
+  the folder fails for *some* reason either way.
+  - ⭐ **The reusable part: matching on a code rather than a message is still right, and it
+    converts an upstream rename from a compile error into a behaviour change.** Prose gets
+    reworded and must never be matched; a code is normative and therefore *looks* safe. It is
+    safe to *read* and unsafe to *assume stable*.
+  - ⛔ **Do not assert the production constant against itself.** The gate now spells
+    `"root_mapping_not_found"` literally. `res.Files[0].Code != codeNoRootMapping` would pass
+    however the kernel is spelled, which is a gate switched off while reading as switched on.
+  - ✅ **Audited 2026-12-10, so the scope is known and small:** `grep` for `CodeOf(err) ==`,
+    `.Code ==` and `const …Code… = "…"` across every module shows **exactly one** production site
+    in this tree that matches a kernel code string, and it is this one. (`unattributed_release` in
+    `shellcmd/app_op.go` is **ours**, not the kernel's — checked against core-go.) The codes in
+    `workbench/mount_byte_road.go` are ones we *emit*. ⇒ If a second such site is ever added,
+    it belongs in this entry.
+
 - ⭐⭐ **THE FOLDER → DISK DIRECTION IS BUILT AND MEASURED — 2026-11-28 — AND THE ROOT MAPPING'S
   PREFIX FORM DECIDES WHETHER IT WORKS AT ALL.** Increment 3's second half (*"a folder's own verbs
   reaching the disk"*, named end to end and not built since 11-25) is `workbench.MirrorFolderToDisk`

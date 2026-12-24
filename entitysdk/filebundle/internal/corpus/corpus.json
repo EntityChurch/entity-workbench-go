@@ -7,8 +7,9 @@
     "This manifest carries NO computed values. Each implementation computes every case from the case's declared inputs alone and writes its own results file.",
     "A case is `agreed` only when TWO INDEPENDENT computations match. One implementation computing and the other confirming is cohort consistency, not convergence.",
     "A mismatch publishes BOTH values and names neither as right.",
-    "A case that cannot be computed is `pending` — never a mismatch, and never agreed.",
-    "Absolute values (hashes) wait for the EXTENSION-CONTENT v3.9 cutover, which moves every blob hash once. Relations and refusals do not wait: a relation's boolean is invariant under which blob hash fills a label, so two stacks need no agreement on blob values at all to agree on every naming RULE.",
+    "A case that cannot be computed is `pending` — never a mismatch, and never agreed. A case whose computation ERRORED is `failed`, which is a finding in that stack and not a wait: reconcile exits non-zero on it.",
+    "An absolute value is spelled as the hex of the hash's own bytes: the content-hash format byte and then the digest — 66 hex digits for SHA-256, beginning `00`, NOT the bare 64-digit digest. A side writing 64 would mismatch on every pin while computing every hash identically.",
+    "Absolute values (hashes) were pending until the EXTENSION-CONTENT v3.9 cutover, which moved every blob hash once; it has landed and they are computed. Relations and refusals never waited on it: a relation's boolean is invariant under which blob hash fills a label, so two stacks need no agreement on blob values at all to agree on every naming RULE.",
     "No case may be produced by scanning a peer tree. A whole-peer scan commits to the peer's own bootstrap records, stamped with the clock, so identical inputs give a different answer per run (measured: four runs, four roots)."
   ],
   "seed_rule": "out[i] = SHA256(seed_utf8 || u64le(i/32))[i mod 32] — a language's standard PRNG is not a specification; three stacks seeded with one integer produce three streams",

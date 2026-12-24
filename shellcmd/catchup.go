@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"go.entitychurch.org/entity-core-go/core/handler"
-
 	"entity-workbench-go/entitysdk"
 	"entity-workbench-go/workbench"
 )
@@ -238,17 +236,31 @@ func nextCatchUpInterval(current, passDuration time.Duration, recovered, incompl
 	return catchUpBand.Next(current, passDuration, recovered > 0 || incomplete > 0)
 }
 
-// CatchUpTrigger names WHAT STARTED a pass, because under FILES
-// Amendment 13 (A13-1 [MUST]) the answer decides whether the pass may
-// establish a connection.
+// CatchUpTrigger names WHAT STARTED a pass, because the answer decides
+// whether the pass may establish a connection.
+//
+// # Where this rule comes from, which is no longer a MUST
+//
+// ⚠ It was one: `DOMAIN-LOCAL-FILES` A13-1, which this tree asked for and
+// built. **It is withdrawn** — the rule left the app tier, `NETWORK` and
+// the core at 0.8.4.15, on the ruling that when a host dials is the
+// host's own business (architecture, 2026-12-09). `DOMAIN-LOCAL-FILES`
+// 1.6 carries no such requirement, checked in the folded text.
+//
+// **The behaviour stays, as this product's own promise:** a folder whose
+// other machine is switched off is not dialled on a clock, which is what
+// `docs/STATUS.md` tells a user under its known limitations. Nothing
+// upstream obliges it and nothing upstream forbids it. ⛔ Do not re-cite
+// A13-1 as the authority for any of this — it is ours now, and a
+// withdrawn MUST quoted as a live one is how this file would drift.
 //
 // # Why a pass has to carry this at all
 //
-// A13-1 composes two rules that were previously read separately: a later
-// run MAY be started by a timer **only over a connection already open**,
-// and a run that must dial is started by data exchange's triggers
+// The posture composes two halves: a timer-started run reads **only over
+// a connection already open**, and a run started by a real event
 // (start-up, a change to what this peer keeps or whom with, a connection
-// event) — which a host's own limit on dialing MUST NOT refuse.
+// event) may dial — and must not be refused, which is the half that is
+// easy to over-restrict.
 //
 // One pass body served both here, so nothing could tell them apart, and
 // the half that was documented (`CatchUp` "does not dial") was never
@@ -259,24 +271,23 @@ func nextCatchUpInterval(current, passDuration time.Duration, recovered, incompl
 // # Why the zero value dials
 //
 // The unset trigger behaves as `CatchUpPerson` — it dials. Of the two
-// possible defaults that is the one whose failure mode A13-1's own last
-// sentence forbids being quiet about: a pass wrongly treated as a timer
-// would silently stop catching a folder up after a restart, which is the
-// defect that sentence exists to prevent and which reads as "sync is
-// broken" with nothing in any log. A pass wrongly allowed to dial is
-// caught by the gate (`FILES-NO-TIMER-DIAL`,
-// files_a13_no_timer_dial_e2e_test.go), which is the enforcement point
-// this split is worth nothing without.
+// possible defaults that is the one whose failure mode is the quieter:
+// a pass wrongly treated as a timer would silently stop catching a
+// folder up after a restart, which reads as "sync is broken" with
+// nothing in any log. A pass wrongly allowed to dial is caught by the
+// gate (`FILES-NO-TIMER-DIAL`, files_a13_no_timer_dial_e2e_test.go),
+// which is the enforcement point this split is worth nothing without.
 type CatchUpTrigger int
 
 const (
 	// CatchUpPerson is the operator asking: the `catchup` verb, the GUI's
 	// status refresh button. May dial.
 	CatchUpPerson CatchUpTrigger = iota
-	// CatchUpTimer is the supervisor's cadence. MUST NOT dial (A13-1).
+	// CatchUpTimer is the supervisor's cadence. Does not dial — the one
+	// restricted trigger, and the whole reason this type exists.
 	CatchUpTimer
 	// CatchUpStartup is the supervisor's opening pass. May dial — it is
-	// A13-1's first named trigger and A10-1's restart rule.
+	// a real event, and A10-1's restart rule.
 	CatchUpStartup
 	// CatchUpConnectionEvent is a peer becoming reachable. May dial, and
 	// must: it is what completes a run for a holder that dialled in, the
@@ -287,8 +298,9 @@ const (
 // MayDial reports whether a pass started by this trigger is allowed to
 // establish a connection to a holder it has none to.
 //
-// Only the timer is refused, and only the timer: A13-1's last sentence
-// makes refusing any of the others a violation in its own right.
+// Only the timer is refused, and only the timer. Over-restricting is its
+// own defect: a folder that never catches up after a restart is the
+// failure a user actually reports, and it is silent.
 func (t CatchUpTrigger) MayDial() bool { return t != CatchUpTimer }
 
 func (t CatchUpTrigger) String() string {
@@ -403,26 +415,30 @@ func (ws *ShellWorkspace) CatchUpTriggered(ctx context.Context, trigger CatchUpT
 	start := time.Now()
 	res := CatchUpResult{Trigger: trigger}
 
-	// ⭐ A13-1 [MUST], enforced where it can actually be enforced: core
-	// -I's mark, carried on this pass's context into every dispatch it
-	// makes and every sub-dispatch those cause on this peer. A marked
-	// dispatch uses a session already open to its target or fails
-	// `503 no_open_connection` — without dialing, queueing, consulting
-	// either establishment seam, or writing a peer status.
+	// ⭐ The pass's dialing posture, carried on its context into every
+	// remote leg it issues: a restricted pass reads over a session
+	// already open or refuses that leg with
+	// `entitysdk.ErrNoOpenConnection` — without dialing.
 	//
 	// This is what the check below could not do. A pass is many
-	// dispatches, some of them made inside extensions, so a host cannot
-	// enforce "do not dial" by looking before it starts: the link can be
-	// up at the check and gone at the fourth read, and the layer
-	// underneath re-opens it without being asked. For months the only
-	// thing standing between a documented "this does not dial" and the
-	// truth was that nobody had measured it.
+	// dispatches, so a host cannot enforce "do not dial" by looking once
+	// before it starts: the link can be up at the check and gone at the
+	// fourth read.
+	//
+	// The mark's history is worth knowing because it changes what may be
+	// claimed: it was core `-I`'s, removed by 0.8.4.15 on the ruling that
+	// when a host dials is the host's business, ours alone for one day,
+	// and since 2026-12-10 the kernel's again as go's **SDK-tier**
+	// option. ⇒ It reaches a dial made by a sub-dispatch inside an
+	// extension — the one this repo missed for months — and there is no
+	// check-then-dial race left. `entitysdk/nodial.go` states what is and
+	// is not covered; read it before restating this anywhere.
 	//
 	// ⚠ The mark is NOT on the wire and cannot arrive from one — it is a
-	// local dispatch-context fact. So it restricts what THIS peer does
-	// and makes no claim about the holder.
+	// local context fact. So it restricts what THIS peer does and makes
+	// no claim about the holder.
 	if !trigger.MayDial() {
-		ctx = handler.ContextOpenConnectionOnly(ctx)
+		ctx = entitysdk.ContextNoDial(ctx)
 	}
 
 	bindings, problems := workbench.LoadSyncBindings(ws.Local.Peer.Store())
